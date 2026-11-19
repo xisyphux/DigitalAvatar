@@ -1,0 +1,360 @@
+/**
+ * Hand-written TypeScript mirror of `da_protocol.models` (schema v1).
+ *
+ * Fields with a default on the Python side are optional here because peers may omit them.
+ * `test/schema-sync.test.ts` checks event type lists and enums against the generated JSON Schema.
+ */
+
+// --------------------------------------------------------------------------- enums
+
+export const EVENT_SOURCES = ["desktop-client", "mediapipe-local", "orchestrator", "avatar-adapter"] as const;
+export type EventSource = (typeof EVENT_SOURCES)[number];
+
+export const ERROR_CODES = [
+  "AUTH_INVALID",
+  "AUTH_EXPIRED",
+  "SESSION_NOT_FOUND",
+  "SESSION_LIMIT",
+  "SCHEMA_INVALID",
+  "UNSUPPORTED_VERSION",
+  "UNSUPPORTED_EVENT",
+  "SESSION_MISMATCH",
+  "CONSENT_REQUIRED",
+  "RATE_LIMITED",
+  "PAYLOAD_TOO_LARGE",
+  "STALE_EVENT",
+  "UPSTREAM_TIMEOUT",
+  "UPSTREAM_ERROR",
+  "INTERNAL",
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export const GESTURES = [
+  "wave_hand",
+  "thumbs_up",
+  "thumbs_down",
+  "open_palm",
+  "victory",
+  "pointing_up",
+  "closed_fist",
+  "i_love_you",
+  "nod",
+  "head_shake",
+] as const;
+export type Gesture = (typeof GESTURES)[number];
+
+export const POSES = ["hand_raised", "leaning_in"] as const;
+export type Pose = (typeof POSES)[number];
+
+export const HANDEDNESS = ["left", "right"] as const;
+export type Handedness = (typeof HANDEDNESS)[number];
+
+export const INTERRUPT_REASONS = ["user_button", "barge_in", "gesture"] as const;
+export type InterruptReason = (typeof INTERRUPT_REASONS)[number];
+
+export const CLOSE_REASONS = ["deleted", "expired", "idle_timeout", "replaced", "server_shutdown"] as const;
+export type CloseReason = (typeof CLOSE_REASONS)[number];
+
+export const TURN_PHASES = ["started", "vision_lookup", "first_token", "completed", "cancelled", "failed"] as const;
+export type TurnPhase = (typeof TURN_PHASES)[number];
+
+// --------------------------------------------------------------------------- envelope
+
+export interface EventEnvelope {
+  schema_version?: string;
+  /** Idempotency key; duplicates are acknowledged but ignored. */
+  event_id: string;
+  session_id: string;
+  /** Per-sender, per-session monotonically increasing (>= 1). */
+  seq: number;
+  /** Sender wall-clock (Unix epoch, ms). */
+  timestamp_ms: number;
+  source: EventSource;
+  /** Highest contiguous seq received from the peer (piggy-backed ack). */
+  ack?: number | null;
+}
+
+export interface Event<T extends string, P> extends EventEnvelope {
+  type: T;
+  payload: P;
+}
+
+// --------------------------------------------------------------------------- client -> server payloads
+
+export interface ClientInfo {
+  platform: string;
+  app_version: string;
+}
+
+export interface HelloPayload {
+  client: ClientInfo;
+  /** Last server seq the client processed; enables replay after reconnect. */
+  resume_from_server_seq?: number | null;
+  capabilities?: string[];
+}
+
+export interface PingPayload {
+  nonce?: string;
+}
+
+export interface ConsentPayload {
+  /** User allows sampled camera frames to be uploaded for VLM. */
+  camera_upload: boolean;
+  microphone?: boolean;
+}
+
+export interface GesturePayload {
+  gesture: Gesture;
+  confidence: number;
+  hand?: Handedness | null;
+  started_at_ms: number;
+  duration_ms: number;
+  /** Detector id + version, e.g. `wave-v1`. */
+  detector: string;
+}
+
+export interface PosePayload {
+  pose: Pose;
+  state: "start" | "end";
+  confidence: number;
+}
+
+export interface PresencePayload {
+  present: boolean;
+  people_count: number;
+}
+
+export type FrameMime = "image/jpeg" | "image/webp";
+
+export interface FramePayload {
+  /** Echo of `vision.frame_request.request_id`. */
+  request_id?: string | null;
+  mime: FrameMime;
+  width: number;
+  height: number;
+  captured_at_ms: number;
+  /** Raw base64 (no `data:` prefix). */
+  data_b64: string;
+}
+
+export interface InterruptPayload {
+  reason: InterruptReason;
+}
+
+export type AckPayload = Record<string, never>;
+
+// --------------------------------------------------------------------------- server -> client payloads
+
+export interface SessionLimits {
+  max_events_per_second: number;
+  max_frames_per_minute: number;
+  max_frame_bytes: number;
+  frame_max_width: number;
+  stale_event_ms: number;
+}
+
+export interface ConsentState {
+  camera_upload: boolean;
+  microphone: boolean;
+  updated_at_ms: number;
+}
+
+export interface WelcomePayload {
+  resumed: boolean;
+  server_seq: number;
+  last_client_seq: number;
+  heartbeat_interval_ms: number;
+  limits: SessionLimits;
+  consent: ConsentState;
+}
+
+export interface PongPayload {
+  nonce?: string;
+  client_timestamp_ms: number;
+  server_timestamp_ms: number;
+}
+
+export interface FrameRequestPayload {
+  request_id: string;
+  reason: string;
+  max_width: number;
+  jpeg_quality: number;
+  timeout_ms: number;
+}
+
+export interface TriggerPayload {
+  trigger_id: string;
+  token: string;
+  reason: string;
+  expires_at_ms: number;
+}
+
+export interface InterruptAckPayload {
+  cancelled_turns: number;
+  epoch: number;
+}
+
+export interface TurnPayload {
+  turn_id: string;
+  phase: TurnPhase;
+  elapsed_ms: number;
+  used_vision?: boolean;
+  detail?: string;
+}
+
+export interface FusionStatePayload {
+  summary: string;
+  recent_gestures?: Gesture[];
+  present?: boolean | null;
+}
+
+export interface ErrorPayload {
+  code: ErrorCode;
+  message: string;
+  retryable?: boolean;
+  ref_event_id?: string | null;
+}
+
+export interface ClosingPayload {
+  reason: CloseReason;
+}
+
+// --------------------------------------------------------------------------- events
+
+export type SessionHello = Event<"session.hello", HelloPayload>;
+export type SessionPing = Event<"session.ping", PingPayload>;
+export type SessionAck = Event<"session.ack", AckPayload>;
+export type ConsentUpdate = Event<"consent.update", ConsentPayload>;
+export type PerceptionGesture = Event<"perception.gesture", GesturePayload>;
+export type PerceptionPose = Event<"perception.pose", PosePayload>;
+export type PerceptionPresence = Event<"perception.presence", PresencePayload>;
+export type VisionFrame = Event<"vision.frame", FramePayload>;
+export type ControlInterrupt = Event<"control.interrupt", InterruptPayload>;
+
+export type SessionWelcome = Event<"session.welcome", WelcomePayload>;
+export type SessionPong = Event<"session.pong", PongPayload>;
+export type ConsentStateEvent = Event<"consent.state", ConsentState>;
+export type VisionFrameRequest = Event<"vision.frame_request", FrameRequestPayload>;
+export type AvatarTrigger = Event<"avatar.trigger", TriggerPayload>;
+export type ControlInterruptAck = Event<"control.interrupt_ack", InterruptAckPayload>;
+export type AssistantTurn = Event<"assistant.turn", TurnPayload>;
+export type FusionState = Event<"fusion.state", FusionStatePayload>;
+export type ErrorEvent = Event<"error", ErrorPayload>;
+export type SessionClosing = Event<"session.closing", ClosingPayload>;
+
+export type ClientEvent =
+  | SessionHello
+  | SessionPing
+  | SessionAck
+  | ConsentUpdate
+  | PerceptionGesture
+  | PerceptionPose
+  | PerceptionPresence
+  | VisionFrame
+  | ControlInterrupt;
+
+export type ServerEvent =
+  | SessionWelcome
+  | SessionPong
+  | SessionAck
+  | ConsentStateEvent
+  | VisionFrameRequest
+  | AvatarTrigger
+  | ControlInterruptAck
+  | AssistantTurn
+  | FusionState
+  | ErrorEvent
+  | SessionClosing;
+
+export const CLIENT_EVENT_TYPES = [
+  "session.hello",
+  "session.ping",
+  "session.ack",
+  "consent.update",
+  "perception.gesture",
+  "perception.pose",
+  "perception.presence",
+  "vision.frame",
+  "control.interrupt",
+] as const satisfies readonly ClientEvent["type"][];
+
+export const SERVER_EVENT_TYPES = [
+  "session.welcome",
+  "session.pong",
+  "session.ack",
+  "consent.state",
+  "vision.frame_request",
+  "avatar.trigger",
+  "control.interrupt_ack",
+  "assistant.turn",
+  "fusion.state",
+  "error",
+  "session.closing",
+] as const satisfies readonly ServerEvent["type"][];
+
+export type ClientEventType = (typeof CLIENT_EVENT_TYPES)[number];
+export type ServerEventType = (typeof SERVER_EVENT_TYPES)[number];
+
+export type ClientEventOf<T extends ClientEventType> = Extract<ClientEvent, { type: T }>;
+export type ServerEventOf<T extends ServerEventType> = Extract<ServerEvent, { type: T }>;
+export type ClientPayloadOf<T extends ClientEventType> = ClientEventOf<T>["payload"];
+export type ServerPayloadOf<T extends ServerEventType> = ServerEventOf<T>["payload"];
+
+/** Perception events as produced by `@da/perception-client` (payload only, no envelope). */
+export type PerceptionEmission =
+  | { type: "perception.gesture"; payload: GesturePayload }
+  | { type: "perception.pose"; payload: PosePayload }
+  | { type: "perception.presence"; payload: PresencePayload };
+
+// --------------------------------------------------------------------------- REST
+
+export interface CreateSessionRequest {
+  client: ClientInfo;
+  consent?: ConsentPayload;
+}
+
+export interface IceServer {
+  urls: string[];
+  username?: string | null;
+  credential?: string | null;
+}
+
+export interface AvatarConnection {
+  kind?: "openavatarchat-rtc";
+  /** fastrtc signaling endpoint (POST SDP offer / ICE candidates). */
+  offer_url: string;
+  /** fastrtc webrtc_id (== OAC session id). Reconnects may use `<webrtc_id>-<1..16 alnum>`. */
+  webrtc_id: string;
+  ice_servers?: IceServer[];
+  /**
+   * Send the real camera track to the avatar engine. When false the client must still send a
+   * synthetic placeholder video track (fastrtc only returns avatar video for an incoming video track).
+   */
+  send_camera_video?: boolean;
+}
+
+export interface CreateSessionResponse {
+  session_id: string;
+  session_token: string;
+  expires_at_ms: number;
+  ws_url: string;
+  avatar: AvatarConnection;
+  limits: SessionLimits;
+}
+
+export interface SessionStatus {
+  session_id: string;
+  created_at_ms: number;
+  expires_at_ms: number;
+  connected: boolean;
+  consent: ConsentState;
+  turns_total: number;
+  events_received: number;
+}
+
+// Compile-time guards: the runtime type lists must cover the unions exactly.
+type Equals<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const clientTypesComplete: Equals<ClientEventType, ClientEvent["type"]> = true;
+const serverTypesComplete: Equals<ServerEventType, ServerEvent["type"]> = true;
+void clientTypesComplete;
+void serverTypesComplete;

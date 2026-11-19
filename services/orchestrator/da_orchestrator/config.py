@@ -1,0 +1,107 @@
+"""Runtime configuration. All values come from environment variables prefixed ``DA_`` (or ``.env``)."""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated, Literal
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="DA_", env_file=".env", extra="ignore")
+
+    # --- service
+    host: str = "0.0.0.0"
+    port: int = 8100
+    public_base_url: str = "http://127.0.0.1:8100"
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: [
+            "http://localhost:1420",
+            "http://127.0.0.1:1420",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ]
+    )
+    log_level: str = "INFO"
+
+    # --- auth
+    client_access_tokens: Annotated[list[SecretStr], NoDecode] = Field(
+        default_factory=list, description="Static access tokens for desktop clients (PoC)."
+    )
+    jwt_secret: SecretStr = SecretStr("")
+    session_token_ttl_s: int = 900
+    internal_llm_key: SecretStr = SecretStr("")
+
+    # --- sessions / limits
+    max_sessions: int = 1
+    session_ttl_s: int = 900
+    idle_timeout_s: int = 120
+    heartbeat_interval_ms: int = 10_000
+    max_events_per_second: float = 20.0
+    event_burst: int = 40
+    max_frames_per_minute: int = 30
+    max_frame_bytes: int = 512 * 1024
+    frame_max_width: int = 640
+    frame_jpeg_quality: float = 0.7
+    frame_cache_ttl_s: float = 3.0
+    stale_event_ms: int = 5_000
+    outbox_size: int = 256
+    max_ws_message_bytes: int = 1_000_000
+
+    # --- fusion
+    perception_window_s: float = 30.0
+    trigger_cooldown_s: float = 20.0
+    trigger_ttl_s: float = 10.0
+    persona_prompt: str = ""
+
+    # --- LLM
+    llm_provider: Literal["mock", "openai"] = "mock"
+    llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    llm_api_key: SecretStr = SecretStr("")
+    llm_model: str = "qwen-plus"
+    llm_timeout_s: float = 30.0
+    llm_max_tokens: int = 512
+    mock_llm_chunk_delay_ms: int = 30
+
+    # --- VLM
+    vlm_provider: Literal["mock", "openai"] = "mock"
+    vlm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    vlm_api_key: SecretStr = SecretStr("")
+    vlm_model: str = "qwen-vl-plus"
+    vlm_timeout_s: float = 8.0
+    vision_frame_timeout_ms: int = 1500
+
+    # --- avatar engine (OpenAvatarChat)
+    oac_base_url: str = "https://127.0.0.1:8282"
+    oac_verify_tls: bool = False
+    oac_request_timeout_s: float = 10.0
+    ice_servers_json: str = "[]"
+    avatar_send_camera_video: bool = False
+
+    @field_validator("client_access_tokens", "cors_origins", mode="before")
+    @classmethod
+    def _split_csv(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("["):
+                return json.loads(stripped)
+            return [item.strip() for item in stripped.split(",") if item.strip()]
+        return value
+
+    def validate_secrets(self) -> None:
+        problems = []
+        if len(self.jwt_secret.get_secret_value()) < 32:
+            problems.append("DA_JWT_SECRET must be at least 32 characters")
+        if not self.client_access_tokens:
+            problems.append("DA_CLIENT_ACCESS_TOKENS must contain at least one token")
+        if len(self.internal_llm_key.get_secret_value()) < 16:
+            problems.append("DA_INTERNAL_LLM_KEY must be at least 16 characters")
+        if self.llm_provider == "openai" and not self.llm_api_key.get_secret_value():
+            problems.append("DA_LLM_API_KEY is required when DA_LLM_PROVIDER=openai")
+        if self.vlm_provider == "openai" and not self.vlm_api_key.get_secret_value():
+            problems.append("DA_VLM_API_KEY is required when DA_VLM_PROVIDER=openai")
+        if problems:
+            raise ValueError("; ".join(problems))

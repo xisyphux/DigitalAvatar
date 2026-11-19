@@ -1,0 +1,29 @@
+{
+  "name": "@da/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DigitalAvatar control-channel protocol: TypeScript types and JSON Schema validators",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./schema/protocol.schema.json": "./schema/protocol.schema.json"
+  },
+  "files": [
+    "src",
+    "schema"
+  ],
+  "scripts": {
+    "gen:validators": "node scripts/gen-validators.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1",
+    "ajv": "^8.20.0"
+  }
+}

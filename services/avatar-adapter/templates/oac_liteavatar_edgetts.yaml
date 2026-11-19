@@ -1,0 +1,59 @@
+# OpenAvatarChat config template for DigitalAvatar (P1 single-route PoC).
+# Rendered by `da-avatar-adapter render-config`; values marked "rendered" are overwritten.
+# Pinned upstream: see third_party/LOCK.json. Do not put secrets here — the bridge reads
+# DA_INTERNAL_LLM_KEY from the environment of the OAC process.
+default:
+  logger:
+    log_level: "INFO"
+  service:
+    host: "0.0.0.0"          # rendered
+    port: 8282               # rendered
+    cert_file: "ssl_certs/localhost.crt"   # rendered
+    cert_key: "ssl_certs/localhost.key"    # rendered
+  chat_engine:
+    model_root: "models"
+    concurrent_limit: 1      # rendered — one avatar session per GPU for the PoC
+    handler_search_path:
+      - "src/handlers"
+      # rendered: absolute path of services/avatar-adapter/oac_handlers is appended
+    handler_configs:
+      RtcClient:
+        module: client/rtc_client/client_handler_rtc
+        connection_ttl: 900      # rendered (matches orchestrator session TTL)
+        output_video_fps: 25     # rendered — must equal LiteAvatar.fps for lip-sync PTS
+      InterruptHandler:
+        module: logic/interrupt/interrupt_handler
+      SileroVad:
+        module: vad/silerovad/vad_handler_silero
+        speaking_threshold: 0.5
+        start_delay: 2048
+        end_delay: 5000
+        buffer_look_back: 5000
+        speech_padding: 512
+      SenseVoice:
+        enabled: True
+        module: asr/sensevoice/asr_handler_sensevoice
+        model_name: "iic/SenseVoiceSmall"
+      Edge_TTS:
+        enabled: True
+        # Interrupt-aware subclass of upstream tts/edgetts (drops stale sentences after an interrupt).
+        module: da_bridge/tts_handler_edgetts_interruptible
+        voice: "zh-CN-XiaoxiaoNeural"   # rendered
+      # The orchestrator acts as the LLM: fusion, triggers, vision lookups, interrupts, routing.
+      LLMOrchestratorBridge:
+        enabled: True
+        module: da_bridge/llm_handler_orchestrator_bridge
+        model_name: "da-orchestrator"
+        enable_video_input: False
+        history_length: 20
+        system_prompt: "你是一个友好、简洁的实时数字人助手。用两三句口语化的中文回答，并使用正常的标点符号。"  # rendered
+        api_url: "http://127.0.0.1:8100/llm/v1"   # rendered
+        request_timeout_s: 30
+      LiteAvatar:
+        # Interrupt-hardened subclass of upstream avatar/liteavatar (flushes in-flight audio).
+        module: da_bridge/avatar_handler_liteavatar_interruptible
+        avatar_name: 20250408/sample_data   # rendered
+        fps: 25                             # rendered
+        debug: false
+        enable_fast_mode: false
+        use_gpu: true                       # rendered

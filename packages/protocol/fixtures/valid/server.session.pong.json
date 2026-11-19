@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "type": "session.pong",
+  "event_id": "evt-session-pong-2",
+  "session_id": "sess-example",
+  "seq": 2,
+  "timestamp_ms": 1730000000002,
+  "source": "orchestrator",
+  "payload": {
+    "nonce": "n1",
+    "client_timestamp_ms": 1730000000002,
+    "server_timestamp_ms": 1730000000010
+  }
+}

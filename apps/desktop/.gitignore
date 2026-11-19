@@ -1,0 +1,2 @@
+# Copied from node_modules/@mediapipe/tasks-vision/wasm by scripts/copy-mediapipe-wasm.mjs
+public/mediapipe/

@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "type": "vision.frame_request",
+  "event_id": "evt-vision-frame_request-4",
+  "session_id": "sess-example",
+  "seq": 4,
+  "timestamp_ms": 1730000000004,
+  "source": "orchestrator",
+  "payload": {
+    "request_id": "req-1",
+    "reason": "user asked about object in hand",
+    "max_width": 640,
+    "jpeg_quality": 0.7,
+    "timeout_ms": 1500
+  }
+}

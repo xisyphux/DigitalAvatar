@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "type": "session.hello",
+  "event_id": "evt-session-hello-7",
+  "session_id": "sess-example",
+  "seq": 7,
+  "timestamp_ms": 1730000000007,
+  "source": "desktop-client",
+  "payload": {
+    "client": {
+      "platform": "windows",
+      "app_version": "0.1.0"
+    },
+    "resume_from_server_seq": 12
+  }
+}

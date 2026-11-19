@@ -1,0 +1,37 @@
+/**
+ * Protocol constants mirrored from `da_protocol.models` (Python source of truth).
+ * Tests check them against `schema/protocol.schema.json` so drift is caught in CI.
+ */
+
+export const SCHEMA_VERSION = "1.0";
+export const SCHEMA_MAJOR = 1;
+
+/**
+ * Text token injected into OpenAvatarChat as "human text" so the avatar reacts to a non-verbal
+ * trigger. Only `[a-zA-Z0-9]` survive OAC's text filter, hence no separators.
+ */
+export const TRIGGER_TOKEN_PREFIX = "DATRIGGER";
+export const TRIGGER_TOKEN_PATTERN = `${TRIGGER_TOKEN_PREFIX}([0-9a-f]{12})`;
+
+/** Non-global regex: safe to reuse with `.test()` / `.exec()`. */
+export const TRIGGER_TOKEN_RE = new RegExp(TRIGGER_TOKEN_PATTERN);
+
+export const MAX_FRAME_BASE64_CHARS = 700_000;
+
+export const IDENTIFIER_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+const SCHEMA_VERSION_RE = /^(\d+)\.(\d+)$/;
+
+export function isSupportedSchemaVersion(version: string): boolean {
+  const match = SCHEMA_VERSION_RE.exec(version);
+  return match !== null && Number(match[1]) === SCHEMA_MAJOR;
+}
+
+export function containsTriggerToken(text: string): boolean {
+  return TRIGGER_TOKEN_RE.test(text);
+}
+
+/** Removes every trigger token from `text` (used to hide them from transcripts). */
+export function stripTriggerTokens(text: string): string {
+  return text.replace(new RegExp(TRIGGER_TOKEN_PATTERN, "g"), "");
+}

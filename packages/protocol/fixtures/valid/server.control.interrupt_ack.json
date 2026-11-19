@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "type": "control.interrupt_ack",
+  "event_id": "evt-control-interrupt_ack-6",
+  "session_id": "sess-example",
+  "seq": 6,
+  "timestamp_ms": 1730000000006,
+  "source": "orchestrator",
+  "payload": {
+    "cancelled_turns": 1,
+    "epoch": 3
+  }
+}

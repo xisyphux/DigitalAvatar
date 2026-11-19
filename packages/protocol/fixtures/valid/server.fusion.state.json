@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "type": "fusion.state",
+  "event_id": "evt-fusion-state-8",
+  "session_id": "sess-example",
+  "seq": 8,
+  "timestamp_ms": 1730000000008,
+  "source": "orchestrator",
+  "payload": {
+    "summary": "user waved",
+    "recent_gestures": [
+      "wave_hand"
+    ],
+    "present": true
+  }
+}

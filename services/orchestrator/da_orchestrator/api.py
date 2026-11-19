@@ -1,0 +1,172 @@
+"""REST API: session lifecycle, WebRTC signaling proxy, health and metrics."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from da_avatar_adapter import AvatarEngineError, OacSignalingClient, SignalingRequest
+from da_protocol import models as m
+from fastapi import APIRouter, Header, HTTPException, Query, Request, WebSocket
+from fastapi.responses import PlainTextResponse
+
+from da_orchestrator.auth import Authenticator, AuthError, SessionClaims, bearer_token
+from da_orchestrator.config import Settings
+from da_orchestrator.metrics import Metrics
+from da_orchestrator.session import SessionLimitError, SessionManager
+from da_orchestrator.ws import ControlChannel
+
+log = logging.getLogger(__name__)
+
+# fastrtc refuses a webrtc_id that is still registered, so reconnects use "<session_id>-<suffix>".
+_WEBRTC_SUFFIX_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
+
+
+def authorize_webrtc_id(session_id: str, requested: str | None) -> str:
+    if requested is None or requested == session_id:
+        return session_id
+    prefix = session_id + "-"
+    if requested.startswith(prefix) and _WEBRTC_SUFFIX_RE.match(requested[len(prefix):]):
+        return requested
+    raise HTTPException(status_code=403, detail="WEBRTC_ID_NOT_ALLOWED")
+
+
+def _ws_base(public_base_url: str) -> str:
+    if public_base_url.startswith("https://"):
+        return "wss://" + public_base_url[len("https://"):]
+    if public_base_url.startswith("http://"):
+        return "ws://" + public_base_url[len("http://"):]
+    return public_base_url
+
+
+def parse_ice_servers(raw: str) -> list[m.IceServer]:
+    try:
+        data = json.loads(raw or "[]")
+        return [m.IceServer.model_validate(item) for item in data]
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"DA_ICE_SERVERS_JSON is invalid: {exc}") from exc
+
+
+class Api:
+    def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator, metrics: Metrics,
+                 control: ControlChannel, signaling: OacSignalingClient) -> None:
+        self.settings = settings
+        self.manager = manager
+        self.auth = auth
+        self.metrics = metrics
+        self.control = control
+        self.signaling = signaling
+        self.ice_servers = parse_ice_servers(settings.ice_servers_json)
+
+    def _session_claims(self, authorization: str | None, session_id: str) -> SessionClaims:
+        try:
+            claims = self.auth.verify_session_token(bearer_token(authorization))
+        except AuthError as exc:
+            raise HTTPException(status_code=401, detail=exc.code) from exc
+        if claims.session_id != session_id:
+            raise HTTPException(status_code=403, detail="SESSION_MISMATCH")
+        return claims
+
+    def router(self) -> APIRouter:
+        router = APIRouter()
+
+        @router.post("/v1/sessions", response_model=m.CreateSessionResponse, status_code=201)
+        async def create_session(body: m.CreateSessionRequest,
+                                 authorization: str | None = Header(default=None)) -> m.CreateSessionResponse:
+            try:
+                self.auth.verify_client_token(authorization)
+            except AuthError as exc:
+                self.metrics.inc("auth_failures_total", kind="client")
+                raise HTTPException(status_code=401, detail=exc.code) from exc
+            try:
+                session = await self.manager.create(body.client, body.consent)
+            except SessionLimitError as exc:
+                self.metrics.inc("sessions_rejected_total", reason="limit")
+                raise HTTPException(status_code=429, detail="SESSION_LIMIT") from exc
+            token, _ = self.auth.issue_session_token(session.id)
+            base = self.settings.public_base_url.rstrip("/")
+            self.metrics.inc("sessions_created_total")
+            return m.CreateSessionResponse(
+                session_id=session.id,
+                session_token=token,
+                expires_at_ms=session.expires_at_ms,
+                ws_url=f"{_ws_base(base)}/v1/ws",
+                avatar=m.AvatarConnection(
+                    offer_url=f"{base}/v1/sessions/{session.id}/avatar/offer",
+                    webrtc_id=session.id,
+                    ice_servers=self.ice_servers,
+                    send_camera_video=self.settings.avatar_send_camera_video,
+                ),
+                limits=session.limits(),
+            )
+
+        @router.get("/v1/sessions/{session_id}", response_model=m.SessionStatus)
+        async def get_session(session_id: str,
+                              authorization: str | None = Header(default=None)) -> m.SessionStatus:
+            self._session_claims(authorization, session_id)
+            session = self.manager.get(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+            return session.status()
+
+        @router.delete("/v1/sessions/{session_id}", status_code=204)
+        async def delete_session(session_id: str, authorization: str | None = Header(default=None)) -> None:
+            self._session_claims(authorization, session_id)
+            if not await self.manager.delete(session_id, m.CloseReason.DELETED):
+                raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+
+        @router.post("/v1/sessions/{session_id}/avatar/offer")
+        async def avatar_signaling(session_id: str, request: Request,
+                                   authorization: str | None = Header(default=None)) -> dict[str, Any]:
+            self._session_claims(authorization, session_id)
+            session = self.manager.get(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+            raw = await request.body()
+            if len(raw) > 256 * 1024:
+                raise HTTPException(status_code=413, detail="PAYLOAD_TOO_LARGE")
+            try:
+                parsed = SignalingRequest.parse(json.loads(raw))
+            except json.JSONDecodeError as exc:
+                raise HTTPException(status_code=400, detail="invalid JSON") from exc
+            except AvatarEngineError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            webrtc_id = authorize_webrtc_id(session.id, parsed.webrtc_id)
+            session.touch()
+            try:
+                result = await self.signaling.forward(webrtc_id, parsed)
+            except AvatarEngineError as exc:
+                self.metrics.inc("avatar_signaling_failures_total")
+                log.warning("avatar signaling failed", extra={"session_id": session.id, "error": str(exc)})
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            self.metrics.inc("avatar_signaling_total", kind=parsed.kind)
+            return result
+
+        @router.websocket("/v1/ws")
+        async def control_ws(websocket: WebSocket, token: str | None = Query(default=None)) -> None:
+            # Browsers cannot set Authorization on WebSocket; accept a subprotocol-free query token
+            # (short-lived session JWT, never the long-lived client access token).
+            await self.control.handle(websocket, token)
+
+        @router.get("/healthz")
+        async def healthz() -> dict[str, str]:
+            return {"status": "ok"}
+
+        @router.get("/readyz")
+        async def readyz() -> dict[str, Any]:
+            avatar = await self.signaling.health()
+            return {"status": "ok" if avatar.get("ok") else "degraded", "avatar_engine": avatar,
+                    "sessions": len(self.manager), "max_sessions": self.settings.max_sessions}
+
+        @router.get("/metrics", response_class=PlainTextResponse)
+        async def metrics_prom() -> str:
+            self.metrics.set_gauge("sessions_active", len(self.manager))
+            return self.metrics.prometheus()
+
+        @router.get("/metrics.json")
+        async def metrics_json() -> dict[str, object]:
+            return self.metrics.snapshot()
+
+        return router

@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "type": "perception.telepathy",
+  "event_id": "evt-perception-gesture-5",
+  "session_id": "sess-example",
+  "seq": 5,
+  "timestamp_ms": 1730000000005,
+  "source": "mediapipe-local",
+  "payload": {
+    "gesture": "wave_hand",
+    "confidence": 0.91,
+    "hand": "right",
+    "started_at_ms": 1729999999200,
+    "duration_ms": 800,
+    "detector": "wave-v1"
+  }
+}

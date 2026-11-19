@@ -1,0 +1,126 @@
+import { describe, expect, it, vi } from "vitest";
+import { createSession, deleteSession, detectPlatform, ApiError } from "../src/lib/api.js";
+import { latencyReducer, EMPTY_LATENCY } from "../src/lib/latency.js";
+import { loadSettings, normalizeBaseUrl, saveSettings, type KeyValueStore } from "../src/lib/settings.js";
+import { AvatarSignalingError, makeWebrtcId, parseOfferAnswer, postOffer, toRtcIceServers } from "../src/lib/webrtc.js";
+import { LIMITS, seededRandom } from "./fakes.js";
+
+const json = (status: number, body: unknown) =>
+  new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+describe("webrtc helpers", () => {
+  it("uses the plain id first and a short alnum suffix for reconnects", () => {
+    const random = seededRandom(7);
+    expect(makeWebrtcId("sess_abc", 0, random)).toBe("sess_abc");
+    const ids = [1, 2, 3].map((n) => makeWebrtcId("sess_abc", n, random));
+    for (const id of ids) expect(id).toMatch(/^sess_abc-[A-Za-z0-9]{1,16}$/);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("maps ICE servers without null credentials", () => {
+    expect(toRtcIceServers([{ urls: ["stun:s"] }, { urls: ["turn:t"], username: "u", credential: "c" }])).toEqual([
+      { urls: ["stun:s"] },
+      { urls: ["turn:t"], username: "u", credential: "c" },
+    ]);
+  });
+
+  it("parses answers and the different error shapes", () => {
+    expect(parseOfferAnswer(200, JSON.stringify({ sdp: "v=0", type: "answer" }))).toEqual({ type: "answer", sdp: "v=0" });
+    expect(() => parseOfferAnswer(403, JSON.stringify({ detail: "WEBRTC_ID_NOT_ALLOWED" }))).toThrow(/WEBRTC_ID_NOT_ALLOWED/);
+    expect(() => parseOfferAnswer(200, JSON.stringify({ status: "failed", meta: { error: "concurrency_limit_reached" } })))
+      .toThrow(/concurrency_limit_reached/);
+    expect(() => parseOfferAnswer(200, "{}")).toThrow(AvatarSignalingError);
+    expect(() => parseOfferAnswer(502, "<html>bad gateway</html>")).toThrow(/502/);
+  });
+
+  it("posts a non-trickle offer with the session token", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => json(200, { sdp: "answer-sdp", type: "answer" }));
+    await expect(postOffer("http://o/v1/avatar/offer", "stok", { sdp: "offer-sdp", webrtcId: "sess-x1" }, fetchImpl))
+      .resolves.toEqual({ type: "answer", sdp: "answer-sdp" });
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe("http://o/v1/avatar/offer");
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer stok");
+    expect(JSON.parse(String(init?.body))).toEqual({ type: "offer", sdp: "offer-sdp", webrtc_id: "sess-x1" });
+  });
+});
+
+describe("REST api", () => {
+  const response = {
+    session_id: "sess_1",
+    session_token: "st",
+    expires_at_ms: 1,
+    ws_url: "ws://o/v1/ws",
+    avatar: { kind: "openavatarchat-rtc", offer_url: "http://o/v1/avatar/offer", webrtc_id: "sess_1", ice_servers: [], send_camera_video: false },
+    limits: LIMITS,
+  };
+
+  it("creates a session with the client token and validates the response", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => json(201, response));
+    const res = await createSession("http://o", "ct", { platform: "web-linux", appVersion: "0.1.0", consent: { camera_upload: false, microphone: true } }, fetchImpl);
+    expect(res.session_token).toBe("st");
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe("http://o/v1/sessions");
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer ct");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      client: { platform: "web-linux", app_version: "0.1.0" },
+      consent: { camera_upload: false, microphone: true },
+    });
+  });
+
+  it("surfaces orchestrator errors and invalid payloads", async () => {
+    const limited = vi.fn(async () => json(429, { detail: "SESSION_LIMIT" }));
+    await expect(createSession("http://o", "ct", { platform: "p", appVersion: "v", consent: { camera_upload: false } }, limited))
+      .rejects.toMatchObject({ status: 429, code: "SESSION_LIMIT" });
+    const bogus = vi.fn(async () => json(201, { session_id: "x" }));
+    await expect(createSession("http://o", "ct", { platform: "p", appVersion: "v", consent: { camera_upload: false } }, bogus))
+      .rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("deletes with the session token and tolerates 404", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 404 }));
+    await deleteSession("http://o", "sess_1", "st", fetchImpl);
+    expect(fetchImpl.mock.calls[0]![1]?.method).toBe("DELETE");
+    const failing = vi.fn(async () => json(401, { detail: "TOKEN_INVALID" }));
+    await expect(deleteSession("http://o", "sess_1", "st", failing)).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("labels the platform", () => {
+    expect(detectPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", true)).toBe("tauri-windows");
+    expect(detectPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", false)).toBe("web-macos");
+  });
+});
+
+describe("settings", () => {
+  function memoryStore(): KeyValueStore & { data: Map<string, string> } {
+    const data = new Map<string, string>();
+    return { data, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) };
+  }
+
+  it("normalizes and validates the base URL", () => {
+    expect(normalizeBaseUrl(" http://127.0.0.1:8100/ ")).toBe("http://127.0.0.1:8100");
+    expect(normalizeBaseUrl("https://h.example/api//")).toBe("https://h.example/api");
+    expect(() => normalizeBaseUrl("ftp://x")).toThrow();
+    expect(() => normalizeBaseUrl("nope")).toThrow();
+  });
+
+  it("persists the token only when asked to", () => {
+    const store = memoryStore();
+    saveSettings(store, { baseUrl: "http://h:1/", clientToken: "secret", rememberToken: false });
+    expect([...store.data.values()]).toEqual(["http://h:1"]);
+    saveSettings(store, { baseUrl: "http://h:1", clientToken: "secret", rememberToken: true });
+    expect(loadSettings(store)).toEqual({ baseUrl: "http://h:1", clientToken: "secret", rememberToken: true });
+    expect(loadSettings(null, "http://d")).toEqual({ baseUrl: "http://d", clientToken: "", rememberToken: false });
+  });
+});
+
+describe("latencyReducer", () => {
+  it("collects per-turn phase timings", () => {
+    let s = latencyReducer(EMPTY_LATENCY, { turn_id: "t1", phase: "started", elapsed_ms: 0 });
+    s = latencyReducer(s, { turn_id: "t1", phase: "vision_lookup", elapsed_ms: 120, used_vision: true });
+    s = latencyReducer(s, { turn_id: "t1", phase: "first_token", elapsed_ms: 640 });
+    expect(s.current).toMatchObject({ visionMs: 120, firstTokenMs: 640, totalMs: null, usedVision: true });
+    s = latencyReducer(s, { turn_id: "t1", phase: "completed", elapsed_ms: 2100 });
+    expect(s.current).toBeNull();
+    expect(s.recent[0]).toMatchObject({ turnId: "t1", phase: "completed", totalMs: 2100, firstTokenMs: 640 });
+  });
+});

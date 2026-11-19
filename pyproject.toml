@@ -1,0 +1,67 @@
+[project]
+name = "digital-avatar-workspace"
+version = "0.1.0"
+description = "Real-time AI digital human — Python workspace root (not a distributable package)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+  "packages/protocol/python",
+  "services/orchestrator",
+  "services/avatar-adapter",
+]
+
+[tool.uv.sources]
+da-protocol = { workspace = true }
+da-orchestrator = { workspace = true }
+da-avatar-adapter = { workspace = true }
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "httpx>=0.27",
+  "jsonschema>=4.23",
+  "ruff>=0.7",
+  "mypy>=1.13",
+  "types-PyYAML>=6.0",
+  "da-protocol",
+  "da-orchestrator",
+  "da-avatar-adapter",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = [
+  "packages/protocol/python/tests",
+  "services/orchestrator/tests",
+  "services/avatar-adapter/tests",
+]
+addopts = "--import-mode=importlib"
+pythonpath = ["services/orchestrator/tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["third_party"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# Runs inside OpenAvatarChat's Python 3.11 environment and mirrors upstream style.
+"services/avatar-adapter/oac_handlers/**" = ["UP"]
+# Benchmark client: runs in OAC's venv; explicit timeout args are clearer than asyncio.timeout here.
+"services/avatar-adapter/bench/**" = ["ASYNC109"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = ["third_party/", "services/avatar-adapter/oac_handlers/"]

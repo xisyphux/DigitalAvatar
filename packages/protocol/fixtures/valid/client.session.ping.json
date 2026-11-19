@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "type": "session.ping",
+  "event_id": "evt-session-ping-2",
+  "session_id": "sess-example",
+  "seq": 2,
+  "timestamp_ms": 1730000000002,
+  "source": "desktop-client",
+  "payload": {
+    "nonce": "n1"
+  }
+}

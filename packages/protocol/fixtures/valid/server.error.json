@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "type": "error",
+  "event_id": "evt-error-9",
+  "session_id": "sess-example",
+  "seq": 9,
+  "timestamp_ms": 1730000000009,
+  "source": "orchestrator",
+  "payload": {
+    "code": "CONSENT_REQUIRED",
+    "message": "camera upload not permitted",
+    "retryable": false,
+    "ref_event_id": "evt-vision-frame-8"
+  }
+}

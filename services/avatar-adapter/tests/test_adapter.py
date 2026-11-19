@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+from da_avatar_adapter import AvatarEngineError, OacSignalingClient, SignalingRequest
+from da_avatar_adapter.cli import main as cli_main
+from da_avatar_adapter.config_render import (
+    BRIDGE_HANDLER,
+    ConfigRenderError,
+    RenderOptions,
+    load_template,
+    parse_turn_config,
+    render,
+)
+
+UPSTREAM_TEMPLATE = Path(__file__).resolve().parents[3] / "third_party/OpenAvatarChat/config" / \
+    "chat_with_openai_compatible_edge_tts.yaml"
+
+
+def test_render_wires_bridge_and_disables_other_llms() -> None:
+    template = load_template()
+    template["default"]["chat_engine"]["handler_configs"]["LLMOpenAICompatible"] = {
+        "module": "llm/openai_compatible/llm_handler_openai_compatible", "api_key": "sk-should-not-matter",
+    }
+    cfg = render(template, RenderOptions(orchestrator_llm_url="http://orch:8100/llm/v1", concurrent_limit=2, fps=20))
+    engine = cfg["default"]["chat_engine"]
+    handlers = engine["handler_configs"]
+    assert handlers["LLMOpenAICompatible"]["enabled"] is False
+    bridge = handlers[BRIDGE_HANDLER]
+    assert bridge["enabled"] is True and bridge["api_url"] == "http://orch:8100/llm/v1"
+    assert "api_key" not in bridge
+    assert engine["concurrent_limit"] == 2
+    assert Path(engine["handler_search_path"][-1], "da_bridge/llm_handler_orchestrator_bridge.py").is_file()
+    assert handlers["RtcClient"]["output_video_fps"] == handlers["LiteAvatar"]["fps"] == 20
+
+
+def test_render_rejects_bad_options() -> None:
+    with pytest.raises(ConfigRenderError):
+        render(load_template(), RenderOptions(concurrent_limit=0))
+    with pytest.raises(ConfigRenderError):
+        render(load_template(), RenderOptions(orchestrator_llm_url="ftp://x"))
+    with pytest.raises(ConfigRenderError):
+        parse_turn_config('{"urls": ["turn:x"]}')
+
+
+@pytest.mark.skipif(not UPSTREAM_TEMPLATE.is_file(), reason="OpenAvatarChat not fetched")
+def test_template_tracks_upstream_handlers() -> None:
+    """Our template must keep every upstream handler except the replaced LLM (catches upstream drift)."""
+    upstream = yaml.safe_load(UPSTREAM_TEMPLATE.read_text(encoding="utf-8"))["default"]["chat_engine"]
+    ours = load_template()["default"]["chat_engine"]
+    missing = set(upstream["handler_configs"]) - set(ours["handler_configs"]) - {"LLMOpenAICompatible"}
+    assert not missing
+    wrapped = {
+        "Edge_TTS": ("tts/edgetts/tts_handler_edgetts", "da_bridge/tts_handler_edgetts_interruptible"),
+        "LiteAvatar": ("avatar/liteavatar/avatar_handler_liteavatar",
+                       "da_bridge/avatar_handler_liteavatar_interruptible"),
+    }
+    for name, conf in upstream["handler_configs"].items():
+        if name in wrapped:
+            assert conf["module"] == wrapped[name][0]
+            assert ours["handler_configs"][name]["module"] == wrapped[name][1]
+        elif name in ours["handler_configs"]:
+            assert ours["handler_configs"][name]["module"] == conf["module"]
+
+
+def test_cli_render_writes_private_file(tmp_path: Path) -> None:
+    out = tmp_path / "oac.yaml"
+    assert cli_main(["render-config", "-o", str(out), "--llm-url", "http://127.0.0.1:9/llm/v1"]) == 0
+    assert oct(out.stat().st_mode & 0o777) == "0o600"
+    assert "GENERATED" in out.read_text(encoding="utf-8")
+
+
+def test_cli_render_container_handlers_dir(tmp_path: Path) -> None:
+    out = tmp_path / "oac.yaml"
+    assert cli_main(["render-config", "-o", str(out), "--handlers-dir", "/opt/da/oac_handlers"]) == 0
+    engine = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]
+    assert engine["handler_search_path"] == ["src/handlers", "/opt/da/oac_handlers"]
+
+
+def test_signaling_request_validation() -> None:
+    assert SignalingRequest.parse({"type": "offer", "sdp": "v=0 something", "webrtc_id": "x"}).body == {
+        "type": "offer", "sdp": "v=0 something"}
+    for bad in (None, [], {"type": "answer", "sdp": "v=0 something"}, {"type": "offer", "sdp": ""},
+                {"type": "ice-candidate", "candidate": "nope"}):
+        with pytest.raises(AvatarEngineError):
+            SignalingRequest.parse(bad)
+
+
+@pytest.mark.asyncio
+async def test_signaling_forward_and_failure_mapping() -> None:
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        if body["webrtc_id"] == "busy":
+            return httpx.Response(200, json={"status": "failed", "meta": {"error": "concurrency_limit_reached"}})
+        return httpx.Response(200, json={"type": "answer", "sdp": "v=0 a"})
+
+    client = OacSignalingClient("https://oac", transport=httpx.MockTransport(handler))
+    offer = SignalingRequest.parse({"type": "offer", "sdp": "v=0 offer-sdp"})
+    assert (await client.forward("s1", offer))["type"] == "answer"
+    assert seen[-1]["webrtc_id"] == "s1"
+    with pytest.raises(AvatarEngineError) as exc:
+        await client.forward("busy", offer)
+    assert exc.value.status_code == 409
+    await client.aclose()
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client = OacSignalingClient("https://oac", transport=httpx.MockTransport(down))
+    with pytest.raises(AvatarEngineError) as exc:
+        await client.forward("s1", offer)
+    assert exc.value.status_code == 502
+    assert (await client.health())["ok"] is False
+    await client.aclose()

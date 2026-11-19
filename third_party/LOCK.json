@@ -1,0 +1,14 @@
+{
+  "OpenAvatarChat": {
+    "url": "https://github.com/HumanAIGC-Engineering/OpenAvatarChat.git",
+    "commit": "8b7b3b45bca28ae9ab5fa72ee31bc03c5a99b08b",
+    "commit_date": "2026-07-31",
+    "license": "Apache-2.0",
+    "submodules": {
+      "src/service/frontend_service/frontend": "a6182afbda3f3b84a6608402a41e55a0c7bc6766",
+      "src/handlers/avatar/liteavatar/algo/liteavatar": "5b7ec850945e03d56fb290b05fb68440c359fa86",
+      "src/handlers/vad/silerovad/silero_vad": "9060f664f20eabb66328e4002a41479ff288f14c"
+    },
+    "notes": "Only the submodules required by the LiteAvatar + SenseVoice + EdgeTTS PoC are initialised. MuseTalk / FlashHead / LAM / CosyVoice submodules are fetched on demand."
+  }
+}

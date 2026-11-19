@@ -1,0 +1,477 @@
+"""Control-channel event protocol (schema v1).
+
+This module is the single source of truth. `packages/protocol/scripts/export_schema.py`
+exports JSON Schema to `packages/protocol/schema/protocol.schema.json`, from which the
+TypeScript types are generated.
+
+Compatibility rules:
+* Minor versions (``1.x``) only add optional fields or new event types; receivers ignore
+  unknown fields and reply ``error{code=UNSUPPORTED_EVENT}`` for unknown event types.
+* A major version change requires a new WebSocket path (``/v2/ws``).
+"""
+
+from __future__ import annotations
+
+import re
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+SCHEMA_VERSION = "1.0"
+SCHEMA_MAJOR = 1
+_SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
+
+# Text token the desktop client injects into OpenAvatarChat as "human text" to make the avatar
+# react to a non-verbal trigger. It must survive OAC's text filter, which keeps only
+# [a-zA-Z0-9], CJK and basic punctuation — hence no brackets/underscores.
+TRIGGER_TOKEN_PREFIX = "DATRIGGER"
+TRIGGER_TOKEN_RE = re.compile(rf"{TRIGGER_TOKEN_PREFIX}([0-9a-f]{{12}})")
+
+MAX_FRAME_BASE64_CHARS = 700_000  # ~512 KiB of binary JPEG/WebP
+
+Identifier = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
+Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
+EpochMs = Annotated[int, Field(ge=0)]
+
+
+def is_supported_schema_version(version: str) -> bool:
+    match = _SCHEMA_VERSION_RE.match(version)
+    return match is not None and int(match.group(1)) == SCHEMA_MAJOR
+
+
+class _Model(BaseModel):
+    # Forward compatibility: unknown fields from newer minor versions are ignored.
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+
+class EventSource(StrEnum):
+    DESKTOP_CLIENT = "desktop-client"
+    MEDIAPIPE_LOCAL = "mediapipe-local"
+    ORCHESTRATOR = "orchestrator"
+    AVATAR_ADAPTER = "avatar-adapter"
+
+
+class ErrorCode(StrEnum):
+    AUTH_INVALID = "AUTH_INVALID"
+    AUTH_EXPIRED = "AUTH_EXPIRED"
+    SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
+    SESSION_LIMIT = "SESSION_LIMIT"
+    SCHEMA_INVALID = "SCHEMA_INVALID"
+    UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION"
+    UNSUPPORTED_EVENT = "UNSUPPORTED_EVENT"
+    SESSION_MISMATCH = "SESSION_MISMATCH"
+    CONSENT_REQUIRED = "CONSENT_REQUIRED"
+    RATE_LIMITED = "RATE_LIMITED"
+    PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+    STALE_EVENT = "STALE_EVENT"
+    UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
+    UPSTREAM_ERROR = "UPSTREAM_ERROR"
+    INTERNAL = "INTERNAL"
+
+
+class Gesture(StrEnum):
+    WAVE_HAND = "wave_hand"
+    THUMBS_UP = "thumbs_up"
+    THUMBS_DOWN = "thumbs_down"
+    OPEN_PALM = "open_palm"
+    VICTORY = "victory"
+    POINTING_UP = "pointing_up"
+    CLOSED_FIST = "closed_fist"
+    I_LOVE_YOU = "i_love_you"
+    NOD = "nod"
+    HEAD_SHAKE = "head_shake"
+
+
+class Pose(StrEnum):
+    HAND_RAISED = "hand_raised"
+    LEANING_IN = "leaning_in"
+
+
+class Handedness(StrEnum):
+    LEFT = "left"
+    RIGHT = "right"
+
+
+class InterruptReason(StrEnum):
+    USER_BUTTON = "user_button"
+    BARGE_IN = "barge_in"
+    GESTURE = "gesture"
+
+
+class CloseReason(StrEnum):
+    DELETED = "deleted"
+    EXPIRED = "expired"
+    IDLE_TIMEOUT = "idle_timeout"
+    REPLACED = "replaced"
+    SERVER_SHUTDOWN = "server_shutdown"
+
+
+class TurnPhase(StrEnum):
+    STARTED = "started"
+    VISION_LOOKUP = "vision_lookup"
+    FIRST_TOKEN = "first_token"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+# --------------------------------------------------------------------------- envelope
+
+
+class EventBase(_Model):
+    schema_version: Annotated[str, Field(pattern=r"^\d+\.\d+$")] = SCHEMA_VERSION
+    event_id: Identifier = Field(description="Idempotency key; duplicates are acknowledged but ignored.")
+    session_id: Identifier
+    seq: Annotated[int, Field(ge=1, description="Per-sender, per-session monotonically increasing.")]
+    timestamp_ms: EpochMs = Field(description="Sender wall-clock (Unix epoch, ms).")
+    source: EventSource
+    ack: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, description="Highest contiguous seq received from the peer (piggy-backed ack)."
+    )
+
+
+# --------------------------------------------------------------------------- client -> server payloads
+
+
+class ClientInfo(_Model):
+    platform: Annotated[str, Field(max_length=32)]
+    app_version: Annotated[str, Field(max_length=32)]
+
+
+class HelloPayload(_Model):
+    client: ClientInfo
+    resume_from_server_seq: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, description="Last server seq the client processed; enables replay after reconnect."
+    )
+    capabilities: list[Annotated[str, Field(max_length=32)]] = Field(default_factory=list, max_length=32)
+
+
+class PingPayload(_Model):
+    nonce: Annotated[str, Field(max_length=64)] = ""
+
+
+class ConsentPayload(_Model):
+    camera_upload: bool = Field(description="User allows sampled camera frames to be uploaded for VLM.")
+    microphone: bool = True
+
+
+class GesturePayload(_Model):
+    gesture: Gesture
+    confidence: Confidence
+    hand: Handedness | None = None
+    started_at_ms: EpochMs
+    duration_ms: Annotated[int, Field(ge=0, le=60_000)]
+    detector: Annotated[str, Field(max_length=32)] = Field(description="Detector id + version, e.g. wave-v1.")
+
+
+class PosePayload(_Model):
+    pose: Pose
+    state: Literal["start", "end"]
+    confidence: Confidence
+
+
+class PresencePayload(_Model):
+    present: bool
+    people_count: Annotated[int, Field(ge=0, le=16)]
+
+
+class FramePayload(_Model):
+    request_id: Identifier | None = Field(default=None, description="Echo of vision.frame_request.request_id.")
+    mime: Literal["image/jpeg", "image/webp"]
+    width: Annotated[int, Field(ge=16, le=1920)]
+    height: Annotated[int, Field(ge=16, le=1920)]
+    captured_at_ms: EpochMs
+    data_b64: Annotated[str, Field(min_length=4, max_length=MAX_FRAME_BASE64_CHARS)]
+
+
+class InterruptPayload(_Model):
+    reason: InterruptReason
+
+
+class AckPayload(_Model):
+    pass
+
+
+# --------------------------------------------------------------------------- server -> client payloads
+
+
+class SessionLimits(_Model):
+    max_events_per_second: float
+    max_frames_per_minute: int
+    max_frame_bytes: int
+    frame_max_width: int
+    stale_event_ms: int
+
+
+class ConsentState(_Model):
+    camera_upload: bool
+    microphone: bool
+    updated_at_ms: EpochMs
+
+
+class WelcomePayload(_Model):
+    resumed: bool
+    server_seq: Annotated[int, Field(ge=0)]
+    last_client_seq: Annotated[int, Field(ge=0)]
+    heartbeat_interval_ms: int
+    limits: SessionLimits
+    consent: ConsentState
+
+
+class PongPayload(_Model):
+    nonce: str = ""
+    client_timestamp_ms: EpochMs
+    server_timestamp_ms: EpochMs
+
+
+class FrameRequestPayload(_Model):
+    request_id: Identifier
+    reason: Annotated[str, Field(max_length=128)]
+    max_width: Annotated[int, Field(ge=64, le=1920)]
+    jpeg_quality: Annotated[float, Field(gt=0.0, le=1.0)]
+    timeout_ms: Annotated[int, Field(ge=100, le=10_000)]
+
+
+class TriggerPayload(_Model):
+    trigger_id: Identifier
+    token: Annotated[str, Field(pattern=TRIGGER_TOKEN_RE.pattern)]
+    reason: Annotated[str, Field(max_length=64)]
+    expires_at_ms: EpochMs
+
+
+class InterruptAckPayload(_Model):
+    cancelled_turns: Annotated[int, Field(ge=0)]
+    epoch: Annotated[int, Field(ge=0)]
+
+
+class TurnPayload(_Model):
+    turn_id: Identifier
+    phase: TurnPhase
+    elapsed_ms: Annotated[int, Field(ge=0)]
+    used_vision: bool = False
+    detail: Annotated[str, Field(max_length=256)] = ""
+
+
+class FusionStatePayload(_Model):
+    summary: Annotated[str, Field(max_length=1024)]
+    recent_gestures: list[Gesture] = Field(default_factory=list, max_length=16)
+    present: bool | None = None
+
+
+class ErrorPayload(_Model):
+    code: ErrorCode
+    message: Annotated[str, Field(max_length=512)]
+    retryable: bool = False
+    ref_event_id: Identifier | None = None
+
+
+class ClosingPayload(_Model):
+    reason: CloseReason
+
+
+# --------------------------------------------------------------------------- events
+
+class SessionHello(EventBase):
+    type: Literal["session.hello"] = "session.hello"
+    payload: HelloPayload
+
+
+class SessionPing(EventBase):
+    type: Literal["session.ping"] = "session.ping"
+    payload: PingPayload = PingPayload()
+
+
+class SessionAck(EventBase):
+    type: Literal["session.ack"] = "session.ack"
+    payload: AckPayload = AckPayload()
+
+
+class ConsentUpdate(EventBase):
+    type: Literal["consent.update"] = "consent.update"
+    payload: ConsentPayload
+
+
+class PerceptionGesture(EventBase):
+    type: Literal["perception.gesture"] = "perception.gesture"
+    payload: GesturePayload
+
+
+class PerceptionPose(EventBase):
+    type: Literal["perception.pose"] = "perception.pose"
+    payload: PosePayload
+
+
+class PerceptionPresence(EventBase):
+    type: Literal["perception.presence"] = "perception.presence"
+    payload: PresencePayload
+
+
+class VisionFrame(EventBase):
+    type: Literal["vision.frame"] = "vision.frame"
+    payload: FramePayload
+
+
+class ControlInterrupt(EventBase):
+    type: Literal["control.interrupt"] = "control.interrupt"
+    payload: InterruptPayload
+
+
+class SessionWelcome(EventBase):
+    type: Literal["session.welcome"] = "session.welcome"
+    payload: WelcomePayload
+
+
+class SessionPong(EventBase):
+    type: Literal["session.pong"] = "session.pong"
+    payload: PongPayload
+
+
+class ConsentStateEvent(EventBase):
+    type: Literal["consent.state"] = "consent.state"
+    payload: ConsentState
+
+
+class VisionFrameRequest(EventBase):
+    type: Literal["vision.frame_request"] = "vision.frame_request"
+    payload: FrameRequestPayload
+
+
+class AvatarTrigger(EventBase):
+    type: Literal["avatar.trigger"] = "avatar.trigger"
+    payload: TriggerPayload
+
+
+class ControlInterruptAck(EventBase):
+    type: Literal["control.interrupt_ack"] = "control.interrupt_ack"
+    payload: InterruptAckPayload
+
+
+class AssistantTurn(EventBase):
+    type: Literal["assistant.turn"] = "assistant.turn"
+    payload: TurnPayload
+
+
+class FusionState(EventBase):
+    type: Literal["fusion.state"] = "fusion.state"
+    payload: FusionStatePayload
+
+
+class ErrorEvent(EventBase):
+    type: Literal["error"] = "error"
+    payload: ErrorPayload
+
+
+class SessionClosing(EventBase):
+    type: Literal["session.closing"] = "session.closing"
+    payload: ClosingPayload
+
+
+ClientEvent = Annotated[
+    SessionHello
+    | SessionPing
+    | SessionAck
+    | ConsentUpdate
+    | PerceptionGesture
+    | PerceptionPose
+    | PerceptionPresence
+    | VisionFrame
+    | ControlInterrupt,
+    Field(discriminator="type"),
+]
+
+ServerEvent = Annotated[
+    SessionWelcome
+    | SessionPong
+    | SessionAck
+    | ConsentStateEvent
+    | VisionFrameRequest
+    | AvatarTrigger
+    | ControlInterruptAck
+    | AssistantTurn
+    | FusionState
+    | ErrorEvent
+    | SessionClosing,
+    Field(discriminator="type"),
+]
+
+CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
+    m.model_fields["type"].default
+    for m in (
+        SessionHello,
+        SessionPing,
+        SessionAck,
+        ConsentUpdate,
+        PerceptionGesture,
+        PerceptionPose,
+        PerceptionPresence,
+        VisionFrame,
+        ControlInterrupt,
+    )
+)
+SERVER_EVENT_TYPES: frozenset[str] = frozenset(
+    m.model_fields["type"].default
+    for m in (
+        SessionWelcome,
+        SessionPong,
+        SessionAck,
+        ConsentStateEvent,
+        VisionFrameRequest,
+        AvatarTrigger,
+        ControlInterruptAck,
+        AssistantTurn,
+        FusionState,
+        ErrorEvent,
+        SessionClosing,
+    )
+)
+
+client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
+server_event_adapter: TypeAdapter[ServerEvent] = TypeAdapter(ServerEvent)
+
+
+# --------------------------------------------------------------------------- REST
+
+
+class CreateSessionRequest(_Model):
+    client: ClientInfo
+    consent: ConsentPayload = ConsentPayload(camera_upload=False, microphone=True)
+
+
+class IceServer(_Model):
+    urls: list[str]
+    username: str | None = None
+    credential: str | None = None
+
+
+class AvatarConnection(_Model):
+    kind: Literal["openavatarchat-rtc"] = "openavatarchat-rtc"
+    offer_url: str = Field(description="fastrtc signaling endpoint (POST SDP offer / ICE candidates).")
+    webrtc_id: Identifier = Field(
+        description="fastrtc webrtc_id (== OAC session id). Reconnects may use '<webrtc_id>-<1..16 alnum>'."
+    )
+    ice_servers: list[IceServer] = Field(default_factory=list)
+    send_camera_video: bool = Field(
+        default=False,
+        description="Send the real camera track to the avatar engine. When false the client must still send a "
+        "synthetic placeholder video track (fastrtc only returns avatar video for an incoming video track).",
+    )
+
+
+class CreateSessionResponse(_Model):
+    session_id: Identifier
+    session_token: str
+    expires_at_ms: EpochMs
+    ws_url: str
+    avatar: AvatarConnection
+    limits: SessionLimits
+
+
+class SessionStatus(_Model):
+    session_id: Identifier
+    created_at_ms: EpochMs
+    expires_at_ms: EpochMs
+    connected: bool
+    consent: ConsentState
+    turns_total: int
+    events_received: int

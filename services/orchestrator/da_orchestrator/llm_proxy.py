@@ -1,0 +1,294 @@
+"""OpenAI-compatible `/llm/v1/chat/completions` endpoint consumed by OpenAvatarChat's LLM handler.
+
+OAC keeps doing VAD → ASR → (this endpoint) → TTS → avatar rendering. This endpoint is where
+the orchestrator fuses perception context, resolves non-verbal triggers, performs consented
+vision lookups, routes to the configured LLM, and enforces interrupt/cancellation.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
+
+from da_protocol import models as m
+from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from da_orchestrator.auth import Authenticator, AuthError
+from da_orchestrator.config import Settings
+from da_orchestrator.fusion import build_context_message, needs_vision
+from da_orchestrator.metrics import Metrics
+from da_orchestrator.providers import LLMProvider, ProviderError, VLMProvider
+from da_orchestrator.session import Session, SessionManager, Turn
+
+log = logging.getLogger(__name__)
+
+SESSION_HEADER = "X-DA-Session-Id"
+FALLBACK_REPLY = "抱歉，我这边出了点问题，请再说一次。"
+_END = object()
+
+
+@dataclass
+class PreparedTurn:
+    messages: list[dict[str, Any]]
+    used_vision: bool
+    suppressed: bool = False  # e.g. expired trigger: answer with silence
+
+
+def message_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+    return ""
+
+
+def _replace_text(message: dict[str, Any], text: str) -> dict[str, Any]:
+    return {**message, "content": text}
+
+
+class LLMProxy:
+    def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator, metrics: Metrics,
+                 llm: LLMProvider, vlm: VLMProvider) -> None:
+        self.settings = settings
+        self.manager = manager
+        self.auth = auth
+        self.metrics = metrics
+        self.llm = llm
+        self.vlm = vlm
+
+    # ------------------------------------------------------------------ preparation
+
+    async def prepare(self, session: Session | None, turn: Turn | None,
+                      messages: list[dict[str, Any]]) -> PreparedTurn:
+        system = [msg for msg in messages if msg.get("role") == "system"]
+        rest = [msg for msg in messages if msg.get("role") != "system"]
+        if self.settings.persona_prompt:
+            system = [{"role": "system", "content": self.settings.persona_prompt}]
+
+        # Historic trigger tokens must not leak into the prompt (the last message is resolved below).
+        for i, msg in enumerate(rest[:-1]):
+            text = message_text(msg)
+            if m.TRIGGER_TOKEN_RE.search(text):
+                rest[i] = _replace_text(msg, m.TRIGGER_TOKEN_RE.sub("[触发事件]", text))
+        if not rest or rest[-1].get("role") != "user":
+            return PreparedTurn(messages=system + rest, used_vision=False)
+
+        user_text = message_text(rest[-1])
+        token_match = m.TRIGGER_TOKEN_RE.search(user_text)
+        if token_match:
+            trigger = session.consume_trigger(token_match.group(0)) if session else None
+            if trigger is None:
+                self.metrics.inc("triggers_rejected_total")
+                return PreparedTurn(messages=[], used_vision=False, suppressed=True)
+            self.metrics.inc("triggers_consumed_total", reason=trigger.reason)
+            rest[-1] = _replace_text(rest[-1], f"[触发事件] {trigger.instruction}")
+            user_text = ""
+
+        vision_note: str | None = None
+        unavailable: str | None = None
+        used_vision = False
+        if session is not None and user_text and needs_vision(user_text):
+            vision_note, unavailable = await self._vision_lookup(session, turn, user_text)
+            used_vision = vision_note is not None
+
+        summary = session.perception.summary() if session is not None else ""
+        context = build_context_message(summary, vision_note=vision_note, vision_unavailable_reason=unavailable)
+        extra = [{"role": "system", "content": context}] if context else []
+        return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
+
+    async def _vision_lookup(self, session: Session, turn: Turn | None,
+                             question: str) -> tuple[str | None, str | None]:
+        if not session.consent.camera_upload:
+            self.metrics.inc("vision_lookups_total", outcome="no_consent")
+            return None, "用户尚未授权上传摄像头画面。如果用户询问画面内容，请礼貌说明需要在客户端开启“允许上传画面”。"
+        started = time.perf_counter()
+        if turn is not None:
+            await session.emit(m.AssistantTurn, m.TurnPayload(
+                turn_id=turn.turn_id, phase=m.TurnPhase.VISION_LOOKUP, elapsed_ms=turn.elapsed_ms(),
+            ))
+        frame = await session.request_frame(reason="user asked about something visual")
+        if frame is None:
+            self.metrics.inc("vision_lookups_total", outcome="no_frame")
+            return None, "暂时无法获取摄像头画面（客户端未响应或已关闭摄像头）。"
+        try:
+            description = await asyncio.wait_for(
+                self.vlm.describe(image_b64=frame.data_b64, mime=frame.mime, question=question),
+                self.settings.vlm_timeout_s,
+            )
+        except (TimeoutError, ProviderError) as exc:
+            self.metrics.inc("vision_lookups_total", outcome="error")
+            log.warning("vision lookup failed", extra={"session_id": session.id, "error": str(exc)})
+            return None, "视觉服务暂时不可用。"
+        finally:
+            self.metrics.observe("vision_lookup_ms", (time.perf_counter() - started) * 1000)
+        self.metrics.inc("vision_lookups_total", outcome="ok")
+        return description, None
+
+    # ------------------------------------------------------------------ streaming
+
+    async def generate(self, session: Session | None, turn: Turn | None,
+                       prepared: PreparedTurn) -> AsyncIterator[str]:
+        """Yield text deltas, stopping promptly when the turn is interrupted or superseded."""
+        if prepared.suppressed:
+            self.metrics.inc("turns_total", outcome="suppressed")
+            if session is not None and turn is not None:
+                session.end_turn(turn)
+                await session.emit(m.AssistantTurn, m.TurnPayload(
+                    turn_id=turn.turn_id, phase=m.TurnPhase.CANCELLED, elapsed_ms=turn.elapsed_ms(),
+                    detail="trigger expired or unknown",
+                ))
+            return
+        queue: asyncio.Queue[object] = asyncio.Queue(maxsize=256)
+
+        async def produce() -> None:
+            try:
+                async for delta in self.llm.stream_chat(prepared.messages, max_tokens=self.settings.llm_max_tokens):
+                    await queue.put(delta)
+            except ProviderError as exc:
+                await queue.put(exc)
+            finally:
+                await queue.put(_END)
+
+        producer = asyncio.create_task(produce())
+        cancel_wait: asyncio.Task[bool] | None = (
+            asyncio.create_task(turn.cancel_event.wait()) if turn is not None else None
+        )
+        outcome = m.TurnPhase.COMPLETED
+        first = True
+        try:
+            while True:
+                getter = asyncio.create_task(queue.get())
+                waiters: set[asyncio.Task[Any]] = {getter}
+                if cancel_wait is not None:
+                    waiters.add(cancel_wait)
+                done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+                if getter not in done:
+                    getter.cancel()
+                    outcome = m.TurnPhase.CANCELLED
+                    break
+                item = getter.result()
+                if item is _END:
+                    break
+                if isinstance(item, ProviderError):
+                    outcome = m.TurnPhase.FAILED
+                    log.warning("llm provider error", extra={"error": str(item)})
+                    yield FALLBACK_REPLY
+                    break
+                if session is not None and turn is not None and not session.is_turn_current(turn):
+                    outcome = m.TurnPhase.CANCELLED
+                    break
+                if first and session is not None and turn is not None:
+                    first = False
+                    self.metrics.observe("turn_first_token_ms", turn.elapsed_ms())
+                    await session.emit(m.AssistantTurn, m.TurnPayload(
+                        turn_id=turn.turn_id, phase=m.TurnPhase.FIRST_TOKEN, elapsed_ms=turn.elapsed_ms(),
+                        used_vision=prepared.used_vision,
+                    ))
+                yield str(item)
+        except asyncio.CancelledError:
+            outcome = m.TurnPhase.CANCELLED  # OAC closed the HTTP stream (barge-in inside OAC)
+            raise
+        finally:
+            producer.cancel()
+            if cancel_wait is not None:
+                cancel_wait.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await producer
+            self.metrics.inc("turns_total", outcome=outcome.value)
+            if session is not None and turn is not None:
+                session.end_turn(turn)
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(session.emit(m.AssistantTurn, m.TurnPayload(
+                        turn_id=turn.turn_id, phase=outcome, elapsed_ms=turn.elapsed_ms(),
+                        used_vision=prepared.used_vision,
+                    )))
+
+    # ------------------------------------------------------------------ HTTP
+
+    def router(self) -> APIRouter:
+        router = APIRouter()
+
+        @router.get("/llm/v1/models")
+        async def list_models(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+            self._check_auth(authorization)
+            return {"object": "list", "data": [{"id": "da-orchestrator", "object": "model"}]}
+
+        @router.post("/llm/v1/chat/completions", response_model=None)
+        async def chat_completions(
+            request: Request,
+            authorization: str | None = Header(default=None),
+            x_da_session_id: str | None = Header(default=None, alias=SESSION_HEADER),
+        ) -> StreamingResponse | JSONResponse:
+            self._check_auth(authorization)
+            try:
+                body = await request.json()
+            except json.JSONDecodeError as exc:
+                raise HTTPException(status_code=400, detail="invalid JSON") from exc
+            messages = body.get("messages") if isinstance(body, dict) else None
+            if not isinstance(messages, list) or not all(isinstance(x, dict) for x in messages):
+                raise HTTPException(status_code=400, detail="messages must be a list of objects")
+            model = str(body.get("model") or "da-orchestrator")
+            stream = bool(body.get("stream", False))
+
+            session = self.manager.resolve_for_avatar(x_da_session_id)
+            if session is None:
+                self.metrics.inc("llm_requests_unbound_total")
+                log.warning("LLM request without resolvable session; no fusion applied",
+                            extra={"avatar_session_id": x_da_session_id})
+            turn = session.begin_turn() if session is not None else None
+            if session is not None and turn is not None:
+                await session.emit(m.AssistantTurn, m.TurnPayload(
+                    turn_id=turn.turn_id, phase=m.TurnPhase.STARTED, elapsed_ms=0,
+                ))
+            try:
+                prepared = await self.prepare(session, turn, messages)
+            except BaseException:
+                if session is not None and turn is not None:
+                    session.end_turn(turn)
+                raise
+            deltas = self.generate(session, turn, prepared)
+            completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+            if stream:
+                return StreamingResponse(
+                    _sse(deltas, completion_id, model), media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                )
+            text = "".join([d async for d in deltas])
+            return JSONResponse({
+                "id": completion_id, "object": "chat.completion", "created": int(time.time()), "model": model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
+                             "finish_reason": "stop"}],
+            })
+
+        return router
+
+    def _check_auth(self, authorization: str | None) -> None:
+        try:
+            self.auth.verify_internal_key(authorization)
+        except AuthError as exc:
+            raise HTTPException(status_code=401, detail=exc.code) from exc
+
+
+async def _sse(deltas: AsyncIterator[str], completion_id: str, model: str) -> AsyncIterator[str]:
+    created = int(time.time())
+
+    def chunk(delta: dict[str, Any], finish: str | None) -> str:
+        return "data: " + json.dumps({
+            "id": completion_id, "object": "chat.completion.chunk", "created": created, "model": model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }, ensure_ascii=False) + "\n\n"
+
+    yield chunk({"role": "assistant", "content": ""}, None)
+    async for text in deltas:
+        yield chunk({"content": text}, None)
+    yield chunk({}, "stop")
+    yield "data: [DONE]\n\n"

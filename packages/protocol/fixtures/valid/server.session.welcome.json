@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "type": "session.welcome",
+  "event_id": "evt-session-welcome-1",
+  "session_id": "sess-example",
+  "seq": 1,
+  "timestamp_ms": 1730000000001,
+  "source": "orchestrator",
+  "payload": {
+    "resumed": false,
+    "server_seq": 1,
+    "last_client_seq": 1,
+    "heartbeat_interval_ms": 10000,
+    "limits": {
+      "max_events_per_second": 20,
+      "max_frames_per_minute": 30,
+      "max_frame_bytes": 524288,
+      "frame_max_width": 640,
+      "stale_event_ms": 5000
+    },
+    "consent": {
+      "camera_upload": false,
+      "microphone": true,
+      "updated_at_ms": 1730000000000
+    }
+  }
+}

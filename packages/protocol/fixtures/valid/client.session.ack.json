@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "type": "session.ack",
+  "event_id": "evt-session-ack-3",
+  "session_id": "sess-example",
+  "seq": 3,
+  "timestamp_ms": 1730000000003,
+  "source": "desktop-client",
+  "ack": 5,
+  "payload": {}
+}

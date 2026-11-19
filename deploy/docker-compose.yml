@@ -1,0 +1,91 @@
+# DigitalAvatar server stack (Linux + NVIDIA Container Toolkit).
+# Usage: see docs/deployment.md. Start with scripts/compose_up.sh, which renders the OAC config first.
+#
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d                 # orchestrator + OAC (GPU0)
+#   docker compose ... --profile turn up -d                                                    # + coturn
+#   docker compose ... --profile local-llm up -d                                               # + vLLM on GPU1 (opt-in)
+#
+# Networking: host mode, because WebRTC media uses dynamic UDP ports chosen by aiortc and
+# OAC's HTTP port must stay on 127.0.0.1 (clients only reach it through the orchestrator's
+# authenticated signaling proxy).
+name: digital-avatar
+
+x-oac-image: &oac_image ${DA_OAC_IMAGE:-open-avatar-chat:cuda128-8b7b3b4}
+
+services:
+  orchestrator:
+    build:
+      context: ..
+      dockerfile: deploy/docker/orchestrator.Dockerfile
+    image: ${DA_ORCHESTRATOR_IMAGE:-da-orchestrator:dev}
+    network_mode: host
+    env_file: .env
+    environment:
+      DA_HOST: ${DA_HOST:-0.0.0.0}
+      DA_OAC_BASE_URL: https://127.0.0.1:8282
+    restart: unless-stopped
+    depends_on:
+      oac:
+        condition: service_started
+
+  oac:
+    # Built from the pinned upstream Dockerfile: scripts/compose_up.sh --build-oac
+    image: *oac_image
+    network_mode: host
+    working_dir: /root/open-avatar-chat
+    command: ["--config", "/opt/da/config/oac.yaml"]
+    environment:
+      # Only the bridge key; the orchestrator's other secrets are not passed to OAC.
+      DA_INTERNAL_LLM_KEY: ${DA_INTERNAL_LLM_KEY:?set DA_INTERNAL_LLM_KEY in deploy/.env}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+    volumes:
+      - ../services/avatar-adapter/oac_handlers:/opt/da/oac_handlers:ro
+      - ./configs/generated/oac.docker.yaml:/opt/da/config/oac.yaml:ro
+      - ../third_party/OpenAvatarChat/models:/root/open-avatar-chat/models
+      - ../third_party/OpenAvatarChat/resource:/root/open-avatar-chat/resource
+      - ../third_party/OpenAvatarChat/ssl_certs:/root/open-avatar-chat/ssl_certs:ro
+      - ../third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights:/root/open-avatar-chat/src/handlers/avatar/liteavatar/algo/liteavatar/weights:ro
+    shm_size: "2gb"
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${DA_OAC_GPU:-0}"]
+              capabilities: [gpu]
+
+  coturn:
+    profiles: ["turn"]
+    image: coturn/coturn:4.6
+    network_mode: host
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    volumes:
+      - ./configs/generated/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    restart: unless-stopped
+
+  vllm:
+    # Optional local LLM on GPU1 (OpenAI-compatible). Not started by default; the model is NOT
+    # downloaded by this repo — DA_LOCAL_LLM_MODEL and DA_LOCAL_LLM_API_KEY must be set (see .env.example).
+    # RTX 5090 (sm_120) needs a vLLM build with CUDA 12.8+; not verified in this repository yet.
+    profiles: ["local-llm"]
+    image: ${DA_VLLM_IMAGE:-vllm/vllm-openai:latest}
+    network_mode: host
+    ipc: host
+    command:
+      - "--model=${DA_LOCAL_LLM_MODEL:-}"
+      - "--host=127.0.0.1"
+      - "--port=8000"
+      - "--api-key=${DA_LOCAL_LLM_API_KEY:-}"
+      - "--gpu-memory-utilization=0.85"
+      - "--max-model-len=8192"
+    volumes:
+      - ${DA_HF_CACHE:-~/.cache/huggingface}:/root/.cache/huggingface
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${DA_LLM_GPU:-1}"]
+              capabilities: [gpu]

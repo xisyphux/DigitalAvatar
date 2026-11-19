@@ -1,0 +1,99 @@
+"""Signaling proxy for OAC's fastrtc endpoint (`POST /webrtc/offer`).
+
+Why proxy instead of letting clients hit OAC directly?
+* the orchestrator authenticates the client and *forces* ``webrtc_id`` to the caller's session id,
+  so a client can never attach to someone else's avatar session;
+* OAC does not send CORS headers, which a Tauri/web client would need;
+* OAC's HTTP port stays private — only WebRTC media (UDP/TURN) must be reachable.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+class AvatarEngineError(Exception):
+    def __init__(self, message: str, *, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class _Offer(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    type: Literal["offer"]
+    sdp: str = Field(min_length=10, max_length=200_000)
+
+
+class _Candidate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    type: Literal["ice-candidate"]
+    candidate: dict[str, Any]
+
+
+class SignalingRequest(BaseModel):
+    """Validated client signaling message (an SDP offer or a trickled ICE candidate)."""
+
+    kind: Literal["offer", "ice-candidate"]
+    body: dict[str, Any]
+    webrtc_id: str | None = None  # client-proposed id; the caller must authorize it
+
+    @classmethod
+    def parse(cls, data: Any) -> SignalingRequest:
+        if not isinstance(data, dict):
+            raise AvatarEngineError("signaling body must be an object", status_code=400)
+        webrtc_id = data.get("webrtc_id")
+        if webrtc_id is not None and not isinstance(webrtc_id, str):
+            raise AvatarEngineError("webrtc_id must be a string", status_code=400)
+        try:
+            if data.get("type") == "offer":
+                offer = _Offer.model_validate(data)
+                return cls(kind="offer", body={"type": offer.type, "sdp": offer.sdp}, webrtc_id=webrtc_id)
+            if data.get("type") == "ice-candidate":
+                cand = _Candidate.model_validate(data)
+                return cls(kind="ice-candidate", body={"type": cand.type, "candidate": cand.candidate},
+                           webrtc_id=webrtc_id)
+        except ValidationError as exc:
+            raise AvatarEngineError(f"invalid signaling message: {exc.errors()[0]['msg']}", status_code=400) from exc
+        raise AvatarEngineError("type must be 'offer' or 'ice-candidate'", status_code=400)
+
+
+class OacSignalingClient:
+    def __init__(self, base_url: str, *, verify_tls: bool = True, timeout_s: float = 10.0,
+                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._client = httpx.AsyncClient(
+            base_url=base_url.rstrip("/"), verify=verify_tls, timeout=timeout_s, transport=transport
+        )
+
+    async def forward(self, webrtc_id: str, request: SignalingRequest) -> dict[str, Any]:
+        """Forward to OAC using ``webrtc_id`` (already authorized by the caller)."""
+        body = {**request.body, "webrtc_id": webrtc_id}
+        try:
+            resp = await self._client.post("/webrtc/offer", json=body)
+        except httpx.HTTPError as exc:
+            raise AvatarEngineError(f"avatar engine unreachable: {exc.__class__.__name__}") from exc
+        if resp.status_code >= 400:
+            raise AvatarEngineError(f"avatar engine rejected signaling (HTTP {resp.status_code})",
+                                    status_code=502 if resp.status_code >= 500 else 409)
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise AvatarEngineError("avatar engine returned non-JSON signaling response") from exc
+        if isinstance(data, dict) and data.get("status") == "failed":
+            # fastrtc reports e.g. concurrency-limit rejections this way.
+            meta = data.get("meta") or {}
+            raise AvatarEngineError(f"avatar engine refused session: {meta.get('error', 'failed')}", status_code=409)
+        return data if isinstance(data, dict) else {"result": data}
+
+    async def health(self) -> dict[str, Any]:
+        """Probe OAC. Uses the WebUI init-config route, which exists whenever the RTC client is loaded."""
+        try:
+            resp = await self._client.get("/openavatarchat/initconfig")
+        except httpx.HTTPError as exc:
+            return {"ok": False, "error": exc.__class__.__name__}
+        return {"ok": resp.status_code == 200, "status_code": resp.status_code}
+
+    async def aclose(self) -> None:
+        await self._client.aclose()

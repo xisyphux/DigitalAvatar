@@ -1,0 +1,20 @@
+{
+  "name": "digital-avatar",
+  "private": true,
+  "version": "0.1.0",
+  "description": "DigitalAvatar TypeScript workspaces: protocol types, local perception, desktop client",
+  "type": "module",
+  "workspaces": [
+    "packages/protocol",
+    "packages/perception-client",
+    "apps/desktop"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present"
+  }
+}

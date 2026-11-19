@@ -1,0 +1,2385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://digital-avatar.local/schema/protocol.schema.json",
+  "title": "DigitalAvatar control protocol",
+  "x-schema-version": "1.0",
+  "x-trigger-token-prefix": "DATRIGGER",
+  "x-roots": [
+    "ClientEvent",
+    "CreateSessionRequest",
+    "CreateSessionResponse",
+    "ServerEvent",
+    "SessionStatus"
+  ],
+  "$defs": {
+    "AckPayload": {
+      "properties": {},
+      "title": "AckPayload",
+      "type": "object"
+    },
+    "AssistantTurn": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "assistant.turn",
+          "default": "assistant.turn",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/TurnPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "AssistantTurn",
+      "type": "object"
+    },
+    "AvatarConnection": {
+      "properties": {
+        "kind": {
+          "const": "openavatarchat-rtc",
+          "default": "openavatarchat-rtc",
+          "title": "Kind",
+          "type": "string"
+        },
+        "offer_url": {
+          "description": "fastrtc signaling endpoint (POST SDP offer / ICE candidates).",
+          "title": "Offer Url",
+          "type": "string"
+        },
+        "webrtc_id": {
+          "description": "fastrtc webrtc_id (== OAC session id). Reconnects may use '<webrtc_id>-<1..16 alnum>'.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Webrtc Id",
+          "type": "string"
+        },
+        "ice_servers": {
+          "items": {
+            "$ref": "#/$defs/IceServer"
+          },
+          "title": "Ice Servers",
+          "type": "array"
+        },
+        "send_camera_video": {
+          "default": false,
+          "description": "Send the real camera track to the avatar engine. When false the client must still send a synthetic placeholder video track (fastrtc only returns avatar video for an incoming video track).",
+          "title": "Send Camera Video",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "offer_url",
+        "webrtc_id"
+      ],
+      "title": "AvatarConnection",
+      "type": "object"
+    },
+    "AvatarTrigger": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "avatar.trigger",
+          "default": "avatar.trigger",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/TriggerPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "AvatarTrigger",
+      "type": "object"
+    },
+    "ClientEvent": {
+      "discriminator": {
+        "mapping": {
+          "consent.update": "#/$defs/ConsentUpdate",
+          "control.interrupt": "#/$defs/ControlInterrupt",
+          "perception.gesture": "#/$defs/PerceptionGesture",
+          "perception.pose": "#/$defs/PerceptionPose",
+          "perception.presence": "#/$defs/PerceptionPresence",
+          "session.ack": "#/$defs/SessionAck",
+          "session.hello": "#/$defs/SessionHello",
+          "session.ping": "#/$defs/SessionPing",
+          "vision.frame": "#/$defs/VisionFrame"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SessionHello"
+        },
+        {
+          "$ref": "#/$defs/SessionPing"
+        },
+        {
+          "$ref": "#/$defs/SessionAck"
+        },
+        {
+          "$ref": "#/$defs/ConsentUpdate"
+        },
+        {
+          "$ref": "#/$defs/PerceptionGesture"
+        },
+        {
+          "$ref": "#/$defs/PerceptionPose"
+        },
+        {
+          "$ref": "#/$defs/PerceptionPresence"
+        },
+        {
+          "$ref": "#/$defs/VisionFrame"
+        },
+        {
+          "$ref": "#/$defs/ControlInterrupt"
+        }
+      ]
+    },
+    "ClientInfo": {
+      "properties": {
+        "platform": {
+          "maxLength": 32,
+          "title": "Platform",
+          "type": "string"
+        },
+        "app_version": {
+          "maxLength": 32,
+          "title": "App Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "platform",
+        "app_version"
+      ],
+      "title": "ClientInfo",
+      "type": "object"
+    },
+    "CloseReason": {
+      "enum": [
+        "deleted",
+        "expired",
+        "idle_timeout",
+        "replaced",
+        "server_shutdown"
+      ],
+      "title": "CloseReason",
+      "type": "string"
+    },
+    "ClosingPayload": {
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/CloseReason"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "ClosingPayload",
+      "type": "object"
+    },
+    "ConsentPayload": {
+      "properties": {
+        "camera_upload": {
+          "description": "User allows sampled camera frames to be uploaded for VLM.",
+          "title": "Camera Upload",
+          "type": "boolean"
+        },
+        "microphone": {
+          "default": true,
+          "title": "Microphone",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "camera_upload"
+      ],
+      "title": "ConsentPayload",
+      "type": "object"
+    },
+    "ConsentState": {
+      "properties": {
+        "camera_upload": {
+          "title": "Camera Upload",
+          "type": "boolean"
+        },
+        "microphone": {
+          "title": "Microphone",
+          "type": "boolean"
+        },
+        "updated_at_ms": {
+          "minimum": 0,
+          "title": "Updated At Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "camera_upload",
+        "microphone",
+        "updated_at_ms"
+      ],
+      "title": "ConsentState",
+      "type": "object"
+    },
+    "ConsentStateEvent": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "consent.state",
+          "default": "consent.state",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ConsentState"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ConsentStateEvent",
+      "type": "object"
+    },
+    "ConsentUpdate": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "consent.update",
+          "default": "consent.update",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ConsentPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ConsentUpdate",
+      "type": "object"
+    },
+    "ControlInterrupt": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "control.interrupt",
+          "default": "control.interrupt",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/InterruptPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ControlInterrupt",
+      "type": "object"
+    },
+    "ControlInterruptAck": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "control.interrupt_ack",
+          "default": "control.interrupt_ack",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/InterruptAckPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ControlInterruptAck",
+      "type": "object"
+    },
+    "CreateSessionRequest": {
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/ClientInfo"
+        },
+        "consent": {
+          "$ref": "#/$defs/ConsentPayload",
+          "default": {
+            "camera_upload": false,
+            "microphone": true
+          }
+        }
+      },
+      "required": [
+        "client"
+      ],
+      "title": "CreateSessionRequest",
+      "type": "object"
+    },
+    "CreateSessionResponse": {
+      "properties": {
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "session_token": {
+          "title": "Session Token",
+          "type": "string"
+        },
+        "expires_at_ms": {
+          "minimum": 0,
+          "title": "Expires At Ms",
+          "type": "integer"
+        },
+        "ws_url": {
+          "title": "Ws Url",
+          "type": "string"
+        },
+        "avatar": {
+          "$ref": "#/$defs/AvatarConnection"
+        },
+        "limits": {
+          "$ref": "#/$defs/SessionLimits"
+        }
+      },
+      "required": [
+        "session_id",
+        "session_token",
+        "expires_at_ms",
+        "ws_url",
+        "avatar",
+        "limits"
+      ],
+      "title": "CreateSessionResponse",
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "AUTH_INVALID",
+        "AUTH_EXPIRED",
+        "SESSION_NOT_FOUND",
+        "SESSION_LIMIT",
+        "SCHEMA_INVALID",
+        "UNSUPPORTED_VERSION",
+        "UNSUPPORTED_EVENT",
+        "SESSION_MISMATCH",
+        "CONSENT_REQUIRED",
+        "RATE_LIMITED",
+        "PAYLOAD_TOO_LARGE",
+        "STALE_EVENT",
+        "UPSTREAM_TIMEOUT",
+        "UPSTREAM_ERROR",
+        "INTERNAL"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "ErrorEvent": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "error",
+          "default": "error",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ErrorPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ErrorEvent",
+      "type": "object"
+    },
+    "ErrorPayload": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "maxLength": 512,
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "ref_event_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_\\-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref Event Id"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorPayload",
+      "type": "object"
+    },
+    "EventSource": {
+      "enum": [
+        "desktop-client",
+        "mediapipe-local",
+        "orchestrator",
+        "avatar-adapter"
+      ],
+      "title": "EventSource",
+      "type": "string"
+    },
+    "FramePayload": {
+      "properties": {
+        "request_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_\\-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Echo of vision.frame_request.request_id.",
+          "title": "Request Id"
+        },
+        "mime": {
+          "enum": [
+            "image/jpeg",
+            "image/webp"
+          ],
+          "title": "Mime",
+          "type": "string"
+        },
+        "width": {
+          "maximum": 1920,
+          "minimum": 16,
+          "title": "Width",
+          "type": "integer"
+        },
+        "height": {
+          "maximum": 1920,
+          "minimum": 16,
+          "title": "Height",
+          "type": "integer"
+        },
+        "captured_at_ms": {
+          "minimum": 0,
+          "title": "Captured At Ms",
+          "type": "integer"
+        },
+        "data_b64": {
+          "maxLength": 700000,
+          "minLength": 4,
+          "title": "Data B64",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mime",
+        "width",
+        "height",
+        "captured_at_ms",
+        "data_b64"
+      ],
+      "title": "FramePayload",
+      "type": "object"
+    },
+    "FrameRequestPayload": {
+      "properties": {
+        "request_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 128,
+          "title": "Reason",
+          "type": "string"
+        },
+        "max_width": {
+          "maximum": 1920,
+          "minimum": 64,
+          "title": "Max Width",
+          "type": "integer"
+        },
+        "jpeg_quality": {
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "title": "Jpeg Quality",
+          "type": "number"
+        },
+        "timeout_ms": {
+          "maximum": 10000,
+          "minimum": 100,
+          "title": "Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "reason",
+        "max_width",
+        "jpeg_quality",
+        "timeout_ms"
+      ],
+      "title": "FrameRequestPayload",
+      "type": "object"
+    },
+    "FusionState": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "fusion.state",
+          "default": "fusion.state",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/FusionStatePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "FusionState",
+      "type": "object"
+    },
+    "FusionStatePayload": {
+      "properties": {
+        "summary": {
+          "maxLength": 1024,
+          "title": "Summary",
+          "type": "string"
+        },
+        "recent_gestures": {
+          "items": {
+            "$ref": "#/$defs/Gesture"
+          },
+          "maxItems": 16,
+          "title": "Recent Gestures",
+          "type": "array"
+        },
+        "present": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Present"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "FusionStatePayload",
+      "type": "object"
+    },
+    "Gesture": {
+      "enum": [
+        "wave_hand",
+        "thumbs_up",
+        "thumbs_down",
+        "open_palm",
+        "victory",
+        "pointing_up",
+        "closed_fist",
+        "i_love_you",
+        "nod",
+        "head_shake"
+      ],
+      "title": "Gesture",
+      "type": "string"
+    },
+    "GesturePayload": {
+      "properties": {
+        "gesture": {
+          "$ref": "#/$defs/Gesture"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "hand": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Handedness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_at_ms": {
+          "minimum": 0,
+          "title": "Started At Ms",
+          "type": "integer"
+        },
+        "duration_ms": {
+          "maximum": 60000,
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "detector": {
+          "description": "Detector id + version, e.g. wave-v1.",
+          "maxLength": 32,
+          "title": "Detector",
+          "type": "string"
+        }
+      },
+      "required": [
+        "gesture",
+        "confidence",
+        "started_at_ms",
+        "duration_ms",
+        "detector"
+      ],
+      "title": "GesturePayload",
+      "type": "object"
+    },
+    "Handedness": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "title": "Handedness",
+      "type": "string"
+    },
+    "HelloPayload": {
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/ClientInfo"
+        },
+        "resume_from_server_seq": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Last server seq the client processed; enables replay after reconnect.",
+          "title": "Resume From Server Seq"
+        },
+        "capabilities": {
+          "items": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Capabilities",
+          "type": "array"
+        }
+      },
+      "required": [
+        "client"
+      ],
+      "title": "HelloPayload",
+      "type": "object"
+    },
+    "IceServer": {
+      "properties": {
+        "urls": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Urls",
+          "type": "array"
+        },
+        "username": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Username"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential"
+        }
+      },
+      "required": [
+        "urls"
+      ],
+      "title": "IceServer",
+      "type": "object"
+    },
+    "InterruptAckPayload": {
+      "properties": {
+        "cancelled_turns": {
+          "minimum": 0,
+          "title": "Cancelled Turns",
+          "type": "integer"
+        },
+        "epoch": {
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cancelled_turns",
+        "epoch"
+      ],
+      "title": "InterruptAckPayload",
+      "type": "object"
+    },
+    "InterruptPayload": {
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/InterruptReason"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "InterruptPayload",
+      "type": "object"
+    },
+    "InterruptReason": {
+      "enum": [
+        "user_button",
+        "barge_in",
+        "gesture"
+      ],
+      "title": "InterruptReason",
+      "type": "string"
+    },
+    "PerceptionGesture": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "perception.gesture",
+          "default": "perception.gesture",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/GesturePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PerceptionGesture",
+      "type": "object"
+    },
+    "PerceptionPose": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "perception.pose",
+          "default": "perception.pose",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PosePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PerceptionPose",
+      "type": "object"
+    },
+    "PerceptionPresence": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "perception.presence",
+          "default": "perception.presence",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresencePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PerceptionPresence",
+      "type": "object"
+    },
+    "PingPayload": {
+      "properties": {
+        "nonce": {
+          "default": "",
+          "maxLength": 64,
+          "title": "Nonce",
+          "type": "string"
+        }
+      },
+      "title": "PingPayload",
+      "type": "object"
+    },
+    "PongPayload": {
+      "properties": {
+        "nonce": {
+          "default": "",
+          "title": "Nonce",
+          "type": "string"
+        },
+        "client_timestamp_ms": {
+          "minimum": 0,
+          "title": "Client Timestamp Ms",
+          "type": "integer"
+        },
+        "server_timestamp_ms": {
+          "minimum": 0,
+          "title": "Server Timestamp Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "client_timestamp_ms",
+        "server_timestamp_ms"
+      ],
+      "title": "PongPayload",
+      "type": "object"
+    },
+    "Pose": {
+      "enum": [
+        "hand_raised",
+        "leaning_in"
+      ],
+      "title": "Pose",
+      "type": "string"
+    },
+    "PosePayload": {
+      "properties": {
+        "pose": {
+          "$ref": "#/$defs/Pose"
+        },
+        "state": {
+          "enum": [
+            "start",
+            "end"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        }
+      },
+      "required": [
+        "pose",
+        "state",
+        "confidence"
+      ],
+      "title": "PosePayload",
+      "type": "object"
+    },
+    "PresencePayload": {
+      "properties": {
+        "present": {
+          "title": "Present",
+          "type": "boolean"
+        },
+        "people_count": {
+          "maximum": 16,
+          "minimum": 0,
+          "title": "People Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "present",
+        "people_count"
+      ],
+      "title": "PresencePayload",
+      "type": "object"
+    },
+    "ServerEvent": {
+      "discriminator": {
+        "mapping": {
+          "assistant.turn": "#/$defs/AssistantTurn",
+          "avatar.trigger": "#/$defs/AvatarTrigger",
+          "consent.state": "#/$defs/ConsentStateEvent",
+          "control.interrupt_ack": "#/$defs/ControlInterruptAck",
+          "error": "#/$defs/ErrorEvent",
+          "fusion.state": "#/$defs/FusionState",
+          "session.ack": "#/$defs/SessionAck",
+          "session.closing": "#/$defs/SessionClosing",
+          "session.pong": "#/$defs/SessionPong",
+          "session.welcome": "#/$defs/SessionWelcome",
+          "vision.frame_request": "#/$defs/VisionFrameRequest"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SessionWelcome"
+        },
+        {
+          "$ref": "#/$defs/SessionPong"
+        },
+        {
+          "$ref": "#/$defs/SessionAck"
+        },
+        {
+          "$ref": "#/$defs/ConsentStateEvent"
+        },
+        {
+          "$ref": "#/$defs/VisionFrameRequest"
+        },
+        {
+          "$ref": "#/$defs/AvatarTrigger"
+        },
+        {
+          "$ref": "#/$defs/ControlInterruptAck"
+        },
+        {
+          "$ref": "#/$defs/AssistantTurn"
+        },
+        {
+          "$ref": "#/$defs/FusionState"
+        },
+        {
+          "$ref": "#/$defs/ErrorEvent"
+        },
+        {
+          "$ref": "#/$defs/SessionClosing"
+        }
+      ]
+    },
+    "SessionAck": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "session.ack",
+          "default": "session.ack",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/AckPayload",
+          "default": {}
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source"
+      ],
+      "title": "SessionAck",
+      "type": "object"
+    },
+    "SessionClosing": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "session.closing",
+          "default": "session.closing",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ClosingPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "SessionClosing",
+      "type": "object"
+    },
+    "SessionHello": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "session.hello",
+          "default": "session.hello",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/HelloPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "SessionHello",
+      "type": "object"
+    },
+    "SessionLimits": {
+      "properties": {
+        "max_events_per_second": {
+          "title": "Max Events Per Second",
+          "type": "number"
+        },
+        "max_frames_per_minute": {
+          "title": "Max Frames Per Minute",
+          "type": "integer"
+        },
+        "max_frame_bytes": {
+          "title": "Max Frame Bytes",
+          "type": "integer"
+        },
+        "frame_max_width": {
+          "title": "Frame Max Width",
+          "type": "integer"
+        },
+        "stale_event_ms": {
+          "title": "Stale Event Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_events_per_second",
+        "max_frames_per_minute",
+        "max_frame_bytes",
+        "frame_max_width",
+        "stale_event_ms"
+      ],
+      "title": "SessionLimits",
+      "type": "object"
+    },
+    "SessionPing": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "session.ping",
+          "default": "session.ping",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PingPayload",
+          "default": {
+            "nonce": ""
+          }
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source"
+      ],
+      "title": "SessionPing",
+      "type": "object"
+    },
+    "SessionPong": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "session.pong",
+          "default": "session.pong",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PongPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "SessionPong",
+      "type": "object"
+    },
+    "SessionStatus": {
+      "properties": {
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "created_at_ms": {
+          "minimum": 0,
+          "title": "Created At Ms",
+          "type": "integer"
+        },
+        "expires_at_ms": {
+          "minimum": 0,
+          "title": "Expires At Ms",
+          "type": "integer"
+        },
+        "connected": {
+          "title": "Connected",
+          "type": "boolean"
+        },
+        "consent": {
+          "$ref": "#/$defs/ConsentState"
+        },
+        "turns_total": {
+          "title": "Turns Total",
+          "type": "integer"
+        },
+        "events_received": {
+          "title": "Events Received",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "created_at_ms",
+        "expires_at_ms",
+        "connected",
+        "consent",
+        "turns_total",
+        "events_received"
+      ],
+      "title": "SessionStatus",
+      "type": "object"
+    },
+    "SessionWelcome": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "session.welcome",
+          "default": "session.welcome",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/WelcomePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "SessionWelcome",
+      "type": "object"
+    },
+    "TriggerPayload": {
+      "properties": {
+        "trigger_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Trigger Id",
+          "type": "string"
+        },
+        "token": {
+          "pattern": "DATRIGGER([0-9a-f]{12})",
+          "title": "Token",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 64,
+          "title": "Reason",
+          "type": "string"
+        },
+        "expires_at_ms": {
+          "minimum": 0,
+          "title": "Expires At Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "trigger_id",
+        "token",
+        "reason",
+        "expires_at_ms"
+      ],
+      "title": "TriggerPayload",
+      "type": "object"
+    },
+    "TurnPayload": {
+      "properties": {
+        "turn_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/TurnPhase"
+        },
+        "elapsed_ms": {
+          "minimum": 0,
+          "title": "Elapsed Ms",
+          "type": "integer"
+        },
+        "used_vision": {
+          "default": false,
+          "title": "Used Vision",
+          "type": "boolean"
+        },
+        "detail": {
+          "default": "",
+          "maxLength": 256,
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "phase",
+        "elapsed_ms"
+      ],
+      "title": "TurnPayload",
+      "type": "object"
+    },
+    "TurnPhase": {
+      "enum": [
+        "started",
+        "vision_lookup",
+        "first_token",
+        "completed",
+        "cancelled",
+        "failed"
+      ],
+      "title": "TurnPhase",
+      "type": "string"
+    },
+    "VisionFrame": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "vision.frame",
+          "default": "vision.frame",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/FramePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "VisionFrame",
+      "type": "object"
+    },
+    "VisionFrameRequest": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "vision.frame_request",
+          "default": "vision.frame_request",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/FrameRequestPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "VisionFrameRequest",
+      "type": "object"
+    },
+    "WelcomePayload": {
+      "properties": {
+        "resumed": {
+          "title": "Resumed",
+          "type": "boolean"
+        },
+        "server_seq": {
+          "minimum": 0,
+          "title": "Server Seq",
+          "type": "integer"
+        },
+        "last_client_seq": {
+          "minimum": 0,
+          "title": "Last Client Seq",
+          "type": "integer"
+        },
+        "heartbeat_interval_ms": {
+          "title": "Heartbeat Interval Ms",
+          "type": "integer"
+        },
+        "limits": {
+          "$ref": "#/$defs/SessionLimits"
+        },
+        "consent": {
+          "$ref": "#/$defs/ConsentState"
+        }
+      },
+      "required": [
+        "resumed",
+        "server_seq",
+        "last_client_seq",
+        "heartbeat_interval_ms",
+        "limits",
+        "consent"
+      ],
+      "title": "WelcomePayload",
+      "type": "object"
+    }
+  }
+}

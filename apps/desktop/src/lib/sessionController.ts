@@ -1,0 +1,504 @@
+import type { ConsentPayload, ConsentState, CreateSessionResponse, ServerEventOf } from "@da/protocol";
+import type { MediaPipePerception, MediaPipePerceptionOptions } from "@da/perception-client";
+import { createSession, deleteSession, detectPlatform } from "./api.js";
+import { ControlChannel, type ConnectionStatus } from "./controlChannel.js";
+import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
+import { EMPTY_LATENCY, latencyReducer, type LatencyState } from "./latency.js";
+import type { OacMessage } from "./oacChannel.js";
+import type { Settings } from "./settings.js";
+import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
+import { TriggerTracker, triggerNote } from "./triggers.js";
+import {
+  AvatarPeer,
+  createPlaceholderVideoTrack,
+  createSilentAudioTrack,
+  makeWebrtcId,
+  toRtcIceServers,
+  type OwnedTrack,
+} from "./webrtc.js";
+
+export type SessionPhase = "idle" | "starting" | "running" | "ending" | "ended" | "error";
+export type AvatarStatus = RTCPeerConnectionState | "idle" | "signaling";
+
+export interface PerceptionStatus {
+  state: "off" | "loading" | "running" | "error";
+  message: string | null;
+  lastDetection: string | null;
+}
+
+export interface SessionState {
+  phase: SessionPhase;
+  error: string | null;
+  sessionId: string | null;
+  control: ConnectionStatus;
+  avatar: AvatarStatus;
+  dataChannelOpen: boolean;
+  /** What the user asked for (toggles). */
+  consent: ConsentPayload & { microphone: boolean };
+  /** What the orchestrator has applied (authoritative). */
+  serverConsent: ConsentState | null;
+  transcript: TranscriptState;
+  latency: LatencyState;
+  rttMs: number | null;
+  fusionSummary: string | null;
+  remoteStream: MediaStream | null;
+  cameraStream: MediaStream | null;
+  perception: PerceptionStatus;
+  framesSent: number;
+  framesSkipped: number;
+}
+
+const INITIAL_STATE: SessionState = {
+  phase: "idle",
+  error: null,
+  sessionId: null,
+  control: "idle",
+  avatar: "idle",
+  dataChannelOpen: false,
+  consent: { camera_upload: false, microphone: true },
+  serverConsent: null,
+  transcript: EMPTY_TRANSCRIPT,
+  latency: EMPTY_LATENCY,
+  rttMs: null,
+  fusionSummary: null,
+  remoteStream: null,
+  cameraStream: null,
+  perception: { state: "off", message: null, lastDetection: null },
+  framesSent: 0,
+  framesSkipped: 0,
+};
+
+const GESTURE_TEXT: Record<string, string> = {
+  wave_hand: "挥手",
+  thumbs_up: "点赞",
+  thumbs_down: "踩",
+  open_palm: "张开手掌",
+  victory: "比耶",
+  pointing_up: "食指向上",
+  closed_fist: "握拳",
+  i_love_you: "我爱你",
+  nod: "点头",
+  head_shake: "摇头",
+};
+
+export interface SessionControllerOptions {
+  appVersion: string;
+  isTauri: boolean;
+  mediapipe?: Partial<MediaPipePerceptionOptions>;
+  /** Max avatar (WebRTC) reconnect attempts before giving up. */
+  avatarReconnectAttempts?: number;
+}
+
+/**
+ * Glue between the orchestrator session, the control channel, the avatar WebRTC connection,
+ * local perception and the UI. Exposes an immutable snapshot for `useSyncExternalStore`.
+ */
+export class SessionController {
+  private state: SessionState = INITIAL_STATE;
+  private readonly listeners = new Set<() => void>();
+
+  private settings: Settings | null = null;
+  private session: CreateSessionResponse | null = null;
+  private channel: ControlChannel | null = null;
+  private peer: AvatarPeer | null = null;
+  private perception: MediaPipePerception | null = null;
+  private triggers = new TriggerTracker();
+  private cameraStream: MediaStream | null = null;
+  private cameraVideo: HTMLVideoElement | null = null;
+  private micTrack: MediaStreamTrack | null = null;
+  private silentAudio: OwnedTrack | null = null;
+  private placeholderVideo: OwnedTrack | null = null;
+  private avatarAttempt = 0;
+  private avatarRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private unsubscribers: Array<() => void> = [];
+  private generation = 0;
+
+  constructor(private readonly options: SessionControllerOptions) {}
+
+  // ------------------------------------------------------------------------------------------ store
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): SessionState => this.state;
+
+  private update(patch: Partial<SessionState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  private transcript(action: TranscriptAction): void {
+    this.update({ transcript: transcriptReducer(this.state.transcript, action) });
+  }
+
+  private note(text: string): void {
+    this.transcript({ type: "system", text, atMs: Date.now() });
+  }
+
+  // ------------------------------------------------------------------------------------------ lifecycle
+
+  async start(settings: Settings): Promise<void> {
+    if (this.state.phase === "starting" || this.state.phase === "running") return;
+    const generation = ++this.generation;
+    this.settings = settings;
+    const consent = this.state.consent;
+    this.update({
+      ...INITIAL_STATE,
+      consent,
+      phase: "starting",
+      transcript: this.state.transcript,
+    });
+    try {
+      await this.acquireMedia(consent.microphone);
+      if (generation !== this.generation) return;
+
+      const session = await createSession(settings.baseUrl, settings.clientToken, {
+        platform: detectPlatform(navigator.userAgent, this.options.isTauri),
+        appVersion: this.options.appVersion,
+        consent,
+      });
+      if (generation !== this.generation) {
+        void deleteSession(settings.baseUrl, session.session_id, session.session_token).catch(() => undefined);
+        return;
+      }
+      this.session = session;
+      this.update({ sessionId: session.session_id, phase: "running" });
+      this.note(`会话已创建：${session.session_id}`);
+
+      this.startControlChannel(session);
+      void this.startPerception();
+      await this.connectAvatar();
+    } catch (err) {
+      if (generation !== this.generation) return;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.teardown();
+      this.update({ phase: "error", error: message });
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.state.phase === "idle" || this.state.phase === "ended") return;
+    this.generation++;
+    this.update({ phase: "ending" });
+    await this.teardown();
+    this.update({ phase: "ended" });
+    this.note("会话已结束");
+  }
+
+  /** Stops tracks, closes pc/dc/ws, clears timers and deletes the server session. */
+  private async teardown(): Promise<void> {
+    for (const off of this.unsubscribers.splice(0)) off();
+    if (this.avatarRetryTimer) clearTimeout(this.avatarRetryTimer);
+    this.avatarRetryTimer = null;
+
+    this.perception?.close();
+    this.perception = null;
+
+    this.peer?.dispose();
+    this.peer = null;
+    this.channel?.close();
+    this.channel = null;
+
+    this.micTrack?.stop();
+    this.micTrack = null;
+    this.silentAudio?.stop();
+    this.silentAudio = null;
+    this.placeholderVideo?.stop();
+    this.placeholderVideo = null;
+    for (const track of this.cameraStream?.getTracks() ?? []) track.stop();
+    this.cameraStream = null;
+    if (this.cameraVideo) this.cameraVideo.srcObject = null;
+    this.cameraVideo = null;
+
+    const session = this.session;
+    this.session = null;
+    if (session && this.settings) {
+      try {
+        await deleteSession(this.settings.baseUrl, session.session_id, session.session_token);
+      } catch (err) {
+        console.warn("session delete failed", err);
+      }
+    }
+    this.update({
+      control: "closed",
+      avatar: "closed",
+      dataChannelOpen: false,
+      remoteStream: null,
+      cameraStream: null,
+      perception: { state: "off", message: null, lastDetection: null },
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------ media
+
+  private async acquireMedia(microphone: boolean): Promise<void> {
+    try {
+      this.cameraStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        audio: false,
+      });
+      const video = document.createElement("video");
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = this.cameraStream;
+      await video.play().catch(() => undefined);
+      this.cameraVideo = video;
+      this.update({ cameraStream: this.cameraStream });
+    } catch (err) {
+      this.note(`无法打开摄像头（本地感知与画面上传不可用）：${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (microphone) await this.enableMicrophone();
+  }
+
+  private async enableMicrophone(): Promise<MediaStreamTrack | null> {
+    if (this.micTrack) return this.micTrack;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+      this.micTrack = stream.getAudioTracks()[0] ?? null;
+    } catch (err) {
+      this.note(`无法打开麦克风：${err instanceof Error ? err.message : String(err)}`);
+    }
+    return this.micTrack;
+  }
+
+  private audioTrackForAvatar(): MediaStreamTrack {
+    if (this.state.consent.microphone && this.micTrack) return this.micTrack;
+    this.silentAudio ??= createSilentAudioTrack();
+    return this.silentAudio.track;
+  }
+
+  /** Real camera only when the server allows it AND the user consented to camera upload. */
+  private videoTrackForAvatar(): MediaStreamTrack {
+    const camera = this.cameraStream?.getVideoTracks()[0];
+    if (this.session?.avatar.send_camera_video && this.state.consent.camera_upload && camera) return camera;
+    this.placeholderVideo ??= createPlaceholderVideoTrack();
+    return this.placeholderVideo.track;
+  }
+
+  // ------------------------------------------------------------------------------------------ control channel
+
+  private startControlChannel(session: CreateSessionResponse): void {
+    const channel = new ControlChannel({
+      sessionId: session.session_id,
+      wsUrl: session.ws_url,
+      sessionToken: session.session_token,
+      client: {
+        platform: detectPlatform(navigator.userAgent, this.options.isTauri),
+        app_version: this.options.appVersion,
+      },
+      limits: session.limits,
+      capabilities: ["avatar.trigger", "vision.frame"],
+    });
+    this.channel = channel;
+    const subs = this.unsubscribers;
+    subs.push(
+      channel.on("status", (control) => this.update({ control })),
+      channel.on("rtt", ({ rttMs }) => this.update({ rttMs })),
+      channel.on("protocolError", (message) => console.warn("[control]", message)),
+      channel.on("welcome", ({ fresh, resumed, event }) => {
+        this.update({ serverConsent: event.payload.consent });
+        if (!fresh && !resumed) this.note("控制通道已重连（部分服务器事件已丢失）");
+        if (fresh && !this.consentMatches(event.payload.consent)) this.sendConsent();
+      }),
+      channel.on("closed", ({ code, closing }) => {
+        if (this.state.phase !== "running") return;
+        const why = closing ? `服务器关闭会话（${closing}）` : `控制通道已断开（${code}）`;
+        this.note(why);
+        this.session = null; // already gone server-side
+        void this.teardown().then(() => this.update({ phase: "ended", error: why }));
+      }),
+      channel.onEvent("consent.state", (e) => this.update({ serverConsent: e.payload })),
+      channel.onEvent("vision.frame_request", (e) => void this.handleFrameRequest(e)),
+      channel.onEvent("avatar.trigger", (e) => this.handleTrigger(e)),
+      channel.onEvent("assistant.turn", (e) =>
+        this.update({ latency: latencyReducer(this.state.latency, e.payload) }),
+      ),
+      channel.onEvent("fusion.state", (e) => this.update({ fusionSummary: e.payload.summary })),
+      channel.onEvent("control.interrupt_ack", (e) => {
+        if (e.payload.cancelled_turns > 0) this.note(`已打断 ${e.payload.cancelled_turns} 个回复`);
+      }),
+      channel.onEvent("error", (e) => {
+        if (e.payload.code !== "RATE_LIMITED") this.note(`服务器错误 ${e.payload.code}：${e.payload.message}`);
+      }),
+    );
+    channel.connect();
+  }
+
+  private consentMatches(server: ConsentState): boolean {
+    const desired = this.state.consent;
+    return server.camera_upload === desired.camera_upload && server.microphone === desired.microphone;
+  }
+
+  private sendConsent(): void {
+    const { camera_upload, microphone } = this.state.consent;
+    this.channel?.send("consent.update", { camera_upload, microphone });
+  }
+
+  async setConsent(patch: Partial<SessionState["consent"]>): Promise<void> {
+    const consent = { ...this.state.consent, ...patch };
+    this.update({ consent });
+    if (this.state.phase !== "running") return;
+    this.sendConsent();
+    if ("microphone" in patch) {
+      if (consent.microphone) await this.enableMicrophone();
+      else {
+        this.micTrack?.stop();
+        this.micTrack = null;
+      }
+      await this.peer?.replaceAudioTrack(this.audioTrackForAvatar());
+    }
+    if ("camera_upload" in patch && this.session?.avatar.send_camera_video) {
+      await this.peer?.replaceVideoTrack(this.videoTrackForAvatar());
+    }
+  }
+
+  private async handleFrameRequest(event: ServerEventOf<"vision.frame_request">): Promise<void> {
+    const channel = this.channel;
+    const video = this.cameraVideo;
+    // Upload only with consent (both locally and as applied by the server); otherwise let it time out.
+    const allowed = this.state.consent.camera_upload && this.state.serverConsent?.camera_upload === true;
+    if (!channel || !video || !allowed || video.videoWidth === 0) {
+      this.update({ framesSkipped: this.state.framesSkipped + 1 });
+      return;
+    }
+    try {
+      const frame = await captureFrame(
+        video.videoWidth,
+        video.videoHeight,
+        event.payload,
+        channel.limits,
+        canvasJpegEncoder(video),
+        Date.now(),
+      );
+      if (!frame || !this.state.consent.camera_upload) {
+        this.update({ framesSkipped: this.state.framesSkipped + 1 });
+        return;
+      }
+      const sent = channel.send("vision.frame", frame, { ttlMs: event.payload.timeout_ms, requireOpen: true });
+      this.update(sent ? { framesSent: this.state.framesSent + 1 } : { framesSkipped: this.state.framesSkipped + 1 });
+    } catch (err) {
+      console.warn("frame capture failed", err);
+      this.update({ framesSkipped: this.state.framesSkipped + 1 });
+    }
+  }
+
+  private handleTrigger(event: ServerEventOf<"avatar.trigger">): void {
+    const channel = this.channel;
+    if (!channel || !this.triggers.accept(event.payload, Date.now(), channel.clockOffsetMs)) return;
+    const sent = this.peer?.sendText(event.payload.token);
+    this.note(sent ? triggerNote(event.payload.reason) : `${triggerNote(event.payload.reason)}（数字人未连接，已忽略）`);
+  }
+
+  // ------------------------------------------------------------------------------------------ avatar
+
+  private async connectAvatar(): Promise<void> {
+    const session = this.session;
+    if (!session) return;
+    this.peer?.dispose();
+    const peer = new AvatarPeer({
+      offerUrl: session.avatar.offer_url,
+      sessionToken: session.session_token,
+      iceServers: toRtcIceServers(session.avatar.ice_servers),
+    });
+    this.peer = peer;
+    peer.on("remoteStream", (remoteStream) => this.update({ remoteStream }));
+    peer.on("dataChannelOpen", (dataChannelOpen) => this.update({ dataChannelOpen }));
+    peer.on("message", (message) => this.handleOacMessage(message));
+    peer.on("state", (avatar) => {
+      this.update({ avatar });
+      if (avatar === "failed" || avatar === "disconnected") this.scheduleAvatarReconnect(peer);
+      if (avatar === "connected") this.avatarAttempt = 0;
+    });
+    this.update({ avatar: "signaling" });
+    const webrtcId = makeWebrtcId(session.avatar.webrtc_id, this.avatarAttempt);
+    try {
+      await peer.connect(webrtcId, this.audioTrackForAvatar(), this.videoTrackForAvatar());
+    } catch (err) {
+      if (this.peer !== peer) return;
+      this.note(err instanceof Error ? err.message : String(err));
+      this.update({ avatar: "failed" });
+      this.scheduleAvatarReconnect(peer);
+    }
+  }
+
+  private scheduleAvatarReconnect(peer: AvatarPeer): void {
+    if (this.peer !== peer || this.avatarRetryTimer || this.state.phase !== "running") return;
+    const max = this.options.avatarReconnectAttempts ?? 3;
+    if (this.avatarAttempt >= max) {
+      this.note("数字人连接失败，已停止重试");
+      return;
+    }
+    this.avatarAttempt += 1;
+    const delay = Math.min(8000, 1000 * 2 ** (this.avatarAttempt - 1));
+    // "disconnected" may recover by itself; only reconnect if it is still not connected later.
+    this.avatarRetryTimer = setTimeout(() => {
+      this.avatarRetryTimer = null;
+      if (this.peer === peer && peer.connectionState !== "connected") void this.connectAvatar();
+    }, delay);
+  }
+
+  private handleOacMessage(message: OacMessage): void {
+    if (message.kind === "error") this.note(`数字人错误：${message.message}`);
+    this.transcript({ type: "oac", message, atMs: Date.now() });
+  }
+
+  // ------------------------------------------------------------------------------------------ user actions
+
+  sendText(text: string): boolean {
+    const trimmed = text.trim();
+    if (!trimmed || !this.peer) return false;
+    const ids = this.peer.sendText(trimmed);
+    if (!ids) return false;
+    this.transcript({ type: "local_user", text: trimmed, streamKey: ids.streamKey, atMs: Date.now() });
+    return true;
+  }
+
+  /** Interrupt button: tells the orchestrator (cancels LLM turns) and the avatar (stops speech). */
+  interrupt(): void {
+    this.channel?.send("control.interrupt", { reason: "user_button" });
+    this.peer?.interrupt();
+  }
+
+  // ------------------------------------------------------------------------------------------ perception
+
+  private async startPerception(): Promise<void> {
+    const video = this.cameraVideo;
+    if (!video) return;
+    const generation = this.generation;
+    this.update({ perception: { state: "loading", message: "正在加载 MediaPipe 模型…", lastDetection: null } });
+    try {
+      // Loaded lazily: MediaPipe is large and only needed once a camera is available.
+      const { MediaPipePerception, PerceptionAggregator } = await import("@da/perception-client");
+      const perception = await MediaPipePerception.create(this.options.mediapipe);
+      if (generation !== this.generation || this.cameraVideo !== video) {
+        perception.close();
+        return;
+      }
+      this.perception = perception;
+      const aggregator = new PerceptionAggregator();
+      perception.start(video, (frame) => {
+        for (const emission of aggregator.process(frame)) {
+          this.channel?.sendPerception(emission);
+          if (emission.type === "perception.gesture") {
+            this.updatePerceptionDetection(GESTURE_TEXT[emission.payload.gesture] ?? emission.payload.gesture);
+          } else if (emission.type === "perception.pose") {
+            this.updatePerceptionDetection(emission.payload.state === "start" ? "举手" : "放下手");
+          }
+        }
+      });
+      this.update({ perception: { state: "running", message: null, lastDetection: null } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.update({ perception: { state: "error", message: `本地感知不可用：${message}`, lastDetection: null } });
+    }
+  }
+
+  private updatePerceptionDetection(label: string): void {
+    this.update({ perception: { ...this.state.perception, lastDetection: label } });
+  }
+}

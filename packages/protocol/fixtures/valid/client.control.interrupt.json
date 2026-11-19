@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "type": "control.interrupt",
+  "event_id": "evt-control-interrupt-9",
+  "session_id": "sess-example",
+  "seq": 9,
+  "timestamp_ms": 1730000000009,
+  "source": "desktop-client",
+  "payload": {
+    "reason": "user_button"
+  }
+}

@@ -1,0 +1,25 @@
+# coturn template for DigitalAvatar (rendered by scripts/compose_up.sh into deploy/configs/generated/).
+# ${VAR} placeholders are substituted from deploy/.env; the rendered file is gitignored (contains credentials).
+listening-port=3478
+fingerprint
+lt-cred-mech
+user=${DA_TURN_USER}:${DA_TURN_PASSWORD}
+realm=${DA_TURN_REALM}
+external-ip=${DA_TURN_EXTERNAL_IP}
+min-port=49160
+max-port=49200
+no-multicast-peers
+no-cli
+no-tlsv1
+no-tlsv1_1
+# Block relaying to private/loopback ranges (prevents using TURN to reach internal services).
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+# If OAC shares a private network with coturn, explicitly allow its address, e.g.:
+# allowed-peer-ip=10.0.0.5
+log-file=stdout

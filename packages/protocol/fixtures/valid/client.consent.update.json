@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "type": "consent.update",
+  "event_id": "evt-consent-update-4",
+  "session_id": "sess-example",
+  "seq": 4,
+  "timestamp_ms": 1730000000004,
+  "source": "desktop-client",
+  "payload": {
+    "camera_upload": true,
+    "microphone": true
+  }
+}

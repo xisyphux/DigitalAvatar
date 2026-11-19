@@ -1,0 +1,76 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { generateValidatorSource, OUTPUT_PATH } from "../scripts/gen-validators.mjs";
+import {
+  CLIENT_EVENT_TYPES,
+  CLOSE_REASONS,
+  ERROR_CODES,
+  EVENT_SOURCES,
+  GESTURES,
+  HANDEDNESS,
+  INTERRUPT_REASONS,
+  POSES,
+  SCHEMA_VERSION,
+  SERVER_EVENT_TYPES,
+  TRIGGER_TOKEN_PATTERN,
+  TRIGGER_TOKEN_PREFIX,
+  TURN_PHASES,
+  isSupportedSchemaVersion,
+  stripTriggerTokens,
+} from "../src/index.js";
+import { loadSchema } from "./helpers.js";
+
+const schema = loadSchema();
+
+function discriminatorTypes(root: string): string[] {
+  const def = schema.$defs[root] as { discriminator: { mapping: Record<string, string> } };
+  return Object.keys(def.discriminator.mapping).sort();
+}
+
+function schemaEnum(name: string): string[] {
+  return [...((schema.$defs[name] as { enum: string[] }).enum ?? [])].sort();
+}
+
+describe("hand-written types stay in sync with the JSON Schema", () => {
+  it("client and server event type lists equal the schema discriminator sets", () => {
+    expect([...CLIENT_EVENT_TYPES].sort()).toEqual(discriminatorTypes("ClientEvent"));
+    expect([...SERVER_EVENT_TYPES].sort()).toEqual(discriminatorTypes("ServerEvent"));
+  });
+
+  it.each([
+    ["EventSource", EVENT_SOURCES],
+    ["ErrorCode", ERROR_CODES],
+    ["Gesture", GESTURES],
+    ["Pose", POSES],
+    ["Handedness", HANDEDNESS],
+    ["InterruptReason", INTERRUPT_REASONS],
+    ["CloseReason", CLOSE_REASONS],
+    ["TurnPhase", TURN_PHASES],
+  ] as const)("enum %s matches", (name, values) => {
+    expect([...values].sort()).toEqual(schemaEnum(name));
+  });
+
+  it("schema version and trigger token pattern match the schema", () => {
+    expect(SCHEMA_VERSION).toBe(schema["x-schema-version"]);
+    expect(TRIGGER_TOKEN_PREFIX).toBe(schema["x-trigger-token-prefix"]);
+    const token = (schema.$defs.TriggerPayload as { properties: { token: { pattern: string } } }).properties.token;
+    expect(TRIGGER_TOKEN_PATTERN).toBe(token.pattern);
+  });
+
+  it("checked-in generated validators are up to date (run `npm run gen:validators`)", () => {
+    expect(readFileSync(OUTPUT_PATH, "utf8")).toBe(generateValidatorSource());
+  });
+});
+
+describe("helpers", () => {
+  it("accepts any 1.x schema version and rejects other majors", () => {
+    expect(isSupportedSchemaVersion("1.7")).toBe(true);
+    expect(isSupportedSchemaVersion("2.0")).toBe(false);
+    expect(isSupportedSchemaVersion("v1")).toBe(false);
+  });
+
+  it("strips every trigger token from text", () => {
+    const text = `（DATRIGGER0123456789ab）hi DATRIGGERabcdefabcdef`;
+    expect(stripTriggerTokens(text)).toBe("（）hi ");
+  });
+});

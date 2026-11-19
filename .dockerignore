@@ -1,0 +1,10 @@
+**
+!pyproject.toml
+!uv.lock
+!packages/protocol/python/**
+!services/orchestrator/**
+!services/avatar-adapter/**
+**/__pycache__
+**/.venv
+**/tests
+services/avatar-adapter/bench

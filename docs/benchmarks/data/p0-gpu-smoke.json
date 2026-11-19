@@ -1,0 +1,38 @@
+{
+ "torch": "2.8.0+cu128",
+ "cuda": "12.8",
+ "cudnn": 91002,
+ "arch_list": [
+  "sm_70",
+  "sm_75",
+  "sm_80",
+  "sm_86",
+  "sm_90",
+  "sm_100",
+  "sm_120"
+ ],
+ "ort": "1.20.2",
+ "ort_providers": [
+  "TensorrtExecutionProvider",
+  "CUDAExecutionProvider",
+  "CPUExecutionProvider"
+ ],
+ "gpus": [
+  {
+   "index": 0,
+   "name": "NVIDIA GeForce RTX 5090",
+   "compute_capability": "12.0",
+   "mem_gib": 31.4,
+   "fp16_matmul_tflops": 231.9,
+   "conv_ok": true
+  },
+  {
+   "index": 1,
+   "name": "NVIDIA GeForce RTX 5090",
+   "compute_capability": "12.0",
+   "mem_gib": 31.4,
+   "fp16_matmul_tflops": 238.1,
+   "conv_ok": true
+  }
+ ]
+}

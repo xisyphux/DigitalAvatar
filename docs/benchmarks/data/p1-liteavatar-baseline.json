@@ -1,0 +1,392 @@
+{
+ "started_at": "2026-11-19T17:08:45+0000",
+ "config": {
+  "rounds": 10,
+  "interrupt_rounds": 10,
+  "interrupt_after_s": 1.0,
+  "prompt": "你好，请简单介绍一下你自己。",
+  "long_prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+  "vision_prompt": "你看看我手里拿的是什么？",
+  "timeout": 30,
+  "warmup_s": 3,
+  "rms_threshold": 200.0,
+  "gpu": "0",
+  "camera_consent": false,
+  "trigger": true,
+  "vision": true
+ },
+ "create_session_ms": 2.7,
+ "signaling_ms": 5131.4,
+ "connect_ms": 5809.5,
+ "video_size": [
+  890,
+  1920
+ ],
+ "idle_video_fps": 25.0,
+ "overall_video_fps": 24.9,
+ "video_frame_interval_ms": {
+  "n": 5896,
+  "p50": 40.3,
+  "p95": 67.9,
+  "min": 3.7,
+  "max": 136.3,
+  "mean": 40.2
+ },
+ "summary": {
+  "first_audio_ms": {
+   "n": 10,
+   "p50": 1338.7,
+   "p95": 1699.8,
+   "min": 1247.3,
+   "max": 1699.8,
+   "mean": 1429.9
+  },
+  "first_text_ms": {
+   "n": 10,
+   "p50": 70.4,
+   "p95": 97.9,
+   "min": 48.4,
+   "max": 97.9,
+   "mean": 73.5
+  },
+  "orchestrator_first_token_ms": {
+   "n": 10,
+   "p50": 30.0,
+   "p95": 31.0,
+   "min": 30.0,
+   "max": 31.0,
+   "mean": 30.4
+  },
+  "speech_fps": {
+   "n": 20,
+   "p50": 25.0,
+   "p95": 25.1,
+   "min": 23.8,
+   "max": 25.7,
+   "mean": 24.9
+  },
+  "interrupt_to_silence_ms": {
+   "n": 10,
+   "p50": 243.6,
+   "p95": 290.2,
+   "min": 222.3,
+   "max": 290.2,
+   "mean": 250.9
+  },
+  "interrupt_ack_ms": {
+   "n": 10,
+   "p50": 1.5,
+   "p95": 3.8,
+   "min": 0.7,
+   "max": 3.8,
+   "mean": 1.9
+  },
+  "failed_turns": 0
+ },
+ "gpu": {
+  "gpu": "0",
+  "mem_used_mib_max": 5065.0,
+  "mem_used_mib_min": 5065.0,
+  "util_pct_mean": 1.6,
+  "util_pct_max": 5.0,
+  "samples": 237,
+  "note": "whole-GPU usage, includes other processes"
+ },
+ "turns": [
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1434.1,
+   "speech_duration_s": 9.84,
+   "speech_fps": 25.0,
+   "first_text_ms": 59.9,
+   "orchestrator_first_token_ms": 31
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1263.8,
+   "speech_duration_s": 10.74,
+   "speech_fps": 25.0,
+   "first_text_ms": 77.0,
+   "orchestrator_first_token_ms": 31
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1699.8,
+   "speech_duration_s": 9.52,
+   "speech_fps": 25.0,
+   "first_text_ms": 70.4,
+   "orchestrator_first_token_ms": 31
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1252.7,
+   "speech_duration_s": 11.0,
+   "speech_fps": 25.0,
+   "first_text_ms": 68.6,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1303.2,
+   "speech_duration_s": 10.72,
+   "speech_fps": 25.0,
+   "first_text_ms": 57.5,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1692.3,
+   "speech_duration_s": 9.56,
+   "speech_fps": 25.0,
+   "first_text_ms": 48.4,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1338.7,
+   "speech_duration_s": 11.0,
+   "speech_fps": 24.9,
+   "first_text_ms": 83.3,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1396.9,
+   "speech_duration_s": 10.68,
+   "speech_fps": 25.0,
+   "first_text_ms": 77.5,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1670.3,
+   "speech_duration_s": 9.58,
+   "speech_fps": 25.1,
+   "first_text_ms": 94.3,
+   "orchestrator_first_token_ms": 31
+  },
+  {
+   "prompt": "你好，请简单介绍一下你自己。",
+   "first_audio_ms": 1247.3,
+   "speech_duration_s": 11.0,
+   "speech_fps": 25.0,
+   "first_text_ms": 97.9,
+   "orchestrator_first_token_ms": 30
+  }
+ ],
+ "interrupts": [
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 2149.4,
+   "interrupt_to_silence_ms": 260.6,
+   "interrupt_ack_ms": 0.8,
+   "speech_fps": 24.9,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 65.2,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1461.0,
+   "interrupt_to_silence_ms": 290.2,
+   "interrupt_ack_ms": 1.4,
+   "speech_fps": 24.7,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 90.6,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1574.0,
+   "interrupt_to_silence_ms": 243.6,
+   "interrupt_ack_ms": 1.4,
+   "speech_fps": 25.0,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 85.1,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1407.2,
+   "interrupt_to_silence_ms": 254.7,
+   "interrupt_ack_ms": 3.8,
+   "speech_fps": 23.8,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 89.9,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1573.5,
+   "interrupt_to_silence_ms": 225.6,
+   "interrupt_ack_ms": 3.6,
+   "speech_fps": 23.8,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 83.6,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1493.6,
+   "interrupt_to_silence_ms": 289.7,
+   "interrupt_ack_ms": 1.7,
+   "speech_fps": 24.8,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 85.0,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1427.6,
+   "interrupt_to_silence_ms": 222.3,
+   "interrupt_ack_ms": 1.8,
+   "speech_fps": 24.7,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 88.4,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1576.0,
+   "interrupt_to_silence_ms": 227.5,
+   "interrupt_ack_ms": 2.2,
+   "speech_fps": 24.7,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 85.5,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1397.4,
+   "interrupt_to_silence_ms": 255.5,
+   "interrupt_ack_ms": 0.7,
+   "speech_fps": 25.7,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 89.5,
+   "orchestrator_first_token_ms": 30
+  },
+  {
+   "prompt": "请详细讲一个关于星空的长故事，至少说一分钟。",
+   "first_audio_ms": 1562.3,
+   "interrupt_to_silence_ms": 239.6,
+   "interrupt_ack_ms": 1.5,
+   "speech_fps": 24.9,
+   "resumed_loud_ms_after_interrupt": 0,
+   "first_text_ms": 107.0,
+   "orchestrator_first_token_ms": 31
+  }
+ ],
+ "trigger": {
+  "first_audio_ms": 1413.7,
+  "speech_duration_s": 5.26,
+  "speech_fps": 24.9,
+  "first_text_ms": 109.2,
+  "orchestrator_first_token_ms": 31,
+  "gesture_to_trigger_ms": 2.1,
+  "gesture_to_first_audio_ms": 1415.8
+ },
+ "vision": {
+  "prompt": "你看看我手里拿的是什么？",
+  "first_audio_ms": 1413.2,
+  "speech_duration_s": 7.84,
+  "speech_fps": 25.0,
+  "first_text_ms": 72.8,
+  "orchestrator_first_token_ms": 37,
+  "frame_requested": true
+ },
+ "interrupt_fix_history": {
+  "p1_smoke": {
+   "interrupt_rounds": 2,
+   "interrupt_to_silence_ms": {
+    "n": 2,
+    "p50": 229.0,
+    "p95": 230.2,
+    "min": 229.0,
+    "max": 230.2,
+    "mean": 229.6
+   },
+   "resumed_loud_ms_after_interrupt": [
+    1860,
+    2000
+   ]
+  },
+  "p1_interrupt_fix": {
+   "interrupt_rounds": 3,
+   "interrupt_to_silence_ms": {
+    "n": 3,
+    "p50": 189.0,
+    "p95": 221.5,
+    "min": 18.2,
+    "max": 221.5,
+    "mean": 142.9
+   },
+   "resumed_loud_ms_after_interrupt": [
+    120,
+    0,
+    0
+   ]
+  },
+  "p1_final": {
+   "interrupt_rounds": 5,
+   "interrupt_to_silence_ms": {
+    "n": 5,
+    "p50": 229.0,
+    "p95": 535.1,
+    "min": 188.8,
+    "max": 535.1,
+    "mean": 276.2
+   },
+   "resumed_loud_ms_after_interrupt": [
+    580,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "p1_interrupt_fix2": {
+   "interrupt_rounds": 8,
+   "interrupt_to_silence_ms": {
+    "n": 8,
+    "p50": 238.4,
+    "p95": 329.6,
+    "min": 3.6,
+    "max": 329.6,
+    "mean": 217.6
+   },
+   "resumed_loud_ms_after_interrupt": [
+    80,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "p1_final_v2": {
+   "interrupt_rounds": 10,
+   "interrupt_to_silence_ms": {
+    "n": 10,
+    "p50": 243.6,
+    "p95": 290.2,
+    "min": 222.3,
+    "max": 290.2,
+    "mean": 250.9
+   },
+   "resumed_loud_ms_after_interrupt": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  }
+ }
+}

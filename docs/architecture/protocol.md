@@ -1,0 +1,124 @@
+# 控制协议 v1（WebSocket）与 REST 接口
+
+- 唯一来源：[`packages/protocol/python/da_protocol/models.py`](../../packages/protocol/python/da_protocol/models.py)（Pydantic）
+- 导出：`uv run python packages/protocol/scripts/export_schema.py` → [`protocol.schema.json`](../../packages/protocol/schema/protocol.schema.json) → TS 类型与 ajv 校验器（`packages/protocol/src`）
+- 样例：[`packages/protocol/fixtures/valid`](../../packages/protocol/fixtures/valid) 与 `invalid`；Python 与 TS 测试共用同一组 fixtures，并有 schema 同步测试。
+
+## 1. 通道划分
+
+| 通道 | 承载 | 端点 | 说明 |
+| --- | --- | --- | --- |
+| REST（HTTPS） | 建会话、查/删会话、WebRTC 信令代理 | 编排器 `/v1/...` | 客户端访问令牌或会话 JWT |
+| WebSocket（WSS） | 控制/感知/授权/视觉帧/打断/状态事件 | 编排器 `/v1/ws?token=<会话 JWT>` | 本协议 |
+| WebRTC 媒体 | 麦克风音频 → OAC；数字人音视频 → 客户端 | OAC（fastrtc） | 客户端需发送视频轨（默认黑色占位） |
+| WebRTC DataChannel `text` | `SendHumanText`（触发令牌）、`Interrupt`；OAC 回显文本与状态 | OAC | OAC 原生格式，不经过编排器 |
+
+选择 WS 而非 DataChannel 承载控制事件的原因见 [ADR-0002](../decisions/0002-control-ws-vs-datachannel.md)。
+
+## 2. 事件信封
+
+```json
+{
+  "schema_version": "1.0",
+  "type": "perception.gesture",
+  "event_id": "c-01HZY...",
+  "session_id": "s_abc123",
+  "seq": 42,
+  "timestamp_ms": 1730000000000,
+  "source": "mediapipe-local",
+  "ack": 17,
+  "payload": { "gesture": "wave_hand", "confidence": 0.91, "started_at_ms": 1729999999200, "duration_ms": 800, "detector": "wave-v1" }
+}
+```
+
+| 字段 | 规则 |
+| --- | --- |
+| `schema_version` | `主.次`。主版本不同 → `UNSUPPORTED_VERSION`；次版本只新增可选字段/事件类型。 |
+| `event_id` | 幂等键（`[A-Za-z0-9_-]{1,64}`）。重复事件会被确认但不再处理。 |
+| `seq` | 每个发送方、每个会话单调递增（从 1 开始）。新的非续传 `session.hello` 会重置客户端 seq 空间。 |
+| `timestamp_ms` | 发送方 Unix 毫秒时间。感知事件超过 `stale_event_ms`（默认 5000）视为过期并丢弃。 |
+| `ack` | 捎带确认：已连续收到的对端最大 seq。 |
+| 未知字段 | 忽略（向前兼容）。未知 `type` → `error{UNSUPPORTED_EVENT}`。 |
+
+### 可靠性语义
+
+- **乱序**：到达即处理；ack 只推进到连续部分。感知事件依靠自身时间戳与时间窗口，而不是依赖到达顺序。
+- **重复**：按 `event_id` 去重（有界 LRU）。
+- **授权单调性**：`consent.update` 只有在其 seq 比上次生效的授权事件更新时才生效，延迟/重放的“允许”不会覆盖更新的“拒绝”。
+- **断线续传**：服务端事件进入有界 outbox（`DA_OUTBOX_SIZE`，默认 256）。重连时 `session.hello.payload.resume_from_server_seq` 携带最后处理的服务端 seq，服务端在 `session.welcome{resumed:true}` 后重放；超出窗口则 `resumed:false`，客户端应重新同步状态。`session.ack`/`session.pong` 不入 outbox、不重放。
+- **心跳**：客户端按 `welcome.heartbeat_interval_ms` 发 `session.ping`，超时关闭（4408）。
+- **新连接替换旧连接**：同一会话的新 WS 连接会以 4001 关闭旧连接。
+
+## 3. 事件类型
+
+### 客户端 → 服务端
+
+| type | payload 要点 | 处理 |
+| --- | --- | --- |
+| `session.hello` | `client{platform,app_version}`、`resume_from_server_seq?`、`capabilities[]` | 必须是第一条（10 s 内），否则 4400/4408 |
+| `session.ping` | `nonce` | 回 `session.pong`（含两端时间戳，可估算 RTT/时钟偏差） |
+| `session.ack` | — | 推进服务端 outbox 确认 |
+| `consent.update` | `camera_upload`、`microphone` | 回 `consent.state`；撤销摄像头授权会立即清空帧缓存 |
+| `perception.gesture` | `gesture`（`wave_hand`/`thumbs_up`/…/`nod`/`head_shake`）、`confidence`、`hand?`、`started_at_ms`、`duration_ms`、`detector` | 融合；可能产生 `avatar.trigger` |
+| `perception.pose` | `pose`（`hand_raised`/`leaning_in`）、`state`（start/end）、`confidence` | 融合 |
+| `perception.presence` | `present`、`people_count` | 融合 |
+| `vision.frame` | `request_id?`、`mime`（jpeg/webp）、`width/height ≤ 1920`、`captured_at_ms`、`data_b64`（≤ ~512 KiB） | 需授权、限速；仅内存短暂缓存 |
+| `control.interrupt` | `reason`（`user_button`/`barge_in`/`gesture`） | 取消进行中的 LLM 轮次，回 `control.interrupt_ack` |
+
+### 服务端 → 客户端
+
+| type | 说明 |
+| --- | --- |
+| `session.welcome` | `resumed`、`server_seq`、`last_client_seq`、`heartbeat_interval_ms`、`limits`、`consent` |
+| `session.pong` | `nonce`、`client_timestamp_ms`、`server_timestamp_ms` |
+| `consent.state` | 当前生效授权 |
+| `vision.frame_request` | `request_id`、`reason`、`max_width`、`jpeg_quality`、`timeout_ms`；客户端仅在已授权时回复 |
+| `avatar.trigger` | `trigger_id`、`token`（`DATRIGGER` + 12 位 hex）、`reason`、`expires_at_ms`；客户端把 token 作为 `SendHumanText` 发到 OAC DataChannel |
+| `control.interrupt_ack` | `cancelled_turns`、`epoch` |
+| `assistant.turn` | `turn_id`、`phase`（started/vision_lookup/first_token/completed/cancelled/failed）、`elapsed_ms`、`used_vision` |
+| `fusion.state` | 感知融合摘要（UI 展示） |
+| `error` | `code`、`message`、`retryable`、`ref_event_id?` |
+| `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
+
+### 错误码
+
+`AUTH_INVALID`、`AUTH_EXPIRED`、`SESSION_NOT_FOUND`、`SESSION_LIMIT`、`SCHEMA_INVALID`、`UNSUPPORTED_VERSION`、`UNSUPPORTED_EVENT`、`SESSION_MISMATCH`、`CONSENT_REQUIRED`、`RATE_LIMITED`（`retryable:true`）、`PAYLOAD_TOO_LARGE`、`STALE_EVENT`、`UPSTREAM_TIMEOUT`、`UPSTREAM_ERROR`、`INTERNAL`。
+
+### WS 关闭码
+
+| 码 | 含义 |
+| --- | --- |
+| 4000 | 会话关闭（原因见 `session.closing`） |
+| 4001 | 被同一会话的新连接替换 |
+| 4400 | 第一条消息不是 `session.hello` |
+| 4401 | 令牌无效/过期 |
+| 4404 | 会话不存在 |
+| 4408 | hello 或心跳超时 |
+| 1011 | 服务端内部错误 |
+
+## 4. REST
+
+| 方法与路径 | 鉴权 | 说明 |
+| --- | --- | --- |
+| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话；超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
+| `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
+| `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
+| `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
+| `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
+| `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
+| `POST /llm/v1/chat/completions` | `Bearer <DA_INTERNAL_LLM_KEY>` + `X-DA-Session-Id` | 仅供 OAC 桥接处理器调用的 OpenAI 兼容接口 |
+
+## 5. OAC DataChannel（上游格式，客户端直接使用）
+
+```json
+{"header": {"name": "SendHumanText", "request_id": "<uuid>"}, "payload": {"request_id": "<uuid>", "stream_key": "<uuid>", "mode": "full_text", "text": "DATRIGGER0123456789ab", "end_of_speech": true}}
+{"header": {"name": "Interrupt", "request_id": "<uuid>"}, "payload": {}}
+```
+
+服务端会回 `EchoHumanText`、`EchoAvatarText`（增量）、`ChatSignal` 等消息。具体格式以锁定 commit 的上游代码为准；[`services/avatar-adapter/bench/rtc_bench.py`](../../services/avatar-adapter/bench/rtc_bench.py) 是可运行的参考实现。
+
+## 6. 兼容性规则
+
+- 次版本（1.x）：只新增可选字段或新事件类型；接收方忽略未知字段。
+- 主版本：新 WS 路径（`/v2/ws`），旧版本并行保留一个发布周期。
+- 修改 `models.py` 后必须重新导出 schema 并运行 Python/TS 两侧测试（`schema-sync` 测试会在不同步时失败）。
