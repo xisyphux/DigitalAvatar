@@ -1,0 +1,220 @@
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  protocol,
+  safeStorage,
+  session,
+  systemPreferences,
+  type IpcMainInvokeEvent,
+  type MenuItemConstructorOptions,
+} from "electron";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { IPC_CHANNELS } from "./api.js";
+import {
+  APP_ORIGIN,
+  APP_SCHEME,
+  contentSecurityPolicy,
+  devServerOrigin,
+  isPermissionAllowed,
+  isTrustedUrl,
+  mimeType,
+  resolveAppPath,
+} from "./security.js";
+import { createTokenVault, type TokenVault, type VaultBackend } from "./tokenVault.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const RENDERER_ROOT = path.join(here, "..", "dist");
+// The Vite dev server is only honoured for unpackaged runs (`npm run electron:dev`).
+const devOrigin = app.isPackaged ? null : devServerOrigin(process.env.DA_DESKTOP_DEV_URL);
+const trustedOrigins: readonly string[] = [devOrigin ?? APP_ORIGIN];
+const startUrl = devOrigin ? `${devOrigin}/` : `${APP_ORIGIN}/index.html`;
+const csp = contentSecurityPolicy(devOrigin !== null);
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true } },
+]);
+
+async function serveAppFile(request: Request): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
+  const file = resolveAppPath(request.url, RENDERER_ROOT);
+  if (!file) return new Response("Not found", { status: 404 });
+  try {
+    const body = await fs.readFile(file);
+    return new Response(request.method === "HEAD" ? null : body, {
+      status: 200,
+      headers: {
+        "Content-Type": mimeType(file),
+        "Content-Security-Policy": csp,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
+}
+
+/** macOS needs an explicit TCC prompt; other platforms rely on Chromium's permission flow. */
+async function ensureOsMediaAccess(mediaTypes: readonly string[]): Promise<boolean> {
+  if (process.platform !== "darwin") return true;
+  const kinds: Array<"camera" | "microphone"> = [];
+  if (mediaTypes.includes("video")) kinds.push("camera");
+  if (mediaTypes.includes("audio")) kinds.push("microphone");
+  for (const kind of kinds) {
+    if (systemPreferences.getMediaAccessStatus(kind) === "granted") continue;
+    if (!(await systemPreferences.askForMediaAccess(kind))) return false;
+  }
+  return true;
+}
+
+function configureSession(): void {
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    if (!isPermissionAllowed(permission, details.requestingUrl, trustedOrigins)) {
+      callback(false);
+      return;
+    }
+    const mediaTypes = "mediaTypes" in details ? (details.mediaTypes ?? []) : [];
+    ensureOsMediaAccess(mediaTypes).then(callback, () => callback(false));
+  });
+  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+    isPermissionAllowed(permission, requestingOrigin, trustedOrigins),
+  );
+  ses.setDevicePermissionHandler(() => false);
+  if (devOrigin) {
+    ses.webRequest.onHeadersReceived({ urls: [`${devOrigin}/*`] }, (details, callback) => {
+      callback({ responseHeaders: { ...details.responseHeaders, "Content-Security-Policy": [csp] } });
+    });
+  }
+}
+
+function safeStorageBackend(file: string): VaultBackend {
+  return {
+    isAvailable: () => {
+      if (!safeStorage.isEncryptionAvailable()) return false;
+      // Without a secret service Linux falls back to a hard-coded key: treat as unavailable.
+      if (process.platform !== "linux") return true;
+      const backend = safeStorage.getSelectedStorageBackend();
+      return backend !== "basic_text" && backend !== "unknown";
+    },
+    encrypt: (plain) => safeStorage.encryptString(plain),
+    decrypt: (data) => safeStorage.decryptString(Buffer.from(data)),
+    read: async () => {
+      try {
+        return await fs.readFile(file);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw err;
+      }
+    },
+    write: async (data) => {
+      const tmp = `${file}.tmp`;
+      await fs.writeFile(tmp, data, { mode: 0o600 });
+      await fs.rename(tmp, file);
+    },
+    remove: async () => {
+      await fs.rm(file, { force: true });
+    },
+  };
+}
+
+function registerIpc(vault: TokenVault): void {
+  const trusted = (event: IpcMainInvokeEvent) => {
+    if (!isTrustedUrl(event.senderFrame?.url, trustedOrigins)) throw new Error("untrusted IPC sender");
+  };
+  ipcMain.handle(IPC_CHANNELS.tokenLoad, (event) => {
+    trusted(event);
+    return vault.load();
+  });
+  ipcMain.handle(IPC_CHANNELS.tokenSave, (event, token: unknown) => {
+    trusted(event);
+    return vault.save(token);
+  });
+  ipcMain.handle(IPC_CHANNELS.tokenClear, (event) => {
+    trusted(event);
+    return vault.clear();
+  });
+}
+
+function installMenu(): void {
+  if (process.platform !== "darwin") {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  // macOS needs the Edit menu for copy/paste shortcuts in text fields.
+  const template: MenuItemConstructorOptions[] = [
+    { role: "appMenu" },
+    { role: "editMenu" },
+    ...(app.isPackaged ? [] : [{ role: "viewMenu" as const }]),
+    { role: "windowMenu" },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function createWindow(): BrowserWindow {
+  const mac = process.platform === "darwin";
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 760,
+    minHeight: 560,
+    title: "DigitalAvatar",
+    backgroundColor: "#000000",
+    show: false,
+    titleBarStyle: mac ? "hiddenInset" : "hidden",
+    ...(mac
+      ? { trafficLightPosition: { x: 18, y: 18 } }
+      : { titleBarOverlay: { color: "#000000", symbolColor: "#ffffff", height: 52 } }),
+    webPreferences: {
+      preload: path.join(here, "preload.cjs"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: !app.isPackaged,
+    },
+  });
+  win.once("ready-to-show", () => win.show());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const blockForeign = (event: { preventDefault(): void }, url: string) => {
+    if (!isTrustedUrl(url, trustedOrigins)) event.preventDefault();
+  };
+  win.webContents.on("will-navigate", blockForeign);
+  win.webContents.on("will-redirect", blockForeign);
+  if (devOrigin && process.env.DA_DESKTOP_DEVTOOLS === "1") win.webContents.openDevTools({ mode: "detach" });
+  void win.loadURL(startUrl);
+  return win;
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("will-attach-webview", (event) => event.preventDefault());
+  });
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") app.quit();
+  });
+
+  void app.whenReady().then(() => {
+    protocol.handle(APP_SCHEME, serveAppFile);
+    configureSession();
+    registerIpc(createTokenVault(safeStorageBackend(path.join(app.getPath("userData"), "client-token.bin"))));
+    installMenu();
+    createWindow();
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+}

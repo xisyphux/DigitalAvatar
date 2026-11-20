@@ -98,12 +98,16 @@ def test_health_and_metrics(client: TestClient) -> None:
     assert "counters" in client.get("/metrics.json").json()
 
 
-def test_cors_allows_tauri_origin(client: TestClient) -> None:
+def test_cors_allows_desktop_origin(client: TestClient) -> None:
     resp = client.options("/v1/sessions", headers={
-        "Origin": "tauri://localhost", "Access-Control-Request-Method": "POST",
+        "Origin": "app://desktop", "Access-Control-Request-Method": "POST",
         "Access-Control-Request-Headers": "authorization,content-type",
     })
-    assert resp.headers.get("access-control-allow-origin") == "tauri://localhost"
+    assert resp.headers.get("access-control-allow-origin") == "app://desktop"
+    resp = client.options("/v1/sessions", headers={
+        "Origin": "tauri://localhost", "Access-Control-Request-Method": "POST",
+    })
+    assert "access-control-allow-origin" not in resp.headers
     resp = client.options("/v1/sessions", headers={
         "Origin": "https://evil.example", "Access-Control-Request-Method": "POST",
     })

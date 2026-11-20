@@ -22,9 +22,9 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# Tauri / Rust
-apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/gen/
+# Electron (compiled main/preload, electron-builder output)
+apps/desktop/dist-electron/
+apps/desktop/release/
 
 # Upstream checkouts (pinned in third_party/LOCK.json, fetched by scripts/fetch_third_party.sh)
 third_party/*/

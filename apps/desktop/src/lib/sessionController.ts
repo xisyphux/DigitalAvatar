@@ -2,6 +2,7 @@ import type { ConsentPayload, ConsentState, CreateSessionResponse, ServerEventOf
 import type { MediaPipePerception, MediaPipePerceptionOptions } from "@da/perception-client";
 import { createSession, deleteSession, detectPlatform } from "./api.js";
 import { ControlChannel, type ConnectionStatus } from "./controlChannel.js";
+import type { Shell } from "./desktopBridge.js";
 import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
 import { EMPTY_LATENCY, latencyReducer, type LatencyState } from "./latency.js";
 import type { OacMessage } from "./oacChannel.js";
@@ -24,6 +25,10 @@ export interface PerceptionStatus {
   state: "off" | "loading" | "running" | "error";
   message: string | null;
   lastDetection: string | null;
+  /** When `lastDetection` was last (re)detected; lets the UI re-show repeated gestures. */
+  detectedAtMs?: number;
+  /** MediaPipe delegate in use; "CPU" after a GPU fallback. */
+  delegate?: "CPU" | "GPU";
 }
 
 export interface SessionState {
@@ -46,7 +51,15 @@ export interface SessionState {
   perception: PerceptionStatus;
   framesSent: number;
   framesSkipped: number;
+  /** Desired local camera state (mode). The camera is only opened while a session is active. */
+  camera: boolean;
+  /** A microphone track is currently captured (drives the orange privacy dot). */
+  microphoneLive: boolean;
+  /** Wall-clock ms when the session became `running`. */
+  startedAtMs: number | null;
 }
+
+const PERCEPTION_OFF: PerceptionStatus = { state: "off", message: null, lastDetection: null };
 
 const INITIAL_STATE: SessionState = {
   phase: "idle",
@@ -63,9 +76,12 @@ const INITIAL_STATE: SessionState = {
   fusionSummary: null,
   remoteStream: null,
   cameraStream: null,
-  perception: { state: "off", message: null, lastDetection: null },
+  perception: PERCEPTION_OFF,
   framesSent: 0,
   framesSkipped: 0,
+  camera: true,
+  microphoneLive: false,
+  startedAtMs: null,
 };
 
 const GESTURE_TEXT: Record<string, string> = {
@@ -83,7 +99,9 @@ const GESTURE_TEXT: Record<string, string> = {
 
 export interface SessionControllerOptions {
   appVersion: string;
-  isTauri: boolean;
+  shell: Shell;
+  /** Initial desired camera state (default on). */
+  camera?: boolean;
   mediapipe?: Partial<MediaPipePerceptionOptions>;
   /** Max avatar (WebRTC) reconnect attempts before giving up. */
   avatarReconnectAttempts?: number;
@@ -94,7 +112,7 @@ export interface SessionControllerOptions {
  * local perception and the UI. Exposes an immutable snapshot for `useSyncExternalStore`.
  */
 export class SessionController {
-  private state: SessionState = INITIAL_STATE;
+  private state: SessionState;
   private readonly listeners = new Set<() => void>();
 
   private settings: Settings | null = null;
@@ -102,9 +120,16 @@ export class SessionController {
   private channel: ControlChannel | null = null;
   private peer: AvatarPeer | null = null;
   private perception: MediaPipePerception | null = null;
+  private perceptionLoad: Promise<MediaPipePerception> | null = null;
+  /** Video element perception was (or is being) started for; prevents double starts. */
+  private perceptionVideo: HTMLVideoElement | null = null;
   private triggers = new TriggerTracker();
   private cameraStream: MediaStream | null = null;
   private cameraVideo: HTMLVideoElement | null = null;
+  /** Serializes camera open/close so rapid mode switches cannot interleave getUserMedia calls. */
+  private cameraQueue: Promise<void> = Promise.resolve();
+  /** Bumped on teardown so in-flight getUserMedia results are discarded. */
+  private mediaEpoch = 0;
   private micTrack: MediaStreamTrack | null = null;
   private silentAudio: OwnedTrack | null = null;
   private placeholderVideo: OwnedTrack | null = null;
@@ -113,7 +138,9 @@ export class SessionController {
   private unsubscribers: Array<() => void> = [];
   private generation = 0;
 
-  constructor(private readonly options: SessionControllerOptions) {}
+  constructor(private readonly options: SessionControllerOptions) {
+    this.state = { ...INITIAL_STATE, camera: options.camera ?? INITIAL_STATE.camera };
+  }
 
   // ------------------------------------------------------------------------------------------ store
 
@@ -143,19 +170,22 @@ export class SessionController {
     if (this.state.phase === "starting" || this.state.phase === "running") return;
     const generation = ++this.generation;
     this.settings = settings;
-    const consent = this.state.consent;
+    const { consent, camera } = this.state;
     this.update({
       ...INITIAL_STATE,
       consent,
+      camera,
       phase: "starting",
       transcript: this.state.transcript,
     });
     try {
-      await this.acquireMedia(consent.microphone);
+      await this.reconcileCamera();
+      if (generation !== this.generation) return;
+      if (consent.microphone) await this.enableMicrophone();
       if (generation !== this.generation) return;
 
       const session = await createSession(settings.baseUrl, settings.clientToken, {
-        platform: detectPlatform(navigator.userAgent, this.options.isTauri),
+        platform: detectPlatform(navigator.userAgent, this.options.shell),
         appVersion: this.options.appVersion,
         consent,
       });
@@ -164,7 +194,7 @@ export class SessionController {
         return;
       }
       this.session = session;
-      this.update({ sessionId: session.session_id, phase: "running" });
+      this.update({ sessionId: session.session_id, phase: "running", startedAtMs: Date.now() });
       this.note(`会话已创建：${session.session_id}`);
 
       this.startControlChannel(session);
@@ -193,24 +223,22 @@ export class SessionController {
     if (this.avatarRetryTimer) clearTimeout(this.avatarRetryTimer);
     this.avatarRetryTimer = null;
 
+    this.mediaEpoch++;
+    this.closeCamera();
     this.perception?.close();
     this.perception = null;
+    this.perceptionLoad = null;
 
     this.peer?.dispose();
     this.peer = null;
     this.channel?.close();
     this.channel = null;
 
-    this.micTrack?.stop();
-    this.micTrack = null;
+    this.stopMicrophone();
     this.silentAudio?.stop();
     this.silentAudio = null;
     this.placeholderVideo?.stop();
     this.placeholderVideo = null;
-    for (const track of this.cameraStream?.getTracks() ?? []) track.stop();
-    this.cameraStream = null;
-    if (this.cameraVideo) this.cameraVideo.srcObject = null;
-    this.cameraVideo = null;
 
     const session = this.session;
     this.session = null;
@@ -226,44 +254,113 @@ export class SessionController {
       avatar: "closed",
       dataChannelOpen: false,
       remoteStream: null,
-      cameraStream: null,
-      perception: { state: "off", message: null, lastDetection: null },
+      startedAtMs: null,
     });
   }
 
   // ------------------------------------------------------------------------------------------ media
 
-  private async acquireMedia(microphone: boolean): Promise<void> {
+  private wantsCamera(): boolean {
+    return this.state.camera && (this.state.phase === "starting" || this.state.phase === "running");
+  }
+
+  /** Mode switch: opens/closes the local camera (and perception) and updates the avatar video track. */
+  async setCamera(enabled: boolean): Promise<void> {
+    if (this.state.camera !== enabled) this.update({ camera: enabled });
+    if (this.state.phase === "starting" || this.state.phase === "running") await this.reconcileCamera();
+  }
+
+  private reconcileCamera(): Promise<void> {
+    const run = this.cameraQueue.then(() => this.syncCamera());
+    this.cameraQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async syncCamera(): Promise<void> {
+    if (this.wantsCamera()) {
+      if (!this.cameraStream && (await this.openCamera()) && this.state.phase === "running") {
+        void this.startPerception();
+      }
+    } else if (this.cameraStream) {
+      this.closeCamera();
+    }
+    if (this.peer && this.session?.avatar.send_camera_video) {
+      await this.peer.replaceVideoTrack(this.videoTrackForAvatar());
+    }
+  }
+
+  private async openCamera(): Promise<boolean> {
+    const epoch = this.mediaEpoch;
+    const stale = () => epoch !== this.mediaEpoch || !this.wantsCamera();
+    let stream: MediaStream;
     try {
-      this.cameraStream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
         audio: false,
       });
-      const video = document.createElement("video");
-      video.muted = true;
-      video.playsInline = true;
-      video.srcObject = this.cameraStream;
-      await video.play().catch(() => undefined);
-      this.cameraVideo = video;
-      this.update({ cameraStream: this.cameraStream });
     } catch (err) {
-      this.note(`无法打开摄像头（本地感知与画面上传不可用）：${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      this.note(`无法打开摄像头（本地感知与画面上传不可用）：${message}`);
+      this.update({ perception: { state: "error", message: `无法打开摄像头：${message}`, lastDetection: null } });
+      return false;
     }
-    if (microphone) await this.enableMicrophone();
+    const discard = () => {
+      for (const track of stream.getTracks()) track.stop();
+      return false;
+    };
+    // The mode may have changed (or the session ended) while the permission prompt was open.
+    if (stale()) return discard();
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = stream;
+    await video.play().catch(() => undefined);
+    if (stale()) {
+      video.srcObject = null;
+      return discard();
+    }
+    this.cameraStream = stream;
+    this.cameraVideo = video;
+    this.update({ cameraStream: stream, perception: PERCEPTION_OFF });
+    return true;
+  }
+
+  private closeCamera(): void {
+    this.perception?.stop();
+    this.perceptionVideo = null;
+    for (const track of this.cameraStream?.getTracks() ?? []) track.stop();
+    this.cameraStream = null;
+    if (this.cameraVideo) this.cameraVideo.srcObject = null;
+    this.cameraVideo = null;
+    this.update({ cameraStream: null, perception: PERCEPTION_OFF });
   }
 
   private async enableMicrophone(): Promise<MediaStreamTrack | null> {
     if (this.micTrack) return this.micTrack;
+    const epoch = this.mediaEpoch;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false,
       });
-      this.micTrack = stream.getAudioTracks()[0] ?? null;
+      const track = stream.getAudioTracks()[0] ?? null;
+      // Muted or session ended while the permission prompt was open.
+      if (epoch !== this.mediaEpoch || !this.state.consent.microphone || this.micTrack) {
+        track?.stop();
+        return this.micTrack;
+      }
+      this.micTrack = track;
+      this.update({ microphoneLive: track !== null });
     } catch (err) {
       this.note(`无法打开麦克风：${err instanceof Error ? err.message : String(err)}`);
     }
     return this.micTrack;
+  }
+
+  private stopMicrophone(): void {
+    this.micTrack?.stop();
+    this.micTrack = null;
+    if (this.state.microphoneLive) this.update({ microphoneLive: false });
   }
 
   private audioTrackForAvatar(): MediaStreamTrack {
@@ -288,7 +385,7 @@ export class SessionController {
       wsUrl: session.ws_url,
       sessionToken: session.session_token,
       client: {
-        platform: detectPlatform(navigator.userAgent, this.options.isTauri),
+        platform: detectPlatform(navigator.userAgent, this.options.shell),
         app_version: this.options.appVersion,
       },
       limits: session.limits,
@@ -340,19 +437,18 @@ export class SessionController {
   }
 
   async setConsent(patch: Partial<SessionState["consent"]>): Promise<void> {
-    const consent = { ...this.state.consent, ...patch };
+    const current = this.state.consent;
+    const consent = { ...current, ...patch };
+    if (consent.camera_upload === current.camera_upload && consent.microphone === current.microphone) return;
     this.update({ consent });
     if (this.state.phase !== "running") return;
     this.sendConsent();
-    if ("microphone" in patch) {
+    if (consent.microphone !== current.microphone) {
       if (consent.microphone) await this.enableMicrophone();
-      else {
-        this.micTrack?.stop();
-        this.micTrack = null;
-      }
+      else this.stopMicrophone();
       await this.peer?.replaceAudioTrack(this.audioTrackForAvatar());
     }
-    if ("camera_upload" in patch && this.session?.avatar.send_camera_video) {
+    if (consent.camera_upload !== current.camera_upload && this.session?.avatar.send_camera_video) {
       await this.peer?.replaceVideoTrack(this.videoTrackForAvatar());
     }
   }
@@ -468,18 +564,23 @@ export class SessionController {
 
   private async startPerception(): Promise<void> {
     const video = this.cameraVideo;
-    if (!video) return;
-    const generation = this.generation;
-    this.update({ perception: { state: "loading", message: "正在加载 MediaPipe 模型…", lastDetection: null } });
+    if (!video || this.perceptionVideo === video) return;
+    this.perceptionVideo = video;
+    const epoch = this.mediaEpoch;
+    if (!this.perception) {
+      this.update({ perception: { state: "loading", message: "正在加载 MediaPipe 模型…", lastDetection: null } });
+    }
     try {
       // Loaded lazily: MediaPipe is large and only needed once a camera is available.
-      const { MediaPipePerception, PerceptionAggregator } = await import("@da/perception-client");
-      const perception = await MediaPipePerception.create(this.options.mediapipe);
-      if (generation !== this.generation || this.cameraVideo !== video) {
+      const { PerceptionAggregator } = await import("@da/perception-client");
+      const perception = await this.loadPerception();
+      if (epoch !== this.mediaEpoch) {
         perception.close();
         return;
       }
       this.perception = perception;
+      // Camera switched off (or reopened) while loading: the models stay loaded for the next start.
+      if (this.cameraVideo !== video) return;
       const aggregator = new PerceptionAggregator();
       perception.start(video, (frame) => {
         for (const emission of aggregator.process(frame)) {
@@ -490,15 +591,30 @@ export class SessionController {
             this.updatePerceptionDetection(emission.payload.state === "start" ? "举手" : "放下手");
           }
         }
+      }, (err) => {
+        if (this.perception !== perception) return;
+        const message = err instanceof Error ? err.message : String(err);
+        this.note(`本地感知已停止：${message}`);
+        this.update({ perception: { state: "error", message: `本地感知出错：${message}`, lastDetection: null } });
       });
-      this.update({ perception: { state: "running", message: null, lastDetection: null } });
+      this.update({ perception: { state: "running", message: null, lastDetection: null, delegate: perception.delegate } });
     } catch (err) {
+      if (epoch === this.mediaEpoch) this.perceptionLoad = null;
+      if (epoch !== this.mediaEpoch || this.cameraVideo !== video) return;
       const message = err instanceof Error ? err.message : String(err);
       this.update({ perception: { state: "error", message: `本地感知不可用：${message}`, lastDetection: null } });
     }
   }
 
+  /** One MediaPipe instance per session, shared by every camera (re)open. */
+  private loadPerception(): Promise<MediaPipePerception> {
+    this.perceptionLoad ??= import("@da/perception-client").then(({ MediaPipePerception }) =>
+      MediaPipePerception.create(this.options.mediapipe),
+    );
+    return this.perceptionLoad;
+  }
+
   private updatePerceptionDetection(label: string): void {
-    this.update({ perception: { ...this.state.perception, lastDetection: label } });
+    this.update({ perception: { ...this.state.perception, lastDetection: label, detectedAtMs: Date.now() } });
   }
 }

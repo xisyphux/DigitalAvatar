@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -18,6 +21,19 @@ from da_orchestrator.providers import LLMProvider, VLMProvider, build_llm, build
 from da_orchestrator.session import SessionManager
 from da_orchestrator.ws import ControlChannel
 
+log = logging.getLogger(__name__)
+
+
+async def _warmup(llm: LLMProvider) -> None:
+    """Optionally pre-start slow providers (e.g. `codex app-server`); failures only log."""
+    warmup = getattr(llm, "warmup", None)
+    if warmup is None:
+        return
+    try:
+        await warmup()
+    except Exception as exc:  # never let warmup break startup/shutdown
+        log.warning("llm warmup failed: %s", exc, extra={"provider": getattr(llm, "name", "?")})
+
 
 def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = None,
                vlm: VLMProvider | None = None, signaling: OacSignalingClient | None = None,
@@ -27,7 +43,7 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
     manager = SessionManager(settings, metrics)
     auth = Authenticator(settings)
     llm = llm or build_llm(settings)
-    vlm = vlm or build_vlm(settings)
+    vlm = vlm or build_vlm(settings, llm)
     signaling = signaling or OacSignalingClient(
         settings.oac_base_url, verify_tls=settings.oac_verify_tls, timeout_s=settings.oac_request_timeout_s
     )
@@ -38,9 +54,13 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         manager.start(cleanup_interval_s)
+        warmup = asyncio.create_task(_warmup(llm))
         try:
             yield
         finally:
+            warmup.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await warmup
             await manager.shutdown()
             await llm.aclose()
             await vlm.aclose()

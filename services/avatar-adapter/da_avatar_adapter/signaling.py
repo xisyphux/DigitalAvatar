@@ -3,7 +3,7 @@
 Why proxy instead of letting clients hit OAC directly?
 * the orchestrator authenticates the client and *forces* ``webrtc_id`` to the caller's session id,
   so a client can never attach to someone else's avatar session;
-* OAC does not send CORS headers, which a Tauri/web client would need;
+* OAC does not send CORS headers, which the desktop (``app://desktop``) and web clients need;
 * OAC's HTTP port stays private — only WebRTC media (UDP/TURN) must be reachable.
 """
 

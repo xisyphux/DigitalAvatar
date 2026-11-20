@@ -1,0 +1,36 @@
+# electron-builder configuration — https://www.electron.build/configuration
+# Run `npm run dist -w apps/desktop` (or `npx electron-builder --mac dmg` / `--win nsis`) after `npm run build`.
+appId: com.digitalavatar.desktop
+productName: DigitalAvatar
+electronVersion: 45.4.1
+directories:
+  output: release
+  buildResources: build
+# The renderer is fully bundled by Vite and main/preload have no runtime dependencies,
+# so no node_modules are packaged.
+files:
+  - dist/**
+  - "!dist/**/*.map"
+  - dist-electron/**
+  - package.json
+asar: true
+npmRebuild: false
+mac:
+  category: public.app-category.productivity
+  target: [dmg]
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSCameraUsageDescription: "DigitalAvatar 需要使用摄像头在本机识别手势和姿态；只有在您授权后，才会按需上传单帧画面给视觉模型。DigitalAvatar uses the camera to recognise gestures locally; single frames are uploaded to the vision model only with your consent."
+    NSMicrophoneUsageDescription: "DigitalAvatar 需要使用麦克风与数字人进行语音对话。DigitalAvatar uses the microphone for voice conversations with the avatar."
+win:
+  target: [nsis]
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+linux:
+  # Local verification only; Linux is not a supported client platform.
+  target: [dir]
+  category: Utility

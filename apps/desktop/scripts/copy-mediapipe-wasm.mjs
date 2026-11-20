@@ -1,5 +1,5 @@
 // Copies the MediaPipe Tasks Vision WASM runtime into public/ so it is served from the app origin
-// (no CDN at runtime; keeps the Tauri CSP strict). Models are still fetched from the configured URL.
+// (no CDN at runtime; keeps the renderer CSP strict). Models are still fetched from the configured URL.
 import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

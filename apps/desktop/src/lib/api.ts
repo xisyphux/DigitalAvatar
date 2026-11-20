@@ -85,8 +85,8 @@ export async function deleteSession(
   if (!res.ok && res.status !== 404) throw await failure(res, "结束会话");
 }
 
-/** Platform label sent in `client.platform`. */
-export function detectPlatform(userAgent: string, isTauri: boolean): string {
+/** Platform label sent in `client.platform`, e.g. `electron-macos`. */
+export function detectPlatform(userAgent: string, shell: "electron" | "web"): string {
   const os = /Windows/i.test(userAgent)
     ? "windows"
     : /Mac OS X|Macintosh/i.test(userAgent)
@@ -94,5 +94,5 @@ export function detectPlatform(userAgent: string, isTauri: boolean): string {
       : /Linux/i.test(userAgent)
         ? "linux"
         : "unknown";
-  return `${isTauri ? "tauri" : "web"}-${os}`;
+  return `${shell}-${os}`;
 }

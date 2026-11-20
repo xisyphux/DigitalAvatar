@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSession, deleteSession, detectPlatform, ApiError } from "../src/lib/api.js";
 import { latencyReducer, EMPTY_LATENCY } from "../src/lib/latency.js";
-import { loadSettings, normalizeBaseUrl, saveSettings, type KeyValueStore } from "../src/lib/settings.js";
+import {
+  loadSettings,
+  localTokenStore,
+  normalizeBaseUrl,
+  saveSettings,
+  vaultTokenStore,
+  type KeyValueStore,
+} from "../src/lib/settings.js";
 import { AvatarSignalingError, makeWebrtcId, parseOfferAnswer, postOffer, toRtcIceServers } from "../src/lib/webrtc.js";
 import { LIMITS, seededRandom } from "./fakes.js";
 
@@ -85,8 +92,8 @@ describe("REST api", () => {
   });
 
   it("labels the platform", () => {
-    expect(detectPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", true)).toBe("tauri-windows");
-    expect(detectPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", false)).toBe("web-macos");
+    expect(detectPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "electron")).toBe("electron-windows");
+    expect(detectPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "web")).toBe("web-macos");
   });
 });
 
@@ -103,13 +110,35 @@ describe("settings", () => {
     expect(() => normalizeBaseUrl("nope")).toThrow();
   });
 
-  it("persists the token only when asked to", () => {
+  it("remembers the token only when asked to", async () => {
     const store = memoryStore();
-    saveSettings(store, { baseUrl: "http://h:1/", clientToken: "secret", rememberToken: false });
-    expect([...store.data.values()]).toEqual(["http://h:1"]);
-    saveSettings(store, { baseUrl: "http://h:1", clientToken: "secret", rememberToken: true });
-    expect(loadSettings(store)).toEqual({ baseUrl: "http://h:1", clientToken: "secret", rememberToken: true });
+    const tokens = localTokenStore(store);
+    await saveSettings(store, tokens, { baseUrl: "http://h:1/", clientToken: "secret", rememberToken: false });
+    expect(await tokens.load()).toBeNull();
+    expect(loadSettings(store)).toEqual({ baseUrl: "http://h:1", clientToken: "", rememberToken: false });
+
+    const saved = await saveSettings(store, tokens, { baseUrl: "http://h:1", clientToken: "secret", rememberToken: true });
+    expect(saved.token).toEqual({ persisted: true });
+    expect(await tokens.load()).toBe("secret");
+    expect(loadSettings(store)).toEqual({ baseUrl: "http://h:1", clientToken: "", rememberToken: true });
+
+    await saveSettings(store, tokens, { baseUrl: "http://h:1", clientToken: "secret", rememberToken: false });
+    expect(await tokens.load()).toBeNull();
     expect(loadSettings(null, "http://d")).toEqual({ baseUrl: "http://d", clientToken: "", rememberToken: false });
+  });
+
+  it("keeps the token out of localStorage when the keychain vault is used", async () => {
+    const store = memoryStore();
+    const vault = { load: vi.fn(async () => "kc"), save: vi.fn(async () => ({ persisted: true as const })), clear: vi.fn(async () => undefined) };
+    await saveSettings(store, vaultTokenStore(vault), { baseUrl: "http://h:1", clientToken: "secret", rememberToken: true });
+    expect(vault.save).toHaveBeenCalledWith("secret");
+    expect([...store.data.values()]).not.toContain("secret");
+  });
+
+  it("treats a legacy stored token as remembered", () => {
+    const store = memoryStore();
+    store.setItem("da.orchestrator.clientToken", "old");
+    expect(loadSettings(store).rememberToken).toBe(true);
   });
 });
 

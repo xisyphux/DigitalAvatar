@@ -31,8 +31,11 @@ concurrency:
 
 jobs:
   check:
-    name: test / typecheck / web build
+    name: test / typecheck / build
     runs-on: ubuntu-latest
+    env:
+      # Unit tests and tsc only need the electron typings, not the ~100 MB binary.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,35 +48,38 @@ jobs:
       - run: npm run build
 
   bundle:
-    name: tauri bundle (${{ matrix.platform }})
+    name: electron bundle (${{ matrix.platform }})
     needs: check
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-latest, macos-latest]
+        include:
+          - platform: windows-latest
+            target: --win nsis
+            artifact: apps/desktop/release/*.exe
+          # Ad-hoc signature ("-") so the unsigned test build still launches on Apple Silicon; hardened
+          # runtime stays on in electron-builder.yml for real Developer ID / notarized releases.
+          - platform: macos-latest
+            target: --mac dmg -c.mac.identity=- -c.mac.hardenedRuntime=false
+            artifact: apps/desktop/release/*.dmg
     runs-on: ${{ matrix.platform }}
+    env:
+      # No signing/notarization secrets are configured: Windows is unsigned, macOS is ad-hoc signed.
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # Ad-hoc signing uses no secrets, so it is safe on pull requests too.
+      CSC_FOR_PULL_REQUEST: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/desktop/src-tauri -> target
       - run: npm ci
-      # Unsigned bundles: no signing/notarization secrets are configured.
-      - uses: tauri-apps/tauri-action@v0
-        with:
-          projectPath: apps/desktop
-          tauriScript: npm run tauri
-          args: --verbose
+      - run: npm run build -w apps/desktop
+      - run: npx electron-builder ${{ matrix.target }} --publish never
+        working-directory: apps/desktop
       - uses: actions/upload-artifact@v4
         with:
           name: digitalavatar-desktop-${{ matrix.platform }}
-          path: |
-            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
-            apps/desktop/src-tauri/target/release/bundle/msi/*.msi
-            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          path: ${{ matrix.artifact }}
           if-no-files-found: error

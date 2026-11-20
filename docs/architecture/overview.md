@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Desktop[桌面端 apps/desktop · Tauri + React]
+    subgraph Desktop[桌面端 apps/desktop · Electron + React]
         UI[UI / 设置 / 授权开关]
         PC[packages/perception-client<br/>MediaPipe + 时间窗口检测器]
         CTL[控制通道客户端<br/>WS + outbox + 断线续传]
@@ -21,8 +21,8 @@ flowchart LR
             TTS --> AV[LiteAvatar GPU0]
         end
     end
-    LLM[(云 LLM / mock)]
-    VLM[(云 VLM / mock)]
+    LLM[(云 LLM / Codex CLI / mock)]
+    VLM[(云 VLM / Codex CLI / mock)]
 
     UI --> CTL
     PC -- perception.* 事件 --> CTL
@@ -42,14 +42,14 @@ flowchart LR
 | `services/avatar-adapter` | 渲染 OAC 配置、fastrtc 信令转发与 `webrtc_id` 校验、OAC 侧桥接处理器（`oac_handlers/da_bridge`）、E2E 基准客户端 | 修改上游源码 |
 | `third_party/OpenAvatarChat` | VAD/ASR/TTS/数字人渲染与 WebRTC 媒体（锁定 commit 见 `third_party/LOCK.json`） | 业务编排 |
 | `packages/perception-client` | 本地 MediaPipe 关键点 → 去抖后的手势/姿态/在场事件 | 上传原始视频 |
-| `apps/desktop` | 设备权限、媒体采集与播放、授权 UI、控制/媒体通道管理；**不持有任何云 API 密钥** | 模型推理 |
+| `apps/desktop` | Electron 外壳（沙箱渲染进程、`app://desktop` + CSP、媒体权限、令牌加密保存）、设备权限、媒体采集与播放、授权 UI、控制/媒体通道管理；**不持有任何云 API 密钥** | 模型推理 |
 
 ## 2. 关键设计：编排器“扮演” OAC 的 LLM
 
 OAC 内部链路为 `VAD → ASR → LLM → TTS → Avatar`。我们**不改上游源码**，而是：
 
 1. 在 OAC 配置中用 `da_bridge/llm_handler_orchestrator_bridge`（继承上游 `LLMOpenAICompatible`）替换 LLM 处理器，`api_url` 指向编排器 `/llm/v1`，API key 为仅服务端使用的 `DA_INTERNAL_LLM_KEY`，并在每次请求附带 `X-DA-Session-Id`（= OAC 会话 id = `webrtc_id`）。
-2. 编排器在该端点里完成：会话定位 → 感知上下文融合（最近手势/姿态/在场）→ 触发令牌解析 → 必要时按需取帧 + VLM → 转发到配置的 LLM（`mock` 或 OpenAI 兼容云端）→ 流式返回。
+2. 编排器在该端点里完成：会话定位 → 感知上下文融合（最近手势/姿态/在场）→ 触发令牌解析 → 必要时按需取帧 + VLM → 转发到配置的 LLM（`mock`、OpenAI 兼容云端，或原型期经本机 `codex app-server` 调用的 Codex，见 [ADR-0007](../decisions/0007-codex-cli-prototype-llm.md)）→ 流式返回。
 3. 因此 ASR/TTS/口型/音视频同步全部沿用 OAC 能力，编排逻辑集中在编排器，便于测试和替换。
 
 详见 [ADR-0001](../decisions/0001-orchestrator-as-oac-llm.md)。

@@ -99,6 +99,15 @@ export class MediaPipePerception {
     private readonly pose: PoseLandmarker,
   ) {}
 
+  /** Delegate actually in use (may be "CPU" after a GPU fallback). */
+  get delegate(): MediaPipePerceptionOptions["delegate"] {
+    return this.options.delegate;
+  }
+
+  /**
+   * Loads the WASM fileset and the three task graphs. If the GPU delegate cannot start (no WebGL2,
+   * blocklisted GPU drivers, VMs/remote desktops) it falls back to the CPU (XNNPACK) delegate.
+   */
   static async create(options: Partial<MediaPipePerceptionOptions> = {}): Promise<MediaPipePerception> {
     const o: MediaPipePerceptionOptions = {
       ...DEFAULT_MEDIAPIPE_OPTIONS,
@@ -106,8 +115,21 @@ export class MediaPipePerception {
       models: { ...DEFAULT_MEDIAPIPE_OPTIONS.models, ...options.models },
     };
     const fileset = await FilesetResolver.forVisionTasks(o.wasmBaseUrl);
+    try {
+      return await MediaPipePerception.createTasks(fileset, o);
+    } catch (error) {
+      if (o.delegate !== "GPU") throw error;
+      console.warn("MediaPipe GPU delegate unavailable, falling back to CPU", error);
+      return await MediaPipePerception.createTasks(fileset, { ...o, delegate: "CPU" });
+    }
+  }
+
+  private static async createTasks(
+    fileset: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>,
+    o: MediaPipePerceptionOptions,
+  ): Promise<MediaPipePerception> {
     const base = (modelAssetPath: string) => ({ modelAssetPath, delegate: o.delegate });
-    const [gesture, face, pose] = await Promise.all([
+    const results = await Promise.allSettled([
       GestureRecognizer.createFromOptions(fileset, {
         baseOptions: base(o.models.gestureRecognizer),
         runningMode: "VIDEO",
@@ -124,20 +146,39 @@ export class MediaPipePerception {
         runningMode: "VIDEO",
         numPoses: o.numPoses,
       }),
-    ]);
-    return new MediaPipePerception(o, gesture, face, pose);
+    ] as const);
+    const [gesture, face, pose] = results;
+    if (gesture.status === "fulfilled" && face.status === "fulfilled" && pose.status === "fulfilled") {
+      return new MediaPipePerception(o, gesture.value, face.value, pose.value);
+    }
+    // Release the graphs that did start so a retry does not leak WASM/GPU memory.
+    for (const result of results) {
+      if (result.status === "fulfilled") result.value.close();
+    }
+    throw results.find((r): r is PromiseRejectedResult => r.status === "rejected")!.reason;
   }
 
   get running(): boolean {
     return this.timer !== null;
   }
 
-  start(video: HTMLVideoElement, onFrame: (frame: PerceptionFrame) => void): void {
+  /**
+   * Analyses `video` at `fps`. If MediaPipe throws (e.g. WebGL context lost), the loop stops and
+   * `onError` is called once instead of dying silently inside a timer callback.
+   */
+  start(video: HTMLVideoElement, onFrame: (frame: PerceptionFrame) => void, onError?: (error: unknown) => void): void {
     this.stop();
     const interval = 1000 / Math.max(1, this.options.fps);
     const tick = (): void => {
       const started = performance.now();
-      const frame = this.analyse(video);
+      let frame: PerceptionFrame | null;
+      try {
+        frame = this.analyse(video);
+      } catch (error) {
+        this.timer = null;
+        onError?.(error);
+        return;
+      }
       if (frame !== null) onFrame(frame);
       const spent = performance.now() - started;
       this.timer = setTimeout(tick, Math.max(0, interval - spent));

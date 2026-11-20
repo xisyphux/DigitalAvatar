@@ -30,7 +30,8 @@ SESSION_HEADER = "X-DA-Session-Id"
 
 class OrchestratorBridgeLLMConfig(_upstream.LLMConfig):
     model_name: str = Field(default="da-orchestrator")
-    api_key: str = Field(default_factory=lambda: os.getenv("DA_INTERNAL_LLM_KEY", ""))
+    # repr=False: OAC's handler_manager logs every handler config with f"{config}".
+    api_key: str = Field(default_factory=lambda: os.getenv("DA_INTERNAL_LLM_KEY", ""), repr=False)
     api_url: str = Field(default="http://127.0.0.1:8100/llm/v1")
     request_timeout_s: float = Field(default=30.0)
     session_header: str = Field(default=SESSION_HEADER)

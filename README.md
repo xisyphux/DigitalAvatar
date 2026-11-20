@@ -23,7 +23,7 @@
 
 ```mermaid
 flowchart TB
-    subgraph Client[Windows / macOS - Tauri + React]
+    subgraph Client[Windows / macOS - Electron + React]
         Camera[Camera + Microphone]
         MP[MediaPipe Pose / Hand / Face]
         UI[Avatar Player + UI]
@@ -64,7 +64,7 @@ flowchart TB
 | 视觉理解 | Qwen-VL 系列兼容 API | 按需上传图像，云端推理 |
 | ASR / TTS | FunASR / CosyVoice 或云 API | 先 API 后自托管，避免首期复杂度 |
 | 服务端 | Python + FastAPI | 鉴权、会话、事件融合、编排 |
-| 客户端 | Tauri + React + TypeScript | Windows/macOS |
+| 客户端 | Electron + React + TypeScript | Windows/macOS；界面参考 iPhone 相机，见 [ADR-0008](docs/decisions/0008-electron-desktop-shell.md) |
 | 实时传输 | WebRTC + WebSocket | 媒体与控制通道分离 |
 | 数据 | PostgreSQL（按需） | 会话元数据；不默认存储原始音视频 |
 
@@ -113,7 +113,7 @@ flowchart TB
 ├── README.md
 ├── AGENTS.md
 ├── apps/
-│   └── desktop/           # Tauri + React 客户端
+│   └── desktop/           # Electron + React 客户端
 ├── services/
 │   ├── orchestrator/      # FastAPI 会话与事件编排
 │   ├── perception/        # 预留：可选服务端视觉适配（未实现）
@@ -141,11 +141,11 @@ flowchart TB
 uv sync && uv run pytest -q && uv run ruff check . && uv run mypy packages/protocol/python/da_protocol services/orchestrator/da_orchestrator services/avatar-adapter/da_avatar_adapter
 # TypeScript：协议类型、感知库、桌面端（需 Node ≥ 22.12）
 npm install && npm test && npm run typecheck && npm run build
-# 桌面端开发模式（浏览器内运行；Tauri 原生壳需 Rust 工具链）
-npm run dev -w apps/desktop
+# 桌面端开发模式（Vite + Electron 窗口；打包与远程连接见 apps/desktop/README.md）
+npm run electron:dev -w apps/desktop
 ```
 
-服务端（OAC + 编排器）的拉取、安装、启动与 Compose 部署见 [部署指南](docs/deployment.md)；协议见 [docs/architecture/protocol.md](docs/architecture/protocol.md)；第三方许可见 [docs/licenses.md](docs/licenses.md)。
+服务端（OAC + 编排器）的拉取、安装、启动与 Compose 部署见 [部署指南](docs/deployment.md)。推荐用容器方式：`scripts/compose_up.sh --build`。没有 LLM API Key 时可先用 Codex CLI 做原型，见部署指南第 2、3 节。协议见 [docs/architecture/protocol.md](docs/architecture/protocol.md)；第三方许可见 [docs/licenses.md](docs/licenses.md)。
 
 ## 核心事件协议（草案）
 
@@ -205,9 +205,11 @@ npm run dev -w apps/desktop
 - [x] 双 RTX 5090 环境验证（[P0](docs/benchmarks/p0-environment.md)）
 - [x] P1 数字人 PoC：LiteAvatar + Edge TTS 单路对话、口型、打断（mock LLM，[P1 基线](docs/benchmarks/p1-liteavatar-baseline.md)）
 - [ ] 接入真实云 LLM/VLM 并复测端到端延迟（代码已支持 OpenAI 兼容接口，未实测）
+- [ ] 原型用 Codex CLI 作为 LLM/VLM（`DA_LLM_PROVIDER=codex`，[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)）：已用登录账号跑通文字对话与打断。首 token P50 约 4.8 s / P95 约 7.0 s（[实测](docs/benchmarks/codex-llm-smoke.md)）；容器内单轮语音首音 8.2 s。只适合验证功能，视觉问答未测
 - [ ] 语音输入路径（VAD + SenseVoice）延迟测量
 - [ ] P2/P3 感知融合（部分完成）：协议、本地检测器、编排器触发与按需视觉已实现并有单元测试；真实摄像头误报/漏报统计未做
-- [ ] 桌面客户端（部分完成）：React/Vite 前端可构建、单测通过；Tauri 原生编译、Windows/macOS 实机未验证
-- [ ] 生产化：OAC Docker 镜像、TURN 跨网络、多会话压测、监控告警
+- [ ] 桌面客户端（部分完成）：Electron + React 相机风格界面，单测通过；已在 Linux + Xvfb（假媒体设备）下对接真实后端跑通端到端；macOS / Windows 真机、安装包与 CI 打包未验证
+- [x] 服务端容器化：`da-oac`（GPU0）+ `da-orchestrator`（含 Codex 变体）以 Docker Compose 跑通端到端，显存与帧率和原生一致（[ADR-0009](docs/decisions/0009-oac-container-image.md)、[实测](docs/benchmarks/container-stack.md)）
+- [ ] 生产化：TURN 跨网络、多会话压测、监控告警、镜像仓库与 CI 构建
 
 开发代理请先阅读 [AGENTS.md](AGENTS.md)。

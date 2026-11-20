@@ -1,0 +1,371 @@
+{
+  "date": "2026-11-20",
+  "stack": "docker compose（network_mode: host）：da-orchestrator + da-oac（LiteAvatar，GPU0）",
+  "images": {
+    "da-oac:dev": {
+      "size_gb": 9.95,
+      "base": "nvidia/cuda:12.8.0-base-ubuntu24.04",
+      "python": "3.11.15",
+      "torch": "2.8.0+cu128",
+      "onnxruntime_gpu": "1.20.2",
+      "locked_packages": 184,
+      "first_build_s": 181
+    },
+    "da-orchestrator:dev": {
+      "size_mb": 163
+    },
+    "da-orchestrator:dev-codex": {
+      "size_mb": 607,
+      "codex_cli": "0.171.0"
+    }
+  },
+  "in_container_checks": {
+    "torch_cuda_available": true,
+    "compute_capability": [
+      12,
+      0
+    ],
+    "cudnn": 91002,
+    "ort_cuda_provider_model_1_onnx": true
+  },
+  "oac_ready_after_start_s": 15,
+  "tts": "Edge TTS zh-CN-XiaoxiaoNeural",
+  "network": "本机回环 127.0.0.1，无 TURN",
+  "runs": {
+    "mock_3x3": {
+      "started_at": "2026-11-20T03:41:55+0000",
+      "create_session_ms": 9.2,
+      "signaling_ms": 5148.8,
+      "connect_ms": 6138.5,
+      "video_size": [
+        890,
+        1920
+      ],
+      "idle_video_fps": 25.0,
+      "overall_video_fps": 24.9,
+      "video_frame_interval_ms": {
+        "n": 2253,
+        "p50": 40.3,
+        "p95": 66.3,
+        "min": 3.6,
+        "max": 203.0,
+        "mean": 40.1
+      },
+      "summary": {
+        "first_audio_ms": {
+          "n": 3,
+          "p50": 2276.8,
+          "p95": 2397.6,
+          "min": 1537.4,
+          "max": 2397.6,
+          "mean": 2070.6
+        },
+        "first_text_ms": {
+          "n": 3,
+          "p50": 89.5,
+          "p95": 458.8,
+          "min": 77.8,
+          "max": 458.8,
+          "mean": 208.7
+        },
+        "orchestrator_first_token_ms": {
+          "n": 3,
+          "p50": 30.0,
+          "p95": 31.0,
+          "min": 30.0,
+          "max": 31.0,
+          "mean": 30.3
+        },
+        "speech_fps": {
+          "n": 6,
+          "p50": 25.0,
+          "p95": 25.9,
+          "min": 24.9,
+          "max": 25.9,
+          "mean": 25.1
+        },
+        "interrupt_to_silence_ms": {
+          "n": 3,
+          "p50": 233.8,
+          "p95": 246.4,
+          "min": 15.7,
+          "max": 246.4,
+          "mean": 165.3
+        },
+        "interrupt_ack_ms": {
+          "n": 3,
+          "p50": 1.0,
+          "p95": 1.4,
+          "min": 0.6,
+          "max": 1.4,
+          "mean": 1.0
+        },
+        "failed_turns": 0
+      },
+      "session_deleted": true,
+      "gpu": {
+        "gpu": "0",
+        "mem_used_mib_max": 5065.0,
+        "mem_used_mib_min": 4867.0,
+        "util_pct_mean": 1.4,
+        "util_pct_max": 4.0,
+        "samples": 98,
+        "note": "whole-GPU usage, includes other processes"
+      },
+      "config": {
+        "rounds": 3,
+        "interrupt_rounds": 3,
+        "interrupt_after_s": 1.0,
+        "trigger": true,
+        "vision": true,
+        "rms_threshold": 200.0
+      },
+      "turns": [
+        {
+          "first_audio_ms": 2397.6,
+          "first_text_ms": 458.8,
+          "orchestrator_first_token_ms": 30,
+          "speech_fps": 25.0,
+          "avatar_text": "你刚才说：你好，请简单介绍一下你自己。我是测试模式下的数字人助手，目前使用的是模拟语言模型。"
+        },
+        {
+          "first_audio_ms": 1537.4,
+          "first_text_ms": 77.8,
+          "orchestrator_first_token_ms": 30,
+          "speech_fps": 25.0,
+          "avatar_text": "你刚才说：你好，请简单介绍一下你自己。我是测试模式下的数字人助手，目前使用的是模拟语言模型。"
+        },
+        {
+          "first_audio_ms": 2276.8,
+          "first_text_ms": 89.5,
+          "orchestrator_first_token_ms": 31,
+          "speech_fps": 25.0,
+          "avatar_text": "你刚才说：你好，请简单介绍一下你自己。我是测试模式下的数字人助手，目前使用的是模拟语言模型。"
+        }
+      ],
+      "interrupts": [
+        {
+          "first_audio_ms": 1692.0,
+          "interrupt_to_silence_ms": 15.7,
+          "interrupt_ack_ms": 1.4,
+          "resumed_loud_ms_after_interrupt": 80
+        },
+        {
+          "first_audio_ms": 1863.5,
+          "interrupt_to_silence_ms": 246.4,
+          "interrupt_ack_ms": 0.6,
+          "resumed_loud_ms_after_interrupt": 0
+        },
+        {
+          "first_audio_ms": 1948.8,
+          "interrupt_to_silence_ms": 233.8,
+          "interrupt_ack_ms": 1.0,
+          "resumed_loud_ms_after_interrupt": 0
+        }
+      ],
+      "trigger": {
+        "gesture_to_trigger_ms": 1.9,
+        "gesture_to_first_audio_ms": 1568.4
+      },
+      "vision": {
+        "first_audio_ms": 2023.0,
+        "frame_requested": true
+      }
+    },
+    "codex_1x0": {
+      "started_at": "2026-11-20T03:44:31+0000",
+      "create_session_ms": 4.0,
+      "signaling_ms": 5127.4,
+      "connect_ms": 5813.0,
+      "video_size": [
+        890,
+        1920
+      ],
+      "idle_video_fps": 25.0,
+      "overall_video_fps": 25.0,
+      "video_frame_interval_ms": {
+        "n": 681,
+        "p50": 39.8,
+        "p95": 49.8,
+        "min": 24.6,
+        "max": 57.4,
+        "mean": 40.0
+      },
+      "summary": {
+        "first_audio_ms": {
+          "n": 1,
+          "p50": 8164.3,
+          "p95": 8164.3,
+          "min": 8164.3,
+          "max": 8164.3,
+          "mean": 8164.3
+        },
+        "first_text_ms": {
+          "n": 1,
+          "p50": 6080.7,
+          "p95": 6080.7,
+          "min": 6080.7,
+          "max": 6080.7,
+          "mean": 6080.7
+        },
+        "orchestrator_first_token_ms": {
+          "n": 1,
+          "p50": 6025.0,
+          "p95": 6025.0,
+          "min": 6025.0,
+          "max": 6025.0,
+          "mean": 6025.0
+        },
+        "speech_fps": {
+          "n": 1,
+          "p50": 25.0,
+          "p95": 25.0,
+          "min": 25.0,
+          "max": 25.0,
+          "mean": 25.0
+        },
+        "interrupt_to_silence_ms": {
+          "n": 0
+        },
+        "interrupt_ack_ms": {
+          "n": 0
+        },
+        "failed_turns": 0
+      },
+      "session_deleted": true,
+      "gpu": {
+        "gpu": "0",
+        "mem_used_mib_max": 5065.0,
+        "mem_used_mib_min": 5065.0,
+        "util_pct_mean": 1.0,
+        "util_pct_max": 5.0,
+        "samples": 37,
+        "note": "whole-GPU usage, includes other processes"
+      },
+      "config": {
+        "rounds": 1,
+        "interrupt_rounds": 0,
+        "interrupt_after_s": 1.0,
+        "trigger": false,
+        "vision": false,
+        "rms_threshold": 200.0
+      },
+      "turns": [
+        {
+          "first_audio_ms": 8164.3,
+          "first_text_ms": 6080.7,
+          "orchestrator_first_token_ms": 6025,
+          "speech_fps": 25.0,
+          "avatar_text": "你好，我是你的数字人助手。你可以像聊天一样跟我说话，我可以帮你解答问题、理清思路，也可以陪你聊聊天。"
+        }
+      ],
+      "interrupts": []
+    },
+    "mock_1x1_after_key_fix": {
+      "started_at": "2026-11-20T03:47:17+0000",
+      "create_session_ms": 3.7,
+      "signaling_ms": 5131.9,
+      "connect_ms": 6029.1,
+      "video_size": [
+        890,
+        1920
+      ],
+      "idle_video_fps": 25.0,
+      "overall_video_fps": 24.9,
+      "video_frame_interval_ms": {
+        "n": 665,
+        "p50": 39.9,
+        "p95": 64.5,
+        "min": 3.4,
+        "max": 226.2,
+        "mean": 40.1
+      },
+      "summary": {
+        "first_audio_ms": {
+          "n": 1,
+          "p50": 2346.2,
+          "p95": 2346.2,
+          "min": 2346.2,
+          "max": 2346.2,
+          "mean": 2346.2
+        },
+        "first_text_ms": {
+          "n": 1,
+          "p50": 307.4,
+          "p95": 307.4,
+          "min": 307.4,
+          "max": 307.4,
+          "mean": 307.4
+        },
+        "orchestrator_first_token_ms": {
+          "n": 1,
+          "p50": 30.0,
+          "p95": 30.0,
+          "min": 30.0,
+          "max": 30.0,
+          "mean": 30.0
+        },
+        "speech_fps": {
+          "n": 2,
+          "p50": 24.9,
+          "p95": 25.0,
+          "min": 24.9,
+          "max": 25.0,
+          "mean": 24.9
+        },
+        "interrupt_to_silence_ms": {
+          "n": 1,
+          "p50": 276.5,
+          "p95": 276.5,
+          "min": 276.5,
+          "max": 276.5,
+          "mean": 276.5
+        },
+        "interrupt_ack_ms": {
+          "n": 1,
+          "p50": 1.4,
+          "p95": 1.4,
+          "min": 1.4,
+          "max": 1.4,
+          "mean": 1.4
+        },
+        "failed_turns": 0
+      },
+      "session_deleted": true,
+      "gpu": {
+        "gpu": "0",
+        "mem_used_mib_max": 5065.0,
+        "mem_used_mib_min": 4867.0,
+        "util_pct_mean": 1.1,
+        "util_pct_max": 4.0,
+        "samples": 37,
+        "note": "whole-GPU usage, includes other processes"
+      },
+      "config": {
+        "rounds": 1,
+        "interrupt_rounds": 1,
+        "interrupt_after_s": 1.0,
+        "trigger": false,
+        "vision": false,
+        "rms_threshold": 200.0
+      },
+      "turns": [
+        {
+          "first_audio_ms": 2346.2,
+          "first_text_ms": 307.4,
+          "orchestrator_first_token_ms": 30,
+          "speech_fps": 25.0,
+          "avatar_text": "你刚才说：你好，请简单介绍一下你自己。我是测试模式下的数字人助手，目前使用的是模拟语言模型。"
+        }
+      ],
+      "interrupts": [
+        {
+          "first_audio_ms": 1618.8,
+          "interrupt_to_silence_ms": 276.5,
+          "interrupt_ack_ms": 1.4,
+          "resumed_loud_ms_after_interrupt": 0
+        }
+      ]
+    }
+  }
+}

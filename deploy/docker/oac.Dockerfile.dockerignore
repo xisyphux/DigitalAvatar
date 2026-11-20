@@ -1,0 +1,12 @@
+**
+!deploy/docker/oac/requirements.lock.txt
+!third_party/LOCK.json
+!third_party/OpenAvatarChat/LICENSE
+!third_party/OpenAvatarChat/src/**
+!services/avatar-adapter/oac_handlers/**
+# Large / runtime data is bind-mounted, never baked in.
+third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights
+**/.git
+**/__pycache__
+**/*.pyc
+**/node_modules

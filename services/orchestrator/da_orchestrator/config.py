@@ -18,11 +18,9 @@ class Settings(BaseSettings):
     public_base_url: str = "http://127.0.0.1:8100"
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [
-            "http://localhost:1420",
+            "app://desktop",  # packaged Electron renderer (apps/desktop/electron/security.ts)
+            "http://localhost:1420",  # Vite dev server / `npm run electron:dev`
             "http://127.0.0.1:1420",
-            "tauri://localhost",
-            "http://tauri.localhost",
-            "https://tauri.localhost",
         ]
     )
     log_level: str = "INFO"
@@ -58,7 +56,7 @@ class Settings(BaseSettings):
     persona_prompt: str = ""
 
     # --- LLM
-    llm_provider: Literal["mock", "openai"] = "mock"
+    llm_provider: Literal["mock", "openai", "codex"] = "mock"
     llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = "qwen-plus"
@@ -67,12 +65,21 @@ class Settings(BaseSettings):
     mock_llm_chunk_delay_ms: int = 30
 
     # --- VLM
-    vlm_provider: Literal["mock", "openai"] = "mock"
+    vlm_provider: Literal["mock", "openai", "codex"] = "mock"
     vlm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     vlm_api_key: SecretStr = SecretStr("")
     vlm_model: str = "qwen-vl-plus"
     vlm_timeout_s: float = 8.0
     vision_frame_timeout_ms: int = 1500
+
+    # --- Codex CLI (prototype only: `codex app-server` with the local Codex login, see ADR-0007)
+    codex_bin: str = "codex"
+    codex_model: str = Field(default="", description="Empty = Codex default model.")
+    codex_effort: str = Field(default="low", description="Reasoning effort; empty = model default.")
+    codex_home: str = Field(default="", description="Override CODEX_HOME; empty = inherit (~/.codex).")
+    codex_workdir: str = Field(default="", description="Empty = private temp dir removed on shutdown.")
+    codex_startup_timeout_s: float = 20.0
+    codex_extra_args: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # --- avatar engine (OpenAvatarChat)
     oac_base_url: str = "https://127.0.0.1:8282"
@@ -81,7 +88,7 @@ class Settings(BaseSettings):
     ice_servers_json: str = "[]"
     avatar_send_camera_video: bool = False
 
-    @field_validator("client_access_tokens", "cors_origins", mode="before")
+    @field_validator("client_access_tokens", "cors_origins", "codex_extra_args", mode="before")
     @classmethod
     def _split_csv(cls, value: object) -> object:
         if isinstance(value, str):

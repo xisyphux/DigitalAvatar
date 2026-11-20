@@ -5,7 +5,7 @@ interface Props {
   muted?: boolean;
   mirrored?: boolean;
   className?: string;
-  placeholder: string;
+  placeholder?: string;
 }
 
 export function MediaView({ stream, muted = false, mirrored = false, className, placeholder }: Props) {
@@ -19,7 +19,7 @@ export function MediaView({ stream, muted = false, mirrored = false, className, 
   return (
     <div className={`media ${className ?? ""}`}>
       <video ref={ref} autoPlay playsInline muted={muted} className={mirrored ? "mirrored" : undefined} />
-      {!stream && <div className="media-placeholder">{placeholder}</div>}
+      {!stream && placeholder && <div className="media-placeholder">{placeholder}</div>}
     </div>
   );
 }

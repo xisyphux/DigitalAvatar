@@ -1,6 +1,6 @@
 # 部署指南
 
-适用：Ubuntu 24.04 + NVIDIA 驱动（已在 2×RTX 5090、驱动 595.99.02 上验证原生方式）。所有密钥只放在被 git 忽略的文件中。
+适用：Ubuntu 24.04 + NVIDIA 驱动。原生方式与 Docker Compose 方式均已在 2×RTX 5090、驱动 595.99.02 上验证。所有密钥只放在被 git 忽略的文件中。
 
 ## 0. 端口与拓扑
 
@@ -33,24 +33,101 @@ third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_be
 
 `oac_run.sh` 调用 `da-avatar-adapter render-config` 生成 OAC 配置（参数可透传，如 `--concurrent-limit`、`--voice`、`--avatar-name`、`--cpu`），且只向 OAC 进程导出 `DA_INTERNAL_LLM_KEY`，不泄露其他密钥。
 
-## 2. Docker Compose（编排器镜像已构建验证；OAC 镜像未验证）
+## 2. 原型：用 Codex CLI 作为 LLM/VLM（无 API Key 时，可选）
+
+仅用于单人可行性验证，背景与限制见 [ADR-0007](decisions/0007-codex-cli-prototype-llm.md)。下面是原生运行编排器的步骤；容器方式见第 3 节，需要宿主机已执行过第 1、2 步完成登录。
 
 ```bash
-cp deploy/.env.example deploy/.env && chmod 600 deploy/.env   # 填写密钥
-scripts/compose_up.sh --build-oac -d                 # 首次需构建 OAC 镜像
-scripts/compose_up.sh -d --profile turn              # 同时启用 coturn
+# 1) 安装到用户目录（npm 包约 0.4 GB，含各平台原生二进制；无需 sudo）
+npm install -g @openai/codex@0.171.0      # 已在本服务器安装到 ~/.local/node
+# 用户级 Node 不在默认 PATH 中；本服务器已写入 ~/.bashrc 与 ~/.profile，新开终端或 source 后生效
+export PATH="$HOME/.local/node/bin:$PATH"
+codex --version                           # codex-cli 0.171.0
+# 2) 登录（需本人在浏览器完成；无图形界面的服务器用设备码流程）
+codex login --device-auth
+codex login status
+# 3) 不启动 OAC，单独测真实模型首 token 时延
+uv run python scripts/codex_llm_smoke.py --rounds 5 --out docs/benchmarks/raw/codex_smoke.json
+# 4) 切换编排器后端（追加到 dev.env，最后一次赋值生效），然后按第 1 节启动
+printf 'DA_LLM_PROVIDER=codex\nDA_VLM_PROVIDER=codex\n' >> deploy/configs/generated/dev.env
 ```
 
-- `compose_up.sh` 会渲染 `deploy/configs/generated/oac.docker.yaml` 与 `turnserver.conf`。
-- OAC 模型权重需事先存在于 `third_party/OpenAvatarChat/models`（挂载进容器）。
-- GPU 绑定：`DA_OAC_GPU`（默认 0）、`DA_LLM_GPU`（默认 1，`local-llm` profile）。
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DA_CODEX_BIN` | `codex` | 可执行文件；`scripts/orchestrator_run.sh` 会把 `~/.local/node/bin` 加入 PATH（npm 启动器依赖 `node`） |
+| `DA_CODEX_MODEL` | 空 | 空表示用 Codex 默认模型；可用模型以 app-server `model/list` 为准 |
+| `DA_CODEX_EFFORT` | `low` | 推理强度，越低首 token 越快；空表示用模型默认值 |
+| `DA_LLM_TIMEOUT_S` | `30` | 单轮内两个事件之间的最长等待时间，超时后输出兜底回复 |
+| `DA_VLM_TIMEOUT_S` | `8` | 视觉问答整体超时；Codex 可能更慢，必要时调大 |
+| `DA_CODEX_HOME` | 空 | 指向独立的 `CODEX_HOME`，用于隔离用户级配置/MCP；需在该目录下重新登录 |
+| `DA_CODEX_WORKDIR` | 空 | Codex 线程的 cwd；空表示使用私有临时目录，关闭时删除 |
+| `DA_CODEX_EXTRA_ARGS` | 空 | 追加给 `codex app-server` 的参数（JSON 数组），例如 `["-c","model_provider=\"ollama\""]` |
 
-## 3. 关键环境变量（`deploy/.env.example`）
+- 编排器启动时会后台预热 app-server。未登录时日志出现 `llm warmup failed: Codex CLI 未登录…`；此时请求会在约 0.15 s 内返回兜底回复（已实测），而不是卡住。
+- 已登录时实测首 token P50 约 4.8 s、P95 约 7.0 s（`effort=low`，5 轮），见[基准](benchmarks/codex-llm-smoke.md)。
+- 每轮对话使用 ephemeral 线程、只读沙箱，并禁用 shell、文件、网页搜索等工具；子进程环境中不包含任何 `DA_*` 变量。
+- `~/.codex/auth.json` 等同密码：不要复制进仓库、镜像或日志；不用时可执行 `codex logout`。
+
+## 3. Docker Compose（已验证，推荐）
+
+镜像设计见 [ADR-0009](decisions/0009-oac-container-image.md)，实测见[容器化基准](benchmarks/container-stack.md)。前提：
+
+- 安装 NVIDIA Container Toolkit；
+- 已按第 1 节第 2 步准备好 OAC 模型、LiteAvatar 权重与自签名证书（`scripts/oac_setup_native.sh`）。这些数据挂载进容器，不打进镜像。
+- 如果只想要容器、不需要原生 venv，至少要准备好 `third_party/OpenAvatarChat/{models,resource,ssl_certs}` 与 LiteAvatar `weights/`。
+
+```bash
+cp deploy/.env.example deploy/.env && chmod 600 deploy/.env   # 填写密钥；跨机器访问时改 DA_PUBLIC_BASE_URL
+scripts/compose_up.sh --build              # 构建 da-orchestrator / da-oac 并启动（OAC 在 GPU0）
+scripts/compose_up.sh --profile turn       # 同时启用 coturn（未实测）
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env ps
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs -f oac
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
+```
+
+| 镜像 | 大小 | 内容 |
+| --- | --- | --- |
+| `da-oac:dev` | 9.95 GB | `nvidia/cuda:12.8.0-base-ubuntu24.04` + Python 3.11.15，torch 2.8.0+cu128 / onnxruntime-gpu 1.20.2；锁定 OAC 源码与 `da_bridge` 处理器。首次构建约 3 分钟 |
+| `da-orchestrator:dev` | 163 MB | mock / OpenAI 兼容后端 |
+| `da-orchestrator:dev-codex` | 607 MB | 加入 `codex-cli 0.171.0`（静态二进制，按 sha256 校验） |
+
+- **启动流程**：`compose_up.sh` 依次完成以下步骤：
+  - 读取 `deploy/.env`；
+  - 检查权重与证书是否存在；
+  - 渲染 `deploy/configs/generated/oac.docker.yaml`（启用 `turn` profile 时还渲染 `turnserver.conf`）；
+  - 执行 `docker compose up -d`。
+
+  `--build` 会先构建镜像；OAC 源码缺失时会先拉取锁定的版本。
+- **就绪时间**：模型已缓存时，OAC 约 15 s 就绪；容器健康检查的宽限期为 240 s。首次启动会从 ModelScope 下载 SenseVoice 与形象素材，写入挂载的 `models/` 与 `resource/` 目录。
+- **用户与挂载**：两个容器以构建参数 `DA_UID`/`DA_GID` 指定的非 root 用户运行，默认取执行脚本的用户。配置、证书和权重以只读方式挂载；`models/` 与 `resource/` 可写。
+- **密钥**：OAC 容器只获得 `DA_INTERNAL_LLM_KEY`；编排器读取整个 `deploy/.env`。
+- **GPU**：
+  - OAC 由 `DA_OAC_GPU`（默认 0）指定，实测整卡显存约 5 GB。
+  - vLLM 由 `DA_LLM_GPU`（默认 1，`local-llm` profile，未实测）指定。
+  - 容器内看到的显卡索引会被重映射为 0，因此不要在容器内设置 `CUDA_VISIBLE_DEVICES`。
+- **重启策略**：`restart: unless-stopped`，Docker 或主机重启后会自动拉起，执行 `down` 后不会。
+- **隐私**：上游 SenseVoice 会把用户语音写入 `dump_talk_audio.pcm`，镜像中已将该文件链接到 `/dev/null`。原生运行时该文件仍会写在 `third_party/OpenAvatarChat/` 下。
+- **依赖锁**：镜像的 Python 依赖来自 `deploy/docker/oac/requirements.lock.txt`（带哈希）。更换 OAC 版本或处理器后，先在原生环境验证，再执行 `scripts/oac_lock_requirements.sh` 重新生成。
+
+### Codex 后端（容器）
+
+在 `deploy/.env` 中设置 `DA_LLM_PROVIDER=codex` 和/或 `DA_VLM_PROVIDER=codex`，然后运行 `scripts/compose_up.sh`。脚本会：
+
+- 检查 `~/.codex/auth.json` 是否存在；
+- 自动叠加 `deploy/docker-compose.codex.yml`；
+- 只重建编排器容器，OAC 容器不受影响。
+
+- 宿主机的 Codex 登录目录（`DA_CODEX_HOST_DIR`，默认 `~/.codex`）以**读写**方式挂载到容器的 `/codex-home`。Codex 会在其中刷新 token、写入状态；复制一份会导致容器与宿主 CLI 互相使对方的 refresh token 失效。
+- 编排器容器以该目录的属主身份运行。容器能读写账号凭据，只适合单人原型。
+- 启动日志应出现 `codex app-server started` 与 `codex account ready`。若未登录，先在宿主机执行 `codex login --device-auth`。
+- 实测：容器内单轮首 token 6.0 s，语音首音 8.2 s。
+
+## 4. 关键环境变量（`deploy/.env.example`）
 
 | 变量 | 说明 |
 | --- | --- |
 | `DA_JWT_SECRET` / `DA_CLIENT_ACCESS_TOKENS` / `DA_INTERNAL_LLM_KEY` | 必填；用 `python3 -c "import secrets; print(secrets.token_urlsafe(48))"` 生成 |
-| `DA_LLM_PROVIDER` / `DA_VLM_PROVIDER` | `mock`（默认）或 `openai`（任意 OpenAI 兼容端点：DashScope、OpenAI、本地 vLLM） |
+| `DA_LLM_PROVIDER` / `DA_VLM_PROVIDER` | `mock`（默认）、`openai`（任意 OpenAI 兼容端点：DashScope、OpenAI、本地 vLLM）或 `codex`（原型，见第 2 节） |
 | `DA_LLM_BASE_URL` / `DA_LLM_API_KEY` / `DA_LLM_MODEL` | 云 LLM 配置（VLM 同理） |
 | `DA_MAX_SESSIONS` | PoC 每张 GPU 1 个 LiteAvatar 会话 |
 | `DA_ICE_SERVERS_JSON` / `DA_OAC_TURN_CONFIG_JSON` | 客户端与 OAC 两侧的 TURN 配置 |
@@ -58,16 +135,24 @@ scripts/compose_up.sh -d --profile turn              # 同时启用 coturn
 
 桌面端只需 `VITE_ORCHESTRATOR_URL`（见 `apps/desktop/.env.example`）；访问令牌在应用设置中填写，不打包进应用。
 
-## 4. TURN / 跨网络
+客户端从另一台机器（Mac/Windows）连接时，编排器需要：
+
+- 监听外部网卡：`DA_HOST=0.0.0.0`（默认）；
+- 把 `DA_PUBLIC_BASE_URL` 设为客户端能访问到的地址，例如 `http://<局域网 IP>:8100`。`gen_dev_env.sh` 生成的是 `127.0.0.1`，会导致返回的 `ws_url` 不可达；
+- `DA_CORS_ORIGINS` 包含 `app://desktop`（默认已包含）。
+
+以上 REST / CORS / WS 已用 `app://desktop` 源实测；跨机器 WebRTC 媒体未测。
+
+## 5. TURN / 跨网络
 
 局域网直连可不配 TURN。跨 NAT 时：启用 `turn` profile，开放 3478 与中继端口段，并把同一组 TURN 地址/凭据写入 `DA_ICE_SERVERS_JSON` 与 `DA_OAC_TURN_CONFIG_JSON`。**该路径尚未实测**。
 
-## 5. 运维检查
+## 6. 运维检查
 
 - `GET /healthz` / `GET /readyz`：编排器存活/就绪；`GET /metrics`（Prometheus 文本）与 `/metrics.json`：计数器；`uv run da-avatar-adapter health --insecure`：OAC 可达。
 - 日志为 JSON 行，已对 token/API key 打码；不记录原始图像/音频。
 - 单卡显存：LiteAvatar 路线实测约 5 GB（见 [P1 基准](benchmarks/p1-liteavatar-baseline.md)）。
 
-## 6. 未验证项
+## 7. 未验证项
 
-OAC Docker 镜像构建与运行；vLLM 在 sm_120 上运行；真实云 LLM/VLM；TURN 跨网络；Tauri 原生打包；多会话并发。
+vLLM 在 sm_120 上运行；真实云 LLM/VLM；Codex 视觉输入（文字对话与语音首音已测，见[基准](benchmarks/codex-llm-smoke.md)、[容器化基准](benchmarks/container-stack.md)）；容器内首次启动的模型下载耗时；TURN 跨网络；跨机器 WebRTC 媒体；Electron 安装包（dmg/nsis）与 macOS/Windows 真机；多会话并发。

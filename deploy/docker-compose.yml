@@ -1,24 +1,26 @@
 # DigitalAvatar server stack (Linux + NVIDIA Container Toolkit).
-# Usage: see docs/deployment.md. Start with scripts/compose_up.sh, which renders the OAC config first.
+# Usage: see docs/deployment.md. Start with scripts/compose_up.sh, which renders the OAC config
+# first and adds docker-compose.codex.yml when DA_LLM_PROVIDER / DA_VLM_PROVIDER is `codex`.
 #
-#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d                 # orchestrator + OAC (GPU0)
-#   docker compose ... --profile turn up -d                                                    # + coturn
-#   docker compose ... --profile local-llm up -d                                               # + vLLM on GPU1 (opt-in)
+#   scripts/compose_up.sh --build              # build images, then orchestrator + OAC (GPU0)
+#   scripts/compose_up.sh --profile turn       # + coturn
+#   scripts/compose_up.sh --profile local-llm  # + vLLM on GPU1 (opt-in, unverified)
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 #
 # Networking: host mode, because WebRTC media uses dynamic UDP ports chosen by aiortc and
 # OAC's HTTP port must stay on 127.0.0.1 (clients only reach it through the orchestrator's
 # authenticated signaling proxy).
 name: digital-avatar
 
-x-oac-image: &oac_image ${DA_OAC_IMAGE:-open-avatar-chat:cuda128-8b7b3b4}
-
 services:
   orchestrator:
     build:
       context: ..
       dockerfile: deploy/docker/orchestrator.Dockerfile
+      target: runtime
     image: ${DA_ORCHESTRATOR_IMAGE:-da-orchestrator:dev}
     network_mode: host
+    init: true
     env_file: .env
     environment:
       DA_HOST: ${DA_HOST:-0.0.0.0}
@@ -29,22 +31,26 @@ services:
         condition: service_started
 
   oac:
-    # Built from the pinned upstream Dockerfile: scripts/compose_up.sh --build-oac
-    image: *oac_image
+    # LiteAvatar-route image (deploy/docker/oac.Dockerfile); da_bridge handlers are baked in.
+    build:
+      context: ..
+      dockerfile: deploy/docker/oac.Dockerfile
+      args:
+        # Owner of the bind-mounted models/resource/ssl_certs (written on first start).
+        DA_UID: ${DA_UID:-1000}
+        DA_GID: ${DA_GID:-1000}
+    image: ${DA_OAC_IMAGE:-da-oac:dev}
     network_mode: host
-    working_dir: /root/open-avatar-chat
-    command: ["--config", "/opt/da/config/oac.yaml"]
+    init: true
     environment:
       # Only the bridge key; the orchestrator's other secrets are not passed to OAC.
       DA_INTERNAL_LLM_KEY: ${DA_INTERNAL_LLM_KEY:?set DA_INTERNAL_LLM_KEY in deploy/.env}
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     volumes:
-      - ../services/avatar-adapter/oac_handlers:/opt/da/oac_handlers:ro
       - ./configs/generated/oac.docker.yaml:/opt/da/config/oac.yaml:ro
-      - ../third_party/OpenAvatarChat/models:/root/open-avatar-chat/models
-      - ../third_party/OpenAvatarChat/resource:/root/open-avatar-chat/resource
-      - ../third_party/OpenAvatarChat/ssl_certs:/root/open-avatar-chat/ssl_certs:ro
-      - ../third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights:/root/open-avatar-chat/src/handlers/avatar/liteavatar/algo/liteavatar/weights:ro
+      - ../third_party/OpenAvatarChat/models:/opt/oac/models
+      - ../third_party/OpenAvatarChat/resource:/opt/oac/resource
+      - ../third_party/OpenAvatarChat/ssl_certs:/opt/oac/ssl_certs:ro
+      - ../third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights:/opt/oac/src/handlers/avatar/liteavatar/algo/liteavatar/weights:ro
     shm_size: "2gb"
     restart: unless-stopped
     deploy:

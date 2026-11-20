@@ -19,6 +19,9 @@ DA_CLIENT_ACCESS_TOKENS=$(rand 24)
 DA_INTERNAL_LLM_KEY=$(rand 32)
 DA_LLM_PROVIDER=mock
 DA_VLM_PROVIDER=mock
+# Prototype with the local Codex CLI login instead (see docs/deployment.md §Codex):
+# DA_LLM_PROVIDER=codex
+# DA_VLM_PROVIDER=codex
 DA_HOST=127.0.0.1
 DA_PUBLIC_BASE_URL=http://127.0.0.1:8100
 DA_OAC_BASE_URL=https://127.0.0.1:8282

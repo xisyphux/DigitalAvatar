@@ -21,7 +21,7 @@
 - **P1**：锁定 OpenAvatarChat 版本，最小单路写实数字人 + ASR/LLM/TTS + 打断 PoC。
 - **P2**：客户端 MediaPipe 感知，定义可测试的 gesture/pose 事件 schema。
 - **P3**：按需抽帧上传、云端 VLM、语音/视觉/手势事件融合。
-- **P4**：Tauri 桌面端、WebRTC 播放、权限、断线重连。
+- **P4**：Electron 桌面端、WebRTC 播放、权限、断线重连。
 - **P5**：鉴权、TURN、监控、压测、部署自动化与合规审查。
 
 每个阶段完成前，至少交付：实现、测试、运行说明、已知限制、基准数据（如适用）。

@@ -1,0 +1,60 @@
+{
+  "date": "2026-11-20",
+  "codex_cli": "0.171.0",
+  "transport": "codex app-server (stdio JSON-RPC)",
+  "account": "ChatGPT 订阅登录",
+  "provider": "codex",
+  "model": "(codex default)",
+  "effort": "low",
+  "rounds": [
+    {
+      "prompt": "你好，请用一句话介绍一下你自己。",
+      "first_delta_ms": 6997.2,
+      "total_ms": 7436.9,
+      "chars": 31,
+      "error": null,
+      "reply": "你好，我是你的中文语音助手，可以陪你聊天，也可以帮你解答问题。"
+    },
+    {
+      "prompt": "今天适合出去散步吗？简单说说。",
+      "first_delta_ms": 4758.1,
+      "total_ms": 5508.2,
+      "chars": 43,
+      "error": null,
+      "reply": "如果你那儿没下雨、风不大，空气质量也还行，今天就适合出去走走。天凉的话，带件外套就好。"
+    },
+    {
+      "prompt": "给我讲一个很短的冷笑话。",
+      "first_delta_ms": 4935.8,
+      "total_ms": 5415.1,
+      "chars": 29,
+      "error": null,
+      "reply": "为什么企鹅的肚子是白的？因为它的手太短，洗澡只够得着肚子。"
+    },
+    {
+      "prompt": "用一句话解释什么是数字人。",
+      "first_delta_ms": 4798.2,
+      "total_ms": 5554.8,
+      "chars": 45,
+      "error": null,
+      "reply": "数字人是用计算机技术创造的虚拟人物，可以模仿真人的外貌、声音和动作，有些还能和你实时对话。"
+    },
+    {
+      "prompt": "推荐一种适合晚上喝的饮品。",
+      "first_delta_ms": 4510.8,
+      "total_ms": 5584.4,
+      "chars": 42,
+      "error": null,
+      "reply": "可以试试温热的路易波士茶。它天然不含咖啡因，喝起来有一点淡淡的甜味，晚上喝也很合适。"
+    }
+  ],
+  "startup_ms": 1813.8,
+  "summary": {
+    "ok_rounds": 5,
+    "first_delta_p50_ms": 4798.2,
+    "first_delta_p95_ms": 6997.2,
+    "first_delta_mean_ms": 5200.0,
+    "total_p50_ms": 5554.8,
+    "total_p95_ms": 7436.9
+  }
+}

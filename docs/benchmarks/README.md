@@ -6,6 +6,8 @@
 | --- | --- | --- |
 | [P0 环境与 GPU 冒烟](p0-environment.md) | 驱动/CUDA/torch/ORT、sm_120 支持、fp16 矩阵乘吞吐 | 2026-11-19 |
 | [P1 LiteAvatar 基线](p1-liteavatar-baseline.md) | 端到端首音、打断、口型帧率、显存；打断修复前后对比 | 2026-11-19 |
+| [Codex CLI LLM 时延](codex-llm-smoke.md) | 已登录 Codex 的首 token / 整轮时延；桌面端端到端单次样本 | 2026-11-20 |
+| [容器化服务栈](container-stack.md) | 镜像大小与构建时间、容器内 sm_120 检查；mock / Codex 端到端复测并与原生对比 | 2026-11-20 |
 
 复现：
 
@@ -14,4 +16,8 @@ third_party/OpenAvatarChat/.venv/bin/python scripts/gpu_smoke.py            # P0
 set -a && source deploy/configs/generated/dev.env && set +a                  # P1（需先启动编排器与 OAC）
 third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_bench.py \
   --rounds 10 --interrupt-rounds 10 --out docs/benchmarks/raw/p1.json
+# 容器栈：先 scripts/compose_up.sh --build，再用 deploy/.env 中的令牌运行同一脚本
+set -a && source deploy/.env && set +a
+third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_bench.py \
+  --rounds 3 --interrupt-rounds 3 --out docs/benchmarks/raw/rtc_container_mock.json
 ```

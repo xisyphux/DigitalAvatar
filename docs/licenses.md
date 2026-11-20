@@ -19,9 +19,15 @@
 | ModelScope SDK | OAC 依赖 | Apache-2.0 | 模型下载 | |
 | MediaPipe Tasks Vision | npm `@mediapipe/tasks-vision` | Apache-2.0 | 客户端姿态/手部/面部关键点 | 模型文件运行时从 Google 存储下载（可配置镜像） |
 | FastAPI / Pydantic / uvicorn / httpx / PyJWT | 见 `uv.lock` | MIT / MIT / BSD-3 / BSD-3 / MIT | 编排器 | |
-| React / Vite / Tauri / ajv | 见 `package-lock.json` | MIT / MIT / MIT 或 Apache-2.0 / MIT | 桌面端 | |
+| React / Vite / ajv | 见 `package-lock.json` | MIT / MIT / MIT | 桌面端渲染进程 | |
+| Electron | 45.4.1（含 Chromium、Node.js） | MIT（内含 Chromium 等组件各自的许可，见随应用分发的 `LICENSES.chromium.html`） | 桌面端外壳 | |
+| electron-builder | 26.18.0 | MIT | 打包（仅构建期） | |
+| lucide-react | 1.76.0 | ISC | 界面图标 | |
 | coturn（可选） | 官方镜像 | BSD-3-Clause | TURN | |
 | vLLM（可选，未启用） | 官方镜像 | Apache-2.0 | 本地 LLM | 未下载模型 |
+| Codex CLI（可选，原型） | npm `@openai/codex` 0.171.0（原生方式安装在服务器用户目录；容器方式打进 `da-orchestrator:dev-codex` 镜像，不在仓库内） | Apache-2.0 | `DA_LLM_PROVIDER=codex` 的 LLM/VLM 后端 | 模型调用受 OpenAI 账户条款约束，见下文 |
+| NVIDIA CUDA 基础镜像 | `nvidia/cuda:12.8.0-base-ubuntu24.04` | NVIDIA Deep Learning Container License + Ubuntu 组件各自的许可 | `da-oac` 镜像基础层 | 分发镜像前需复核 NVIDIA 条款；PyTorch 带入的 `nvidia-*` CUDA/cuDNN wheel 受 NVIDIA EULA 约束 |
+| uv | 0.10.9（复制进 `da-oac` 镜像） | MIT / Apache-2.0 | 镜像内安装 Python 与依赖 | |
 
 ## 模型与素材
 
@@ -36,6 +42,7 @@
 
 - **Edge TTS**：通过非官方客户端调用微软 Edge 朗读服务，无 SLA，条款未明确允许商用/服务端批量使用，且需要外网。PoC 可用；生产应替换为有合同的 TTS（如 CosyVoice 自托管或云 TTS API），并用 `rtc_bench.py --interrupt-rounds` 复测打断。
 - **云 LLM/VLM**（DashScope 等）：需遵守服务商数据处理条款；视觉帧属于个人数据，上传前必须有用户授权（已在协议层强制）。
+- **Codex CLI 后端**（`DA_LLM_PROVIDER=codex`）：消耗的是开发者个人 ChatGPT/Codex 订阅（或 `CODEX_API_KEY`）的额度，受 OpenAI 使用条款与速率限制约束。仅限单人原型验证，**不得用作产品后端或对外多用户服务**；对话与已授权的视觉帧会发送给 OpenAI。详见 [ADR-0007](decisions/0007-codex-cli-prototype-llm.md)。
 
 ## 合规提醒
 

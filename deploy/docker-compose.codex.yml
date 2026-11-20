@@ -1,0 +1,19 @@
+# Overlay for DA_LLM_PROVIDER / DA_VLM_PROVIDER = codex (prototype only, ADR-0007).
+# scripts/compose_up.sh adds it automatically when either provider is `codex`.
+#
+# The host Codex login directory (CODEX_HOME; auth.json holds the account credentials) is
+# bind-mounted read-write: Codex refreshes tokens and writes its state/logs there, and a
+# separate copy would let the container and the host CLI invalidate each other's refresh token.
+# The orchestrator therefore runs as the host user that owns that directory.
+services:
+  orchestrator:
+    build:
+      target: codex
+    image: ${DA_ORCHESTRATOR_CODEX_IMAGE:-da-orchestrator:dev-codex}
+    user: "${DA_UID:-1000}:${DA_GID:-1000}"
+    environment:
+      DA_CODEX_BIN: codex
+      DA_CODEX_HOME: /codex-home
+      HOME: /tmp
+    volumes:
+      - ${DA_CODEX_HOST_DIR:-~/.codex}:/codex-home
