@@ -1,0 +1,110 @@
+"""RtcClient handler with an explicit server-side ICE configuration (DigitalAvatar adapter).
+
+Upstream ``ClientHandlerRtc`` creates its fastrtc ``Stream`` without ``server_rtc_configuration``, so
+aiortc on the server falls back to its default ICE server ``stun:stun.l.google.com:19302``. Where that
+server is unreachable (our deployment, see docs/benchmarks/latency-analysis.md), every
+``/webrtc/offer`` waits for aioice's 5 s candidate-gathering timeout before it is answered.
+
+This subclass passes ``server_ice_servers`` as fastrtc's ``server_rtc_configuration``. The default
+(empty list) gathers host candidates only, which is enough with ``network_mode: host`` on a LAN; add
+a reachable STUN/TURN entry (``{"urls": [...], "username": ..., "credential": ...}``) for clients
+behind NAT. The browser-side configuration (``turn_config``) is unchanged.
+
+It also damps H.264 bitrate adaptation. aiortc copies every receiver REMB estimate into
+``H264Encoder.target_bitrate`` and OAC's patched encoder re-creates the codec (new IDR keyframe) whenever
+that target differs from the open codec by more than 10 %. Measured on a LAN Mac session: 27 encoder
+re-creations in ~100 s. Each keyframe burst inflates the browser's video jitter buffer. With
+``video_bitrate_hysteresis`` a decrease only takes effect when it is a real drop (<= 70 %, at most every
+2 s) and an increase only when it is large (>= 150 %) and the rate has been stable for 8 s.
+
+Upstream is imported as a module alias because OAC's ``import_class`` picks the first ``HandlerBase``
+subclass in the module.
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+import time
+from typing import Any, Dict, List
+
+import handlers.client.rtc_client.client_handler_rtc as _upstream_rtc
+from aiortc.codecs import h264
+from loguru import logger
+from pydantic import Field
+
+BITRATE_DOWN_RATIO = 0.7
+BITRATE_DOWN_HOLD_S = 2.0
+BITRATE_UP_RATIO = 1.5
+BITRATE_UP_HOLD_S = 8.0
+
+
+def next_target_bitrate(current: int, requested: int, since_change_s: float) -> int:
+    """Bitrate the encoder should use after a REMB estimate of ``requested`` bps (hysteresis policy)."""
+    if requested <= current * BITRATE_DOWN_RATIO and since_change_s >= BITRATE_DOWN_HOLD_S:
+        return requested
+    if requested >= current * BITRATE_UP_RATIO and since_change_s >= BITRATE_UP_HOLD_S:
+        return requested
+    return current
+
+
+class _HysteresisBitrate(property):
+    pass
+
+
+def install_bitrate_hysteresis() -> None:
+    """Wrap ``H264Encoder.target_bitrate`` (process-wide, idempotent) with :func:`next_target_bitrate`."""
+    original = h264.H264Encoder.__dict__["target_bitrate"]
+    if isinstance(original, _HysteresisBitrate):
+        return
+
+    def set_target(encoder: Any, bitrate: int) -> None:
+        requested = max(h264.MIN_BITRATE, min(int(bitrate), h264.MAX_BITRATE))
+        current = original.fget(encoder)
+        now = time.monotonic()
+        changed_at = getattr(encoder, "_da_bitrate_changed_at", None)
+        target = next_target_bitrate(current, requested, math.inf if changed_at is None else now - changed_at)
+        if target != current:
+            original.fset(encoder, target)
+            encoder._da_bitrate_changed_at = now
+            logger.info(f"DigitalAvatar RTC: video target bitrate {current} -> {target} bps")
+
+    h264.H264Encoder.target_bitrate = _HysteresisBitrate(original.fget, set_target, doc=original.__doc__)
+
+
+class ClientRtcServerIceConfigModel(_upstream_rtc.ClientRtcConfigModel):
+    server_ice_servers: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="ICE servers for the server-side aiortc peer; empty = host candidates only (no STUN wait).",
+    )
+    video_bitrate_hysteresis: bool = Field(
+        default=True,
+        description="Damp REMB-driven H.264 bitrate changes that re-create the encoder (keyframe bursts).",
+    )
+
+
+class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
+    def get_handler_info(self):
+        info = super().get_handler_info()
+        info.config_model = ClientRtcServerIceConfigModel
+        return info
+
+    def load(self, engine_config, handler_config=None):
+        super().load(engine_config, handler_config)
+        if getattr(handler_config, "video_bitrate_hysteresis", True):
+            install_bitrate_hysteresis()
+
+    def server_rtc_configuration(self) -> Dict[str, Any]:
+        servers = getattr(self.handler_config, "server_ice_servers", None) or []
+        return {"iceServers": [dict(server) for server in servers]}
+
+    def setup_rtc_ui(self, ui, parent_block, fastapi, avatar_config):
+        # Upstream builds the Stream inside setup_rtc_ui; inject the server-side configuration only for
+        # that call (runs once at startup, single-threaded) instead of copying the upstream method.
+        upstream_stream = _upstream_rtc.Stream
+        _upstream_rtc.Stream = functools.partial(
+            upstream_stream, server_rtc_configuration=self.server_rtc_configuration())
+        try:
+            return super().setup_rtc_ui(ui, parent_block, fastapi, avatar_config)
+        finally:
+            _upstream_rtc.Stream = upstream_stream

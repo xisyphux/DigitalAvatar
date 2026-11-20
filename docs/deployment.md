@@ -62,10 +62,14 @@ printf 'DA_LLM_PROVIDER=codex\nDA_VLM_PROVIDER=codex\n' >> deploy/configs/genera
 | `DA_CODEX_HOME` | 空 | 指向独立的 `CODEX_HOME`，用于隔离用户级配置/MCP；需在该目录下重新登录 |
 | `DA_CODEX_WORKDIR` | 空 | Codex 线程的 cwd；空表示使用私有临时目录，关闭时删除 |
 | `DA_CODEX_EXTRA_ARGS` | 空 | 追加给 `codex app-server` 的参数（JSON 数组），例如 `["-c","model_provider=\"ollama\""]` |
+| `DA_CODEX_REUSE_THREADS` | `true` | 同一会话的下一轮复用上一轮的 Codex 线程，省去每个线程约 2 s 的建立开销 |
+| `DA_CODEX_PRESTART_THREADS` | `true` | 始终预建一个备用线程，供下一个新会话的第一轮使用 |
+| `DA_CODEX_THREAD_IDLE_S` | `600` | 会话线程空闲超过该秒数后释放 |
 
 - 编排器启动时会后台预热 app-server。未登录时日志出现 `llm warmup failed: Codex CLI 未登录…`；此时请求会在约 0.15 s 内返回兜底回复（已实测），而不是卡住。
 - 已登录时实测首 token P50 约 4.8 s、P95 约 7.0 s（`effort=low`，5 轮），见[基准](benchmarks/codex-llm-smoke.md)。
-- 每轮对话使用 ephemeral 线程、只读沙箱，并禁用 shell、文件、网页搜索等工具；子进程环境中不包含任何 `DA_*` 变量。
+- 开启复用后，复用线程的轮次首 token 约 1.6–1.9 s（关闭时约 3.9–4.9 s），见[时延分析](benchmarks/latency-analysis.md)。复用只按会话匹配；上一轮被打断或历史不一致时，会改用新线程重放历史。
+- 线程为 ephemeral、只读沙箱，并禁用 shell、文件、网页搜索等工具；子进程环境中不包含任何 `DA_*` 变量。
 - `~/.codex/auth.json` 等同密码：不要复制进仓库、镜像或日志；不用时可执行 `codex logout`。
 
 ## 3. Docker Compose（已验证，推荐）
@@ -139,13 +143,15 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 
 - 监听外部网卡：`DA_HOST=0.0.0.0`（默认）；
 - 把 `DA_PUBLIC_BASE_URL` 设为客户端能访问到的地址，例如 `http://<局域网 IP>:8100`。`gen_dev_env.sh` 生成的是 `127.0.0.1`，会导致返回的 `ws_url` 不可达；
-- `DA_CORS_ORIGINS` 包含 `app://desktop`（默认已包含）。
+- `DA_CORS_ORIGINS` 包含 `app://desktop`（默认已包含）。客户端用 `npm run electron:dev` 开发模式时，页面源是 `http://127.0.0.1:1420`，还需追加 `http://127.0.0.1:1420,http://localhost:1420`。`.env.example` 只保留 `app://desktop`，否则开发模式会在创建会话时被 CORS 拒绝（预检返回 400）。
 
 以上 REST / CORS / WS 已用 `app://desktop` 源实测；跨机器 WebRTC 媒体未测。
 
 ## 5. TURN / 跨网络
 
 局域网直连可不配 TURN。跨 NAT 时：启用 `turn` profile，开放 3478 与中继端口段，并把同一组 TURN 地址/凭据写入 `DA_ICE_SERVERS_JSON` 与 `DA_OAC_TURN_CONFIG_JSON`。**该路径尚未实测**。
+
+OAC 服务端的 WebRTC peer 默认只用 host 候选（模板中 `RtcClient.server_ice_servers: []`）。这样不会去访问 aiortc 内置的 Google STUN：它在本服务器上不可达，会让每次 `/webrtc/offer` 多等 5 s。设置 `DA_OAC_TURN_CONFIG_JSON` 后，渲染器会把同一组 TURN 也写入 `server_ice_servers`。详见[时延分析](benchmarks/latency-analysis.md)。
 
 ## 6. 运维检查
 

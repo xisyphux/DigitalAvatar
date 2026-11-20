@@ -9,6 +9,9 @@ from dataclasses import dataclass, field
 
 from da_protocol.models import Gesture, Pose
 
+# First line of the per-turn context system message; providers use it to tell context from persona.
+CONTEXT_HEADER = "以下是系统根据本地感知与授权画面提供的实时上下文，仅供参考："
+
 GESTURE_LABELS: dict[Gesture, str] = {
     Gesture.WAVE_HAND: "挥手",
     Gesture.THUMBS_UP: "竖起大拇指",
@@ -119,4 +122,4 @@ def build_context_message(
         lines.append(f"[视觉不可用] {vision_unavailable_reason}")
     if not lines:
         return None
-    return "以下是系统根据本地感知与授权画面提供的实时上下文，仅供参考：\n" + "\n".join(lines)
+    return CONTEXT_HEADER + "\n" + "\n".join(lines)

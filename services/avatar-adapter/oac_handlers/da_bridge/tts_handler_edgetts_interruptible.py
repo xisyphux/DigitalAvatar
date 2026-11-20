@@ -7,21 +7,34 @@ silently opens a *new* audio stream and the avatar resumes speaking the stale re
 old audio about 1 s after the interrupt, see docs/benchmarks/p1-liteavatar-baseline.md).
 
 This subclass remembers which ``AVATAR_TEXT`` stream feeds the current audio. When that audio stream
-or its text stream is cancelled, the text stream is marked dropped: buffered text is discarded, an
-in-flight synthesis result is thrown away, and later chunks of that stream are ignored. A new LLM
+or its text stream is cancelled, the text stream is marked dropped: buffered text is discarded, queued
+or in-flight synthesis results are thrown away, and later chunks of that stream are ignored. A new LLM
 reply arrives on a new text stream and is spoken normally.
 
-The sentence-splitting/synthesis logic mirrors upstream ``tts_handler_edgetts.py`` (Apache-2.0,
-pinned commit in third_party/LOCK.json) with drop checks added. Upstream is imported as a module alias
-because OAC's ``import_class`` picks the first ``HandlerBase`` subclass among module attributes.
+Two further deviations from upstream (both measured, see docs/benchmarks/latency-analysis.md):
+
+* End of reply: upstream only reacts to the legacy ``avatar_text_end`` meta, but the pinned
+  openai_compatible LLM handler ends its stream with ``finish_stream`` (``is_last_data``) and never sets
+  that meta. The final ``finish_stream`` audio packet was therefore never sent, LiteAvatar never left
+  SPEAKING, ``CLIENT_PLAYBACK`` never ended and Silero VAD (re-enabled only on playback end) ignored
+  every utterance after the first one. Both markers are accepted here.
+* Synthesis runs on a small per-session thread pool as soon as a sentence is complete, while a single
+  emitter thread submits the audio strictly in sentence order. Sequential Edge TTS calls (0.8-3 s each)
+  left audible gaps after short sentences; concurrent calls overlap that network latency.
+* Edge TTS requests go over persistent websockets (``edge_tts_pool``): upstream opens a new connection
+  per sentence, whose handshake alone costs 0.4-0.95 s of every reply's first-audio latency.
+
 """
 
 from __future__ import annotations
 
 import io
+import queue
 import re
 import threading
-from typing import Dict, Optional, Set, cast
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from typing import Callable, Dict, Optional, Set, Tuple, cast
 
 import edge_tts
 import handlers.tts.edgetts.tts_handler_edgetts as _upstream_tts
@@ -35,15 +48,21 @@ from chat_engine.data_models.chat_signal import ChatSignal, SignalFilterRule
 from chat_engine.data_models.chat_signal_type import ChatSignalType
 from chat_engine.data_models.runtime_data.data_bundle import DataBundle
 from loguru import logger
+from pydantic import Field
+
+from da_bridge.edge_tts_pool import EdgeTTSPool
 
 _MAX_DROPPED = 64
+_SYNTH_WORKERS = 3
 _SENTENCE_SPLIT = re.compile(r"(?<=[,.~!?，。！？])")
+_END_OF_SPEECH = np.zeros(shape=(1, 240), dtype=np.float32)
 
 
 class _DropState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.current_text_key: Optional[str] = None
+        self.current_text_key: Optional[str] = None  # last text stream seen by handle()
+        self.audio_key: Optional[str] = None  # text stream whose audio is being emitted
         self.dropped: Set[str] = set()
 
     def drop(self, key: Optional[str]) -> bool:
@@ -62,7 +81,136 @@ class _DropState:
             return key is not None and key in self.dropped
 
 
+# (text stream key, sentence or None for "end of reply", pending synthesis)
+_Item = Tuple[Optional[str], Optional[str], Optional["Future[Optional[np.ndarray]]"]]
+
+
+class _SpeechPipeline:
+    """Synthesizes sentences concurrently and submits their audio strictly in order."""
+
+    def __init__(self, state: _DropState, synthesize: Callable[[str], np.ndarray],
+                 submit: Callable[[np.ndarray, bool], None], workers: int = _SYNTH_WORKERS) -> None:
+        self._state = state
+        self._synthesize = synthesize
+        self._submit = submit
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="da-tts-synth")
+        self._queue: "queue.Queue[Optional[_Item]]" = queue.Queue()
+        self._idle = threading.Condition()
+        self._pending = 0
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="da-tts-emit", daemon=True)
+        self._thread.start()
+
+    def speak(self, key: Optional[str], text: str) -> None:
+        self._put((key, text, self._pool.submit(self._synth, key, text)))
+
+    def finish(self, key: Optional[str]) -> None:
+        self._put((key, None, None))
+
+    def wait_idle(self, timeout: float) -> bool:
+        with self._idle:
+            return self._idle.wait_for(lambda: self._pending == 0, timeout)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(None)
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _put(self, item: _Item) -> None:
+        if self._closed:
+            return
+        with self._idle:
+            self._pending += 1
+        self._queue.put(item)
+
+    def _synth(self, key: Optional[str], text: str) -> Optional[np.ndarray]:
+        if self._closed or self._state.is_dropped(key):
+            return None
+        logger.info("current sentence" + text)
+        started = time.monotonic()
+        audio = self._synthesize(text)
+        logger.info(f"DigitalAvatar TTS: synthesized {len(text)} chars in "
+                    f"{(time.monotonic() - started) * 1000:.0f} ms")
+        return audio
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            try:
+                self._emit(*item)
+            except Exception as exc:  # keep the emitter alive; one bad packet must not mute the session
+                logger.opt(exception=exc).error("DigitalAvatar TTS: failed to submit audio")
+            finally:
+                with self._idle:
+                    self._pending -= 1
+                    self._idle.notify_all()
+
+    def _emit(self, key: Optional[str], text: Optional[str],
+              future: Optional["Future[Optional[np.ndarray]]"]) -> None:
+        state = self._state
+        if future is None:
+            if self._closed or state.is_dropped(key):
+                return
+            # Always close the audio stream, even if every sentence failed: downstream end-of-speech
+            # handling (LiteAvatar -> CLIENT_PLAYBACK end -> VAD re-enable) depends on it.
+            self._submit(_END_OF_SPEECH, True)
+            state.audio_key = None
+            logger.info("speech end")
+            return
+        # A cancelled network request must not hold the ordered emitter (and the next reply) hostage.
+        while not future.done():
+            if self._closed or state.is_dropped(key):
+                future.cancel()
+                return
+            wait((future,), timeout=0.05)
+        try:
+            audio = future.result()
+        except Exception as exc:
+            logger.warning(f"DigitalAvatar TTS: synthesis of a {len(text or '')}-char sentence failed: "
+                           f"{type(exc).__name__}: {exc}")
+            return
+        if audio is None or self._closed or state.is_dropped(key):
+            logger.info(f"DigitalAvatar TTS: discarded in-flight audio of cancelled stream {key}")
+            return
+        state.audio_key = key
+        self._submit(audio, False)
+
+
+class TTSInterruptibleConfig(_upstream_tts.TTSConfig):
+    persistent_connections: bool = Field(
+        default=True, description="Reuse Edge TTS websockets (keeps one warm while a session is active).")
+
+
 class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
+    def __init__(self) -> None:
+        super().__init__()
+        self.da_pool: Optional[EdgeTTSPool] = None
+
+    def get_handler_info(self):
+        info = super().get_handler_info()
+        info.config_model = TTSInterruptibleConfig
+        return info
+
+    def load(self, engine_config, handler_config=None):
+        super().load(engine_config, handler_config)
+        if self.da_pool is not None:
+            self.da_pool.close()
+            self.da_pool = None
+        if getattr(handler_config, "persistent_connections", True):
+            self.da_pool = EdgeTTSPool(self.voice)
+        # The first MP3 decode in a process costs ~0.5 s (codec/library init); pay it before the first reply.
+        threading.Thread(target=self._warm_up, name="da-tts-warmup", daemon=True).start()
+
+    def _warm_up(self) -> None:
+        try:
+            self._synthesize("你好")
+        except Exception as exc:
+            logger.warning(f"DigitalAvatar TTS: warm-up synthesis failed: {type(exc).__name__}: {exc}")
+
     def get_handler_detail(self, session_context, context) -> HandlerDetail:
         detail = super().get_handler_detail(session_context, context)
         detail.signal_filters = [*detail.signal_filters, SignalFilterRule(ChatSignalType.STREAM_CANCEL, None, None)]
@@ -71,7 +219,25 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
     def create_context(self, session_context, handler_config=None):
         context = super().create_context(session_context, handler_config)
         context.da_drop = _DropState()
+        context.da_definition = None
+        context.da_pipeline = _SpeechPipeline(
+            context.da_drop,
+            synthesize=lambda text: self._synthesize(text),
+            submit=lambda audio, finish: self._submit_audio(context, audio, finish),
+        )
+        context.da_pooled = self.da_pool is not None
+        if self.da_pool is not None:
+            self.da_pool.open_session()
         return context
+
+    def destroy_context(self, context: HandlerContext):
+        pipeline: Optional[_SpeechPipeline] = getattr(context, "da_pipeline", None)
+        if pipeline is not None:
+            pipeline.close()
+        if getattr(context, "da_pooled", False) and self.da_pool is not None:
+            context.da_pooled = False
+            self.da_pool.close_session()
+        super().destroy_context(context)
 
     def on_signal(self, context: HandlerContext, signal: ChatSignal):
         if signal.type != ChatSignalType.STREAM_CANCEL or signal.related_stream is None:
@@ -79,66 +245,61 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         state: _DropState = context.da_drop
         related = signal.related_stream
         if related.data_type == ChatDataType.AVATAR_AUDIO:
-            target = state.current_text_key  # the text stream feeding the cancelled audio
+            # the text stream feeding the cancelled audio
+            target = state.audio_key if state.audio_key is not None else state.current_text_key
         elif related.data_type == ChatDataType.AVATAR_TEXT:
             target = related.stream_key_str
         else:
             return
         if state.drop(target):
-            cast(_upstream_tts.TTSContext, context).input_text = ""
+            if target == state.current_text_key:
+                cast(_upstream_tts.TTSContext, context).input_text = ""
             logger.info(f"DigitalAvatar TTS: dropping remaining text of cancelled stream {target}")
 
     def _synthesize(self, text: str) -> np.ndarray:
-        data = b""
-        for chunk in edge_tts.Communicate(text, self.voice).stream_sync():
-            if chunk["type"] == "audio":
-                data += chunk["data"]
+        if self.da_pool is not None:
+            data = self.da_pool.synthesize(text)
+        else:
+            data = b""
+            for chunk in edge_tts.Communicate(text, self.voice).stream_sync():
+                if chunk["type"] == "audio":
+                    data += chunk["data"]
         return librosa.load(io.BytesIO(data), sr=None)[0][np.newaxis, ...]
 
-    def _speak(self, context: _upstream_tts.TTSContext, definition, text: str, key: Optional[str]) -> bool:
-        """Synthesize and submit ``text``; returns False if the stream was dropped meanwhile."""
-        logger.info("current sentence" + text)
-        audio = self._synthesize(text)
-        if context.da_drop.is_dropped(key):
-            logger.info(f"DigitalAvatar TTS: discarded in-flight audio of cancelled stream {key}")
-            return False
-        output = DataBundle(definition)
+    @staticmethod
+    def _submit_audio(context: HandlerContext, audio: np.ndarray, finish: bool) -> None:
+        output = DataBundle(context.da_definition)
         output.set_main_data(audio)
-        context.submit_data(output)
-        return True
+        context.submit_data(output, finish_stream=finish)
 
     def handle(self, context: HandlerContext, inputs: ChatData,
                output_definitions: Dict[ChatDataType, HandlerDataInfo]):
         if inputs.type != ChatDataType.AVATAR_TEXT:
             return
-        definition = output_definitions.get(ChatDataType.AVATAR_AUDIO).definition
         context = cast(_upstream_tts.TTSContext, context)
+        context.da_definition = output_definitions.get(ChatDataType.AVATAR_AUDIO).definition
         state: _DropState = context.da_drop
+        pipeline: _SpeechPipeline = context.da_pipeline
         key = inputs.stream_id.stream_key_str if inputs.stream_id is not None else None
         if state.is_dropped(key):
             return
+        if key != state.current_text_key:
+            context.input_text = ""  # leftovers of a previous reply must not leak into this one
         state.current_text_key = key
 
         text = inputs.data.get_main_data()
         if text is not None:
             context.input_text += self.filter_text(re.sub(r"<\|.*?\|>", "", text))
 
-        if not inputs.data.get_meta("avatar_text_end", False):
-            sentences = _SENTENCE_SPLIT.split(context.input_text)
-            if len(sentences) > 1:
-                context.input_text = sentences[-1]
-                for sentence in sentences[:-1]:
-                    if sentence.strip() and not self._speak(context, definition, sentence, key):
-                        return
-            return
-
-        logger.info("last sentence" + context.input_text)
-        if context.input_text.strip() and not self._speak(context, definition, context.input_text, key):
-            return
-        context.input_text = ""
-        if state.is_dropped(key):
-            return
-        output = DataBundle(definition)
-        output.set_main_data(np.zeros(shape=(1, 240), dtype=np.float32))
-        context.submit_data(output, finish_stream=True)
-        logger.info("speech end")
+        text_end = inputs.is_last_data or inputs.data.get_meta("avatar_text_end", False)
+        sentences = _SENTENCE_SPLIT.split(context.input_text)
+        if text_end:
+            logger.info("last sentence" + sentences[-1])
+            context.input_text = ""
+        else:
+            context.input_text = sentences.pop()  # incomplete tail, wait for more text
+        for sentence in sentences:
+            if sentence.strip():
+                pipeline.speak(key, sentence)
+        if text_end:
+            pipeline.finish(key)

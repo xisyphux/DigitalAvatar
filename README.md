@@ -205,7 +205,7 @@ npm run electron:dev -w apps/desktop
 - [x] 双 RTX 5090 环境验证（[P0](docs/benchmarks/p0-environment.md)）
 - [x] P1 数字人 PoC：LiteAvatar + Edge TTS 单路对话、口型、打断（mock LLM，[P1 基线](docs/benchmarks/p1-liteavatar-baseline.md)）
 - [ ] 接入真实云 LLM/VLM 并复测端到端延迟（代码已支持 OpenAI 兼容接口，未实测）
-- [ ] 原型用 Codex CLI 作为 LLM/VLM（`DA_LLM_PROVIDER=codex`，[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)）：已用登录账号跑通文字对话与打断。首 token P50 约 4.8 s / P95 约 7.0 s（[实测](docs/benchmarks/codex-llm-smoke.md)）；容器内单轮语音首音 8.2 s。只适合验证功能，视觉问答未测
+- [ ] 原型用 Codex CLI 作为 LLM/VLM（`DA_LLM_PROVIDER=codex`，[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)）：已用登录账号跑通文字对话与打断。首 token P50 约 4.8 s / P95 约 7.0 s（[实测](docs/benchmarks/codex-llm-smoke.md)）。线程复用后，复用轮次首 token 约 1.6–1.9 s、首音约 2.8–3.3 s；服务端 ICE 修复后，信令从 5.1 s 降到约 0.13 s（[时延分析](docs/benchmarks/latency-analysis.md)）。只适合验证功能，视觉问答未测
 - [ ] 语音输入路径（VAD + SenseVoice）延迟测量
 - [ ] P2/P3 感知融合（部分完成）：协议、本地检测器、编排器触发与按需视觉已实现并有单元测试；真实摄像头误报/漏报统计未做
 - [ ] 桌面客户端（部分完成）：Electron + React 相机风格界面，单测通过；已在 Linux + Xvfb（假媒体设备）下对接真实后端跑通端到端；macOS / Windows 真机、安装包与 CI 打包未验证

@@ -15,6 +15,7 @@ from typing import Any
 
 MODE = os.environ.get("FAKE_CODEX_MODE", "ok")
 LOG = os.environ.get("FAKE_CODEX_LOG")
+THREAD_START_DELAY_S = float(os.environ.get("FAKE_CODEX_THREAD_START_DELAY_S", "0"))
 _lock = threading.Lock()
 _interrupted: dict[str, threading.Event] = {}
 _approval_answered = threading.Event()
@@ -120,7 +121,9 @@ def main() -> None:
             send({"id": msg_id, "result": {"account": account, "requiresOpenaiAuth": True}})
         elif method == "thread/start":
             counter += 1
-            send({"id": msg_id, "result": {"thread": {"id": f"thr-{counter}"}, "model": "fake-model"}})
+            log({"thread_started": f"thr-{counter}"})
+            reply = {"id": msg_id, "result": {"thread": {"id": f"thr-{counter}"}, "model": "fake-model"}}
+            threading.Timer(THREAD_START_DELAY_S, send, args=(reply,)).start()
         elif method == "turn/start":
             counter += 1
             thread_id, turn_id = params["threadId"], f"turn-{counter}"

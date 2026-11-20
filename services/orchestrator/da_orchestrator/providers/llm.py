@@ -25,7 +25,14 @@ class ProviderError(Exception):
 class LLMProvider(Protocol):
     name: str
 
-    def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int) -> AsyncIterator[str]: ...
+    def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int,
+                    conversation_id: str | None = None) -> AsyncIterator[str]:
+        """Stream the reply to ``messages`` (full OpenAI-style history every call).
+
+        ``conversation_id`` is an opaque per-conversation key; stateful backends may use it to
+        reuse server-side state between turns, stateless ones ignore it.
+        """
+        ...
 
     async def aclose(self) -> None: ...
 
@@ -45,7 +52,8 @@ class OpenAICompatibleLLM:
             transport=transport,
         )
 
-    async def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int) -> AsyncIterator[str]:
+    async def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int,
+                          conversation_id: str | None = None) -> AsyncIterator[str]:
         body = {"model": self._model, "messages": list(messages), "stream": True, "max_tokens": max_tokens}
         try:
             async with self._client.stream("POST", "chat/completions", json=body) as resp:
@@ -112,7 +120,8 @@ class MockLLM:
         user = user.strip() or "你好"
         return f"你刚才说：{user}。我是测试模式下的数字人助手，目前使用的是模拟语言模型。"
 
-    async def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int) -> AsyncIterator[str]:
+    async def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int,
+                          conversation_id: str | None = None) -> AsyncIterator[str]:
         reply = self.compose_reply(messages)
         # Emit punctuation-delimited chunks, similar to real token streaming granularity for TTS.
         for piece in re.findall(r"[^，。！？,.!?]+[，。！？,.!?]?", reply)[: max(1, max_tokens)]:

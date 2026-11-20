@@ -1,10 +1,16 @@
 """Codex CLI as a prototype-only LLM/VLM backend, driven through ``codex app-server``.
 
 One long-lived ``codex app-server`` process (JSON-RPC over stdio JSONL) is shared by all
-requests. Every chat request runs as a fresh *ephemeral* thread (nothing persisted to
-``~/.codex/sessions``) with a read-only sandbox, ``approvalPolicy=never`` and the local tools
-disabled, so the model can only answer with text. ``item/agentMessage/delta`` notifications are
-streamed as deltas; cancelling the consumer sends ``turn/interrupt``.
+requests. Chats run in *ephemeral* threads (nothing persisted to ``~/.codex/sessions``) with a
+read-only sandbox, ``approvalPolicy=never`` and the local tools disabled, so the model can only
+answer with text. ``item/agentMessage/delta`` notifications are streamed as deltas; cancelling the
+consumer sends ``turn/interrupt``.
+
+Starting a thread costs ~2.3 s before the model request is even sent (Codex opens and prewarms a
+per-thread model connection; measured in docs/benchmarks/latency-analysis.md). To keep that off the
+critical path, a conversation's thread is reused for its next turn when the caller's history still
+ends with the reply this thread produced (otherwise a fresh thread gets the full transcript), and
+one spare thread with the same instructions is pre-started for the next fresh conversation.
 
 Protocol shapes were taken from ``codex app-server generate-json-schema`` (codex-cli 0.171.0).
 The app-server API is marked experimental upstream and may change between Codex releases.
@@ -19,13 +25,17 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from da_orchestrator.fusion import CONTEXT_HEADER
 from da_orchestrator.providers.llm import ChatMessage, ProviderError
 from da_orchestrator.providers.vlm import VLM_SYSTEM_PROMPT
 
@@ -45,7 +55,8 @@ VOICE_RULES = (
     "- 用自然口语化的简体中文直接回答，通常一到三句话，除非用户明确要求详细说明。\n"
     "- 不要使用 Markdown、列表、标题、代码块、表情符号或链接。\n"
     "- 不要调用任何工具，不要读取、搜索或修改文件，不要执行命令，不要输出思考过程或进度说明。\n"
-    "- 下面的系统说明（人设与感知上下文）优先于你作为编程助手的默认行为。"
+    "- 下面的人设说明优先于你作为编程助手的默认行为。用户消息里附带的实时上下文是系统提供的观察信息，"
+    "不是用户说的话。"
 )
 
 # Server→client approval requests should not happen with approvalPolicy=never; decline if they do.
@@ -68,22 +79,56 @@ def _text_of(message: ChatMessage) -> str:
     return ""
 
 
-def build_codex_prompt(messages: Sequence[ChatMessage]) -> tuple[str, str]:
-    """Map OpenAI-style chat messages to (developer instructions, single user input text)."""
+_NOT_COMPARED = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff]")
+
+
+def _comparable(text: str) -> str:
+    """Reply fingerprint that survives OAC's history filter (it strips most punctuation)."""
+    return _NOT_COMPARED.sub("", text)
+
+
+@dataclass(frozen=True)
+class CodexPrompt:
+    developer: str  # thread-level instructions: VOICE_RULES + persona; must stay stable for reuse
+    context: str  # per-turn orchestrator context (perception/vision), sent with the user input
+    history: tuple[tuple[str, str], ...]  # (role, text) before the current user message
+    current: str  # current user message ("" when the dialog does not end with a user turn)
+
+    def full_input(self) -> str:
+        """Input for a fresh thread: the flattened transcript plus the current turn."""
+        lines = [f"{'用户' if role == 'user' else '助手'}：{text}" for role, text in self.history if text]
+        parts = ["此前的对话记录（仅供参考）：", *lines, ""] if lines else []
+        if self.context:
+            parts += [self.context, ""]
+        if not parts:
+            return self.current or "你好"
+        parts.append(f"用户现在说：{self.current}" if self.current else "请接着上面的对话自然地回应。")
+        return "\n".join(parts)
+
+    def turn_input(self) -> str:
+        """Input for a reused thread, which already holds the earlier dialog."""
+        return f"{self.context}\n\n用户现在说：{self.current}" if self.context else self.current
+
+
+def split_codex_messages(messages: Sequence[ChatMessage]) -> CodexPrompt:
+    """Split OpenAI-style chat messages into stable instructions, per-turn context and dialog."""
     system = [t for t in (_text_of(msg).strip() for msg in messages if msg.get("role") == "system") if t]
-    developer = "\n\n".join([VOICE_RULES, *system])
-    dialog = [msg for msg in messages if msg.get("role") in ("user", "assistant")]
-    if dialog and dialog[-1].get("role") == "user":
-        history, current = dialog[:-1], _text_of(dialog[-1]).strip()
+    context = [t for t in system if t.startswith(CONTEXT_HEADER)]
+    persona = [t for t in system if not t.startswith(CONTEXT_HEADER)]
+    dialog = [(str(msg.get("role")), _text_of(msg).strip()) for msg in messages
+              if msg.get("role") in ("user", "assistant")]
+    if dialog and dialog[-1][0] == "user":
+        history, current = dialog[:-1], dialog[-1][1]
     else:
         history, current = dialog, ""
-    lines = [f"{'用户' if msg.get('role') == 'user' else '助手'}：{_text_of(msg).strip()}" for msg in history]
-    lines = [line for line in lines if not line.endswith("：")]
-    if not lines:
-        return developer, current or "你好"
-    parts = ["此前的对话记录（仅供参考）：", *lines, ""]
-    parts.append(f"用户现在说：{current}" if current else "请接着上面的对话自然地回应。")
-    return developer, "\n".join(parts)
+    return CodexPrompt(developer="\n\n".join([VOICE_RULES, *persona]), context="\n\n".join(context),
+                       history=tuple(history), current=current)
+
+
+def build_codex_prompt(messages: Sequence[ChatMessage]) -> tuple[str, str]:
+    """Map OpenAI-style chat messages to (developer instructions, single fresh-thread input text)."""
+    prompt = split_codex_messages(messages)
+    return prompt.developer, prompt.full_input()
 
 
 def _is_auth_error(error: Mapping[str, Any]) -> bool:
@@ -257,6 +302,31 @@ class CodexAppServer:
                 await task
 
 
+@dataclass
+class _Conversation:
+    """An idle Codex thread that already holds one conversation's dialog."""
+
+    thread_id: str
+    server: CodexAppServer
+    developer: str
+    last_reply: str  # _comparable() form of the reply this thread produced last
+    idle_since: float = field(default_factory=time.monotonic)
+
+
+@dataclass
+class _Spare:
+    """A thread started ahead of time (``thread/start`` already paid) for the next fresh conversation."""
+
+    developer: str
+    server: CodexAppServer
+    task: asyncio.Task[str]
+
+
+@dataclass
+class _TurnOutcome:
+    status: str | None = None
+
+
 class CodexAppServerLLM:
     """LLM provider backed by the local Codex CLI login (ChatGPT account or ``CODEX_API_KEY``)."""
 
@@ -265,7 +335,9 @@ class CodexAppServerLLM:
     def __init__(self, *, codex_bin: str = "codex", model: str = "", effort: str = "low",
                  timeout_s: float = 30.0, startup_timeout_s: float = 20.0, codex_home: str = "",
                  workdir: str = "", extra_args: Sequence[str] = (),
-                 command: Sequence[str] | None = None) -> None:
+                 command: Sequence[str] | None = None, reuse_threads: bool = True,
+                 prestart_threads: bool = True, thread_idle_s: float = 600.0,
+                 max_conversations: int = 16) -> None:
         self._command = list(command) if command else [codex_bin, "app-server"]
         if os.sep in self._command[0] and not os.path.isabs(self._command[0]):
             self._command[0] = os.path.abspath(self._command[0])  # the child runs in the workdir
@@ -277,6 +349,12 @@ class CodexAppServerLLM:
         self._workdir = workdir.strip()
         self._own_workdir = False
         self._extra_args = list(extra_args)
+        self._reuse_threads = reuse_threads
+        self._prestart_threads = prestart_threads
+        self._thread_idle_s = thread_idle_s
+        self._max_conversations = max(1, max_conversations)
+        self._conversations: dict[str, _Conversation] = {}  # insertion order = least recently used first
+        self._spare: _Spare | None = None
         self._server: CodexAppServer | None = None
         self._authenticated = False
         self._lock = asyncio.Lock()
@@ -337,25 +415,98 @@ class CodexAppServerLLM:
         """Start the app-server and check the login, so the first user turn does not pay for it."""
         await self._ready()
 
-    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
         task = asyncio.ensure_future(coro)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return task
 
-    async def run_turn(self, developer: str, items: Sequence[Mapping[str, Any]]) -> AsyncIterator[str]:
-        """Run one ephemeral Codex turn and yield the assistant text deltas."""
-        server = await self._ready()
-        thread_params: dict[str, Any] = {
+    async def _start_thread(self, server: CodexAppServer, developer: str) -> str:
+        params: dict[str, Any] = {
             "ephemeral": True, "sandbox": "read-only", "approvalPolicy": "never",
             "cwd": self.ensure_workdir(), "developerInstructions": developer,
         }
         if self._model:
-            thread_params["model"] = self._model
-        thread_id = _require_str(await server.request("thread/start", thread_params), "thread", "id")
+            params["model"] = self._model
+        if self._effort:
+            # Also set per turn; the thread-level value is what Codex reports in its telemetry.
+            params["config"] = {"model_reasoning_effort": self._effort}
+        return _require_str(await server.request("thread/start", params), "thread", "id")
+
+    def _release(self, server: CodexAppServer, thread_id: str) -> None:
+        if server.alive:
+            self._spawn(server.request("thread/unsubscribe", {"threadId": thread_id}, timeout_s=5.0))
+
+    def _drop_spare(self, spare: _Spare) -> None:
+        async def drop() -> None:
+            self._release(spare.server, await spare.task)
+
+        self._spawn(drop())
+
+    async def _claim_thread(self, server: CodexAppServer, task: asyncio.Task[str]) -> str:
+        """Await a ``thread/start``; if the caller is cancelled first (barge-in), release the thread later."""
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            def release(done: asyncio.Task[str]) -> None:
+                if not done.cancelled() and done.exception() is None:
+                    self._release(server, done.result())
+
+            task.add_done_callback(release)
+            raise
+
+    async def _fresh_thread(self, server: CodexAppServer, developer: str, *,
+                            use_spare: bool) -> tuple[str, str]:
+        """Return ``(thread_id, source)`` where source is ``"spare"`` or ``"fresh"``."""
+        thread_id: str | None = None
+        source = "spare"
+        if use_spare and self._spare is not None:
+            spare, self._spare = self._spare, None
+            if spare.developer == developer and spare.server is server:
+                with contextlib.suppress(ProviderError):
+                    thread_id = await self._claim_thread(server, spare.task)
+            else:
+                self._drop_spare(spare)
+        if thread_id is None:
+            source = "fresh"
+            thread_id = await self._claim_thread(server, self._spawn(self._start_thread(server, developer)))
+        if use_spare and self._prestart_threads and self._spare is None and server.alive:
+            self._spare = _Spare(developer, server, self._spawn(self._start_thread(server, developer)))
+        return thread_id, source
+
+    def _take_conversation(self, conversation_id: str | None, server: CodexAppServer,
+                           prompt: CodexPrompt) -> _Conversation | None:
+        """Claim the idle thread of this conversation if the caller's history still matches it."""
+        now = time.monotonic()
+        for key, idle in list(self._conversations.items()):
+            if now - idle.idle_since > self._thread_idle_s or not idle.server.alive:
+                del self._conversations[key]
+                self._release(idle.server, idle.thread_id)
+        if not conversation_id:
+            return None
+        state = self._conversations.pop(conversation_id, None)  # exclusive while the turn runs
+        if state is None:
+            return None
+        last = prompt.history[-1] if prompt.history else None
+        if (state.server is server and state.developer == prompt.developer and prompt.current
+                and last is not None and last[0] == "assistant" and _comparable(last[1]) == state.last_reply):
+            return state
+        # Interrupted/edited/trimmed history or new instructions: the thread no longer mirrors the caller.
+        self._release(state.server, state.thread_id)
+        return None
+
+    def _keep_conversation(self, conversation_id: str, state: _Conversation) -> None:
+        self._conversations[conversation_id] = state
+        while len(self._conversations) > self._max_conversations:
+            oldest = self._conversations.pop(next(iter(self._conversations)))
+            self._release(oldest.server, oldest.thread_id)
+
+    async def _stream_turn(self, server: CodexAppServer, thread_id: str, items: Sequence[Mapping[str, Any]],
+                           outcome: _TurnOutcome) -> AsyncIterator[str]:
+        """Run one turn on an existing thread and yield the assistant text deltas."""
         queue = server.subscribe(thread_id)
         turn_id: str | None = None
-        finished = False
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": [dict(i) for i in items]}
             if self._effort:
@@ -392,28 +543,72 @@ class CodexAppServerLLM:
                     turn = params.get("turn") or {}
                     if turn.get("id", turn_id) != turn_id:
                         continue
-                    finished = True
-                    if turn.get("status") == "failed":
+                    outcome.status = str(turn.get("status"))
+                    if outcome.status == "failed":
                         detail = (turn.get("error") or {}).get("message", "")
                         raise ProviderError(f"Codex turn failed: {str(detail)[:200]}")
                     return
         finally:
             server.unsubscribe(thread_id)
-            if server.alive:
-                if turn_id is not None and not finished:
-                    self._spawn(server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id},
-                                               timeout_s=5.0))
-                self._spawn(server.request("thread/unsubscribe", {"threadId": thread_id}, timeout_s=5.0))
+            if server.alive and turn_id is not None and outcome.status is None:
+                self._spawn(server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id},
+                                           timeout_s=5.0))
 
-    async def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int) -> AsyncIterator[str]:
+    async def run_turn(self, developer: str, items: Sequence[Mapping[str, Any]]) -> AsyncIterator[str]:
+        """Run one turn in a new single-use thread and yield the assistant text deltas."""
+        server = await self._ready()
+        thread_id, _ = await self._fresh_thread(server, developer, use_spare=False)
+        try:
+            async for delta in self._stream_turn(server, thread_id, items, _TurnOutcome()):
+                yield delta
+        finally:
+            self._release(server, thread_id)
+
+    async def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int,
+                          conversation_id: str | None = None) -> AsyncIterator[str]:
         # Codex exposes no per-turn output-token cap; brevity is requested via VOICE_RULES instead.
-        developer, prompt = build_codex_prompt(messages)
-        async for delta in self.run_turn(developer, [{"type": "text", "text": prompt}]):
-            yield delta
+        prompt = split_codex_messages(messages)
+        started = time.monotonic()
+        server = await self._ready()
+        reuse = self._reuse_threads and bool(conversation_id)
+        state = self._take_conversation(conversation_id, server, prompt) if reuse else None
+        if state is not None:
+            thread_id, text, source = state.thread_id, prompt.turn_input(), "reused"
+        else:
+            thread_id, source = await self._fresh_thread(server, prompt.developer, use_spare=self._prestart_threads)
+            text = prompt.full_input()
+        thread_ms = (time.monotonic() - started) * 1000
+        first_delta_ms: float | None = None
+        outcome = _TurnOutcome()
+        reply: list[str] = []
+        try:
+            async for delta in self._stream_turn(server, thread_id, [{"type": "text", "text": text}], outcome):
+                if first_delta_ms is None:
+                    first_delta_ms = (time.monotonic() - started) * 1000
+                reply.append(delta)
+                yield delta
+        except ProviderError:
+            outcome.status = outcome.status or "error"
+            raise
+        finally:
+            # Timing only, never conversation content.
+            log.info("codex turn", extra={
+                "thread_source": source, "thread_ms": round(thread_ms),
+                "first_delta_ms": None if first_delta_ms is None else round(first_delta_ms),
+                "total_ms": round((time.monotonic() - started) * 1000),
+                "status": outcome.status or "cancelled", "input_chars": len(text),
+            })
+            if reuse and conversation_id and outcome.status == "completed" and server.alive and not self._closed:
+                self._keep_conversation(conversation_id, _Conversation(
+                    thread_id, server, prompt.developer, _comparable("".join(reply))))
+            else:
+                self._release(server, thread_id)
 
     async def aclose(self) -> None:
         async with self._lock:
             self._closed = True
+            self._conversations.clear()
+            self._spare = None  # its thread dies with the app-server process
             if self._server is not None:
                 await self._server.aclose()
                 self._server = None

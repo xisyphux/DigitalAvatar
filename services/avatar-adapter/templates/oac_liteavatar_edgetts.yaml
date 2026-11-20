@@ -18,9 +18,13 @@ default:
       # rendered: absolute path of services/avatar-adapter/oac_handlers is appended
     handler_configs:
       RtcClient:
-        module: client/rtc_client/client_handler_rtc
+        # Upstream rtc_client plus an explicit server-side ICE list (skips aiortc's default Google STUN,
+        # whose 5 s gathering timeout delayed every /webrtc/offer when unreachable).
+        module: da_bridge/client_handler_rtc_server_ice
         connection_ttl: 900      # rendered (matches orchestrator session TTL)
         output_video_fps: 25     # rendered — must equal LiteAvatar.fps for lip-sync PTS
+        server_ice_servers: []   # rendered — [] = host candidates only; mirrors DA_OAC_TURN_CONFIG_JSON when set
+        video_bitrate_hysteresis: True   # ignore small REMB swings that re-create the H.264 encoder (keyframe stalls)
       InterruptHandler:
         module: logic/interrupt/interrupt_handler
       SileroVad:
@@ -39,6 +43,7 @@ default:
         # Interrupt-aware subclass of upstream tts/edgetts (drops stale sentences after an interrupt).
         module: da_bridge/tts_handler_edgetts_interruptible
         voice: "zh-CN-XiaoxiaoNeural"   # rendered
+        persistent_connections: True    # reuse warm Edge websockets (~0.3 s/sentence instead of ~1 s)
       # The orchestrator acts as the LLM: fusion, triggers, vision lookups, interrupts, routing.
       LLMOrchestratorBridge:
         enabled: True

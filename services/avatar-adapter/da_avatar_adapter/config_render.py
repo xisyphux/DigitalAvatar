@@ -19,6 +19,7 @@ TEMPLATES_DIR = PACKAGE_ROOT / "templates"
 OAC_HANDLERS_DIR = PACKAGE_ROOT / "oac_handlers"
 DEFAULT_TEMPLATE = "oac_liteavatar_edgetts.yaml"
 BRIDGE_HANDLER = "LLMOrchestratorBridge"
+RTC_SERVER_ICE_HANDLER = "da_bridge/client_handler_rtc_server_ice"
 
 
 class ConfigRenderError(ValueError):
@@ -95,6 +96,9 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
         rtc["turn_config"] = options.turn_config
     else:
         rtc.pop("turn_config", None)
+    if rtc.get("module") == RTC_SERVER_ICE_HANDLER:
+        # Upstream only hands turn_config to the browser; the server-side aiortc peer needs it explicitly.
+        rtc["server_ice_servers"] = [dict(options.turn_config)] if options.turn_config else []
 
     avatar = handlers.get("LiteAvatar")
     if isinstance(avatar, dict):

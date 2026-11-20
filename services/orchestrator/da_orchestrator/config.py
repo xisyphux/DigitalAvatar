@@ -80,6 +80,12 @@ class Settings(BaseSettings):
     codex_workdir: str = Field(default="", description="Empty = private temp dir removed on shutdown.")
     codex_startup_timeout_s: float = 20.0
     codex_extra_args: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    codex_reuse_threads: bool = Field(
+        default=True, description="Reuse a session's Codex thread for its next turn (skips ~2 s thread setup).")
+    codex_prestart_threads: bool = Field(
+        default=True, description="Keep one pre-started Codex thread for the next new conversation.")
+    codex_thread_idle_s: float = Field(
+        default=600.0, description="Drop a conversation's idle Codex thread after this many seconds.")
 
     # --- avatar engine (OpenAvatarChat)
     oac_base_url: str = "https://127.0.0.1:8282"

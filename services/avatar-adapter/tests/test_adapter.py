@@ -36,6 +36,14 @@ def test_render_wires_bridge_and_disables_other_llms() -> None:
     assert engine["concurrent_limit"] == 2
     assert Path(engine["handler_search_path"][-1], "da_bridge/llm_handler_orchestrator_bridge.py").is_file()
     assert handlers["RtcClient"]["output_video_fps"] == handlers["LiteAvatar"]["fps"] == 20
+    assert handlers["RtcClient"]["server_ice_servers"] == []  # no default (unreachable) Google STUN
+
+
+def test_render_mirrors_turn_config_to_server_side_ice() -> None:
+    turn = parse_turn_config('{"urls": ["turn:turn.example.com:3478"], "username": "da", "credential": "x"}')
+    rtc = render(load_template(), RenderOptions(turn_config=turn))["default"]["chat_engine"]["handler_configs"][
+        "RtcClient"]
+    assert rtc["turn_config"] == turn and rtc["server_ice_servers"] == [turn]
 
 
 def test_render_rejects_bad_options() -> None:
@@ -55,6 +63,7 @@ def test_template_tracks_upstream_handlers() -> None:
     missing = set(upstream["handler_configs"]) - set(ours["handler_configs"]) - {"LLMOpenAICompatible"}
     assert not missing
     wrapped = {
+        "RtcClient": ("client/rtc_client/client_handler_rtc", "da_bridge/client_handler_rtc_server_ice"),
         "Edge_TTS": ("tts/edgetts/tts_handler_edgetts", "da_bridge/tts_handler_edgetts_interruptible"),
         "LiteAvatar": ("avatar/liteavatar/avatar_handler_liteavatar",
                        "da_bridge/avatar_handler_liteavatar_interruptible"),

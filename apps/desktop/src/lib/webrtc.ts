@@ -271,6 +271,11 @@ export class AvatarPeer {
     return true;
   }
 
+  /** Stats of the current connection (for the HUD's playout diagnostics), or null when closed. */
+  async getStats(): Promise<RTCStatsReport | null> {
+    return this.pc ? this.pc.getStats() : null;
+  }
+
   async replaceAudioTrack(track: MediaStreamTrack): Promise<void> {
     await this.audioSender?.replaceTrack(track);
   }

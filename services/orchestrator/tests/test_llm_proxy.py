@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from da_orchestrator.auth import Authenticator
-from da_orchestrator.llm_proxy import FALLBACK_REPLY, LLMProxy
+from da_orchestrator.llm_proxy import FALLBACK_REPLY, LLMProxy, _sse
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.providers import ProviderError
 from da_orchestrator.providers.vlm import MockVLM
@@ -27,9 +27,12 @@ class RecordingLLM:
         self.delay_s = delay_s
         self.fail = fail
         self.calls: list[list[dict[str, Any]]] = []
+        self.conversation_ids: list[str | None] = []
 
-    async def stream_chat(self, messages: Sequence[dict[str, Any]], *, max_tokens: int) -> AsyncIterator[str]:
+    async def stream_chat(self, messages: Sequence[dict[str, Any]], *, max_tokens: int,
+                          conversation_id: str | None = None) -> AsyncIterator[str]:
         self.calls.append([dict(x) for x in messages])
+        self.conversation_ids.append(conversation_id)
         if self.fail:
             raise ProviderError("boom")
         for chunk in self.chunks:
@@ -95,6 +98,7 @@ def test_fusion_context_injected_after_system_prompt(app_factory: Callable[..., 
     assert sent[0] == {"role": "system", "content": "persona"}
     assert sent[1]["role"] == "system" and "竖起大拇指" in sent[1]["content"]
     assert sent[-1] == {"role": "user", "content": "今天天气怎么样"}
+    assert llm.conversation_ids[-1] == s["session_id"]  # lets stateful providers reuse per-session state
 
 
 def test_trigger_token_resolved_once(app_factory: Callable[..., TestClient]) -> None:
@@ -220,3 +224,39 @@ async def test_new_turn_supersedes_old_one() -> None:
     session.begin_turn()
     await asyncio.wait_for(task, 1.0)
     assert len(chunks) < 50
+
+
+def _sse_deltas(lines: list[str]) -> list[dict[str, Any]]:
+    return [json.loads(x[6:])["choices"][0]["delta"] for x in lines if x.startswith("data: {")]
+
+
+@pytest.mark.asyncio
+async def test_sse_heartbeats_while_llm_is_silent() -> None:
+    async def slow() -> AsyncIterator[str]:
+        await asyncio.sleep(0.2)
+        yield "你好"
+
+    lines = [line async for line in _sse(slow(), "id", "m", heartbeat_s=0.03)]
+    deltas = _sse_deltas(lines)
+    assert deltas[0] == {"role": "assistant", "content": ""}
+    assert deltas[1:4] == [{}, {}, {}]  # empty deltas until the first token
+    assert deltas[-2:] == [{"content": "你好"}, {}]
+    assert lines[-1] == "data: [DONE]\n\n"
+
+
+@pytest.mark.asyncio
+async def test_sse_close_during_heartbeat_cancels_llm_stream() -> None:
+    cleaned_up = asyncio.Event()
+
+    async def silent() -> AsyncIterator[str]:
+        try:
+            await asyncio.sleep(10)
+            yield "never"
+        finally:
+            cleaned_up.set()
+
+    stream = _sse(silent(), "id", "m", heartbeat_s=0.01)
+    await anext(stream)  # role chunk
+    assert _sse_deltas([await anext(stream)]) == [{}]
+    await stream.aclose()  # client closed the HTTP stream (OAC noticed its turn was superseded)
+    assert cleaned_up.is_set()

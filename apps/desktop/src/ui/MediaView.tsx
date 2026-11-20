@@ -6,10 +6,17 @@ interface Props {
   mirrored?: boolean;
   className?: string;
   placeholder?: string;
+  /** Receives the underlying video element (e.g. for playout diagnostics). */
+  onVideoElement?: (el: HTMLVideoElement | null) => void;
 }
 
-export function MediaView({ stream, muted = false, mirrored = false, className, placeholder }: Props) {
+export function MediaView({ stream, muted = false, mirrored = false, className, placeholder, onVideoElement }: Props) {
   const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (!onVideoElement) return;
+    onVideoElement(ref.current);
+    return () => onVideoElement(null);
+  }, [onVideoElement]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;

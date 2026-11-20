@@ -1,0 +1,123 @@
+{
+  "date": "2026-11-20",
+  "stack": "scripts/compose_up.sh: da-orchestrator:dev-codex (Codex, DA_CODEX_EFFORT=low) + da-oac:dev (LiteAvatar GPU0, Edge TTS, SenseVoice, Silero VAD); client rtc_bench.py on 127.0.0.1 with --voice-rounds (pre-recorded speech through the mic track)",
+  "av_lag_note": "Uncalibrated loopback envelope estimates using assumed RECEIVER_SKEW_MS = 80 - 40 ms; not speaker/display measurements or evidence of Mac lip-sync. Older raw files used +80 ms (subtract 40 to reproduce this estimate).",
+  "mac_browser_validation": {
+    "browser": "VS Code 1.147.0 integrated browser, Chromium 150.0.7871.250 / Electron 43.8.9, navigator.platform MacIntel",
+    "standalone_electron_45_tested": false,
+    "input": "Existing synthetic Edge TTS WAV clips through MediaStreamAudioDestinationNode; physical camera/microphone not accessed",
+    "transport": "Temporary HTTP Vite same-origin signaling/control proxy; direct LAN WebRTC. Test-only mediaDevices and crypto.randomUUID shims.",
+    "voice_turns": 3,
+    "playback_starts": 3,
+    "playback_ends": 3,
+    "clip_end_to_remote_track_audio_ms": [null, 2610, 3120],
+    "first_round_note": "Audio collector attached after first onset; discarded rather than reporting a false latency.",
+    "video_minimum_sampled_fps": 25,
+    "video_frames_dropped": 0,
+    "video_freeze_count": 0,
+    "old_uncalibrated_hud_lag_range_ms": [-80, 120],
+    "speaker_display_sync_verified": false,
+    "corrected_estimator_synthetic_check": {
+      "programmed_video_delay_ms": 160,
+      "observed_lag_ms": 160,
+      "correlation_range": [0.926, 0.968],
+      "clears_after_silence": true,
+      "note": "Muted local synthetic stream on the same Mac browser; validates software sampling/estimation, not physical speaker/display synchronization."
+    },
+    "extra_element_probe": "A separate fourth turn via createMediaElementSource(video) yielded only zero samples for the WebRTC srcObject. Not usable as a speaker measurement; excluded from the three-turn data."
+  },
+  "runs": {
+    "final_repair_stack": {
+      "replied_turns": "2/2",
+      "speech_end_to_first_audio_ms": [7427.9, 2589.6],
+      "orchestrator_first_token_ms": [6476, 2139],
+      "signaling_ms": 121.8,
+      "connect_ms": 856.8,
+      "session_deleted": true,
+      "note": "After deploying the cancelled/closed TTS queue fix. New-session first turn remains slow; do not generalize the warm-turn latency to every turn."
+    },
+    "before": {
+      "replied_turns": "1/2",
+      "speech_end_to_first_audio_ms": [
+        6419.7
+      ],
+      "orchestrator_first_token_ms": [
+        3945
+      ],
+      "h264_encoder_creations": "27 in ~100 s"
+    },
+    "end_marker_heartbeat_hysteresis": {
+      "replied_turns": "3/3",
+      "speech_end_to_first_audio_ms": [
+        6820.9,
+        4679.3,
+        4000.6
+      ],
+      "orchestrator_first_token_ms": [
+        4810,
+        1951,
+        2345
+      ],
+      "tts_first_sentence_ms": "1050-2200",
+      "h264_encoder_creations": 2,
+      "av_xcorr_lag_ms": [
+        0,
+        -20,
+        0
+      ]
+    },
+    "plus_edge_tts_pool": {
+      "replied_turns": "3/3",
+      "speech_end_to_first_audio_ms": [
+        3962.1,
+        3048.2,
+        2994.6
+      ],
+      "orchestrator_first_token_ms": [
+        3048,
+        1901,
+        2522
+      ],
+      "tts_first_sentence_ms": [
+        294,
+        693,
+        360
+      ],
+      "h264_encoder_creations": 2,
+      "av_xcorr_lag_ms": [
+        20,
+        40,
+        20
+      ]
+    }
+  },
+  "edge_tts_probe": {
+    "new_connection_ms": "395-993",
+    "warm_connection_first_audio_ms": "114-194",
+    "warm_connection_sentence_ms": "213-394",
+    "sequential_requests_one_connection": 6,
+    "idle_reuse_without_keepalive": {
+      "20s": "ok",
+      "32s": "dead",
+      "45s": "dead"
+    },
+    "ws_ping_heartbeat_keeps_alive": false,
+    "speech_config_every_10s_keeps_alive": "ok after 70 s",
+    "pool_vs_communicate_ms": {
+      "pool": [
+        346,
+        323,
+        337,
+        275
+      ],
+      "communicate": [
+        1426,
+        783,
+        1219,
+        1486
+      ]
+    },
+    "first_mp3_decode_ms": 527,
+    "pool_after_25s_idle_ms": 417
+  }
+}

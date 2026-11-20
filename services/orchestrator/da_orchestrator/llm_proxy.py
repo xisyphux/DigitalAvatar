@@ -32,6 +32,10 @@ log = logging.getLogger(__name__)
 
 SESSION_HEADER = "X-DA-Session-Id"
 FALLBACK_REPLY = "抱歉，我这边出了点问题，请再说一次。"
+# OAC's openai_compatible handler checks for cancellation only when a stream chunk arrives. Without
+# heartbeats a superseded request (e.g. VAD split an utterance at a comma) blocks that handler until the
+# LLM's first token (2.5-4 s with Codex) before the follow-up request can even be sent.
+SSE_HEARTBEAT_S = 0.25
 _END = object()
 
 
@@ -151,7 +155,10 @@ class LLMProxy:
 
         async def produce() -> None:
             try:
-                async for delta in self.llm.stream_chat(prepared.messages, max_tokens=self.settings.llm_max_tokens):
+                async for delta in self.llm.stream_chat(
+                    prepared.messages, max_tokens=self.settings.llm_max_tokens,
+                    conversation_id=session.id if session is not None else None,
+                ):
                     await queue.put(delta)
             except ProviderError as exc:
                 await queue.put(exc)
@@ -278,7 +285,8 @@ class LLMProxy:
             raise HTTPException(status_code=401, detail=exc.code) from exc
 
 
-async def _sse(deltas: AsyncIterator[str], completion_id: str, model: str) -> AsyncIterator[str]:
+async def _sse(deltas: AsyncIterator[str], completion_id: str, model: str,
+               heartbeat_s: float = SSE_HEARTBEAT_S) -> AsyncIterator[str]:
     created = int(time.time())
 
     def chunk(delta: dict[str, Any], finish: str | None) -> str:
@@ -288,7 +296,31 @@ async def _sse(deltas: AsyncIterator[str], completion_id: str, model: str) -> As
         }, ensure_ascii=False) + "\n\n"
 
     yield chunk({"role": "assistant", "content": ""}, None)
-    async for text in deltas:
-        yield chunk({"content": text}, None)
-    yield chunk({}, "stop")
-    yield "data: [DONE]\n\n"
+    pending: asyncio.Task[str] | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.create_task(_next_delta(deltas))
+            done, _ = await asyncio.wait({pending}, timeout=heartbeat_s)
+            if not done:
+                yield chunk({}, None)  # empty delta: lets the client notice its own cancellation
+                continue
+            task, pending = pending, None
+            try:
+                text = task.result()
+            except StopAsyncIteration:
+                break
+            yield chunk({"content": text}, None)
+        yield chunk({}, "stop")
+        yield "data: [DONE]\n\n"
+    finally:
+        if pending is not None:
+            pending.cancel()  # runs generate()'s cancellation path (turn outcome, Codex interrupt)
+            await asyncio.wait({pending})
+        aclose = getattr(deltas, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
+async def _next_delta(deltas: AsyncIterator[str]) -> str:
+    return await anext(deltas)

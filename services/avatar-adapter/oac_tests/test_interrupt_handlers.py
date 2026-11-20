@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from types import SimpleNamespace
 
@@ -12,9 +13,12 @@ from da_bridge import avatar_handler_liteavatar_interruptible as av
 from da_bridge import tts_handler_edgetts_interruptible as tts
 
 
-def _text(key: str, text: str, end: bool = False) -> SimpleNamespace:
-    data = SimpleNamespace(get_main_data=lambda: text, get_meta=lambda name, default=None: end)
-    return SimpleNamespace(type=ChatDataType.AVATAR_TEXT, stream_id=SimpleNamespace(stream_key_str=key), data=data)
+def _text(key: str, text: str, end: bool = False, last: bool = False) -> SimpleNamespace:
+    """``end`` sets the legacy ``avatar_text_end`` meta, ``last`` the stream's ``is_last_data`` flag."""
+    data = SimpleNamespace(get_main_data=lambda: text,
+                           get_meta=lambda name, default=None: end if name == "avatar_text_end" else default)
+    return SimpleNamespace(type=ChatDataType.AVATAR_TEXT, stream_id=SimpleNamespace(stream_key_str=key), data=data,
+                           is_last_data=last)
 
 
 def _cancel(data_type: ChatDataType, key: str) -> SimpleNamespace:
@@ -22,55 +26,147 @@ def _cancel(data_type: ChatDataType, key: str) -> SimpleNamespace:
                            related_stream=SimpleNamespace(data_type=data_type, stream_key_str=key))
 
 
+def _wait_for(predicate, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "condition not reached"
+        time.sleep(0.005)
+
+
 @pytest.fixture
 def tts_env(monkeypatch):
     handler = tts.HandlerTTSInterruptible()
     handler.voice = "zh-CN-XiaoxiaoNeural"
     context = handler.create_context(SimpleNamespace(session_info=SimpleNamespace(session_id="s1")))
-    submitted: list[tuple[int, bool]] = []
+    submitted: list[tuple[int, bool]] = []  # (samples, finish_stream); fake audio has 10 samples per char
     context.submit_data = lambda bundle, finish_stream=False: submitted.append(
         (bundle.get_main_data().shape[-1], finish_stream))
     spoken: list[str] = []
+    completed: list[str] = []
     hooks: dict[str, object] = {}
 
     def fake_synthesize(text: str) -> np.ndarray:
         spoken.append(text)
         hook = hooks.pop(text, None)
         if callable(hook):
-            hook()  # e.g. an interrupt arriving while this sentence is being synthesized
-        return np.ones((1, 100), dtype=np.float32)
+            hook()  # e.g. block, sleep, raise, or an interrupt arriving during synthesis
+        completed.append(text)
+        return np.ones((1, 10 * len(text)), dtype=np.float32)
 
     monkeypatch.setattr(handler, "_synthesize", fake_synthesize)
     definition = DataBundleDefinition()
     definition.add_entry(DataBundleEntry.create_audio_entry("avatar_audio", 1, 24000))
     outputs = {ChatDataType.AVATAR_AUDIO: SimpleNamespace(definition=definition)}
-    return SimpleNamespace(handler=handler, context=context, submitted=submitted, spoken=spoken, hooks=hooks,
-                           outputs=outputs)
+
+    def idle() -> None:
+        assert context.da_pipeline.wait_idle(2.0)
+
+    yield SimpleNamespace(handler=handler, context=context, submitted=submitted, spoken=spoken,
+                          completed=completed, hooks=hooks, outputs=outputs, idle=idle)
+    handler.destroy_context(context)
+
+
+def test_tts_finishes_reply_on_last_data_flag(tts_env) -> None:
+    # The pinned openai_compatible LLM handler ends a reply only with finish_stream (is_last_data).
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    h.handle(ctx, _text("text_1", "你好。今天"), out)
+    h.handle(ctx, _text("text_1", "天气不错", last=True), out)
+    tts_env.idle()
+    assert sorted(tts_env.spoken) == sorted(["你好。", "今天天气不错"])
+    assert tts_env.submitted == [(30, False), (60, False), (240, True)]
+
+
+def test_tts_synthesizes_in_parallel_but_submits_in_order(tts_env) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    tts_env.hooks["第一句很慢。"] = lambda: time.sleep(0.2)
+    h.handle(ctx, _text("text_1", "第一句很慢。短。"), out)
+    h.handle(ctx, _text("text_1", "", last=True), out)
+    tts_env.idle()
+    assert tts_env.completed == ["短。", "第一句很慢。"]
+    assert tts_env.submitted == [(60, False), (20, False), (240, True)]
+
+
+def test_tts_finishes_stream_even_if_synthesis_fails(tts_env) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+
+    def fail() -> None:
+        raise ConnectionError("edge tts unavailable")
+
+    tts_env.hooks["坏句。"] = fail
+    h.handle(ctx, _text("text_1", "坏句。好句。", end=True), out)
+    tts_env.idle()
+    assert tts_env.submitted == [(30, False), (240, True)]
 
 
 def test_tts_drops_in_flight_and_remaining_text_after_audio_cancel(tts_env) -> None:
     h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
-    tts_env.hooks["第二句。"] = lambda: h.on_signal(ctx, _cancel(ChatDataType.AVATAR_AUDIO, "audio_1"))
+    release = threading.Event()
+    tts_env.hooks["第二句。"] = lambda: release.wait(2.0)
 
     h.handle(ctx, _text("text_1", "第一句。第二句。第三"), out)
+    _wait_for(lambda: tts_env.submitted == [(40, False)])
+    h.on_signal(ctx, _cancel(ChatDataType.AVATAR_AUDIO, "audio_1"))  # interrupt while 第二句 is synthesizing
+    release.set()
     h.handle(ctx, _text("text_1", "句。"), out)
-    h.handle(ctx, _text("text_1", "", end=True), out)
+    h.handle(ctx, _text("text_1", "", last=True), out)
+    tts_env.idle()
 
-    assert tts_env.spoken == ["第一句。", "第二句。"]
-    assert tts_env.submitted == [(100, False)]  # only the sentence finished before the interrupt
+    assert sorted(tts_env.spoken) == sorted(["第一句。", "第二句。"])
+    assert tts_env.submitted == [(40, False)]  # only the sentence finished before the interrupt
 
     h.handle(ctx, _text("text_2", "新的回答。"), out)
-    h.handle(ctx, _text("text_2", "", end=True), out)
+    h.handle(ctx, _text("text_2", "", last=True), out)
+    tts_env.idle()
     assert tts_env.spoken[-1] == "新的回答。"
-    assert tts_env.submitted[1:] == [(100, False), (240, True)]
+    assert tts_env.submitted[1:] == [(50, False), (240, True)]
 
 
 def test_tts_drops_cancelled_text_stream(tts_env) -> None:
     h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
     h.handle(ctx, _text("text_1", "未完成的半句"), out)
     h.on_signal(ctx, _cancel(ChatDataType.AVATAR_TEXT, "text_1"))
-    h.handle(ctx, _text("text_1", "话。", end=True), out)
+    h.handle(ctx, _text("text_1", "话。", last=True), out)
+    tts_env.idle()
     assert tts_env.spoken == [] and tts_env.submitted == []
+
+
+def test_tts_cancelled_synthesis_does_not_block_next_reply(tts_env) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    started, release = threading.Event(), threading.Event()
+
+    def slow() -> None:
+        started.set()
+        assert release.wait(2.0)
+
+    tts_env.hooks["旧回复。"] = slow
+    try:
+        h.handle(ctx, _text("old", "旧回复。", last=True), out)
+        assert started.wait(1.0)
+        h.on_signal(ctx, _cancel(ChatDataType.AVATAR_TEXT, "old"))
+        h.handle(ctx, _text("new", "新回复。", last=True), out)
+        _wait_for(lambda: tts_env.submitted == [(40, False), (240, True)], timeout=0.5)
+    finally:
+        release.set()
+        tts_env.idle()
+
+
+def test_tts_destroy_discards_pending_audio_and_end_marker(tts_env) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    started, release = threading.Event(), threading.Event()
+
+    def slow() -> None:
+        started.set()
+        assert release.wait(2.0)
+
+    tts_env.hooks["旧回复。"] = slow
+    try:
+        h.handle(ctx, _text("old", "旧回复。", last=True), out)
+        assert started.wait(1.0)
+        h.destroy_context(ctx)
+    finally:
+        release.set()
+        tts_env.idle()
+    assert tts_env.submitted == []
 
 
 @pytest.fixture

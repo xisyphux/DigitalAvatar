@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import pytest
 from da_avatar_adapter import OacSignalingClient
 from da_orchestrator.app import create_app
 from da_orchestrator.auth import Authenticator
+from da_orchestrator.fusion import CONTEXT_HEADER
 from da_orchestrator.llm_proxy import LLMProxy
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.providers import ProviderError, build_llm, build_vlm
@@ -58,26 +60,34 @@ async def collect(llm: CodexAppServerLLM, text: str = "你好") -> str:
     return "".join([d async for d in llm.stream_chat([{"role": "user", "content": text}], max_tokens=64)])
 
 
-async def wait_for_request(path: Path, method: str, timeout_s: float = 2.0) -> list[dict[str, Any]]:
+async def wait_for_request(path: Path, method: str, timeout_s: float = 2.0,
+                           thread_id: str | None = None) -> list[dict[str, Any]]:
+    def matching() -> list[dict[str, Any]]:
+        return [e for e in requests(path, method) if thread_id is None or e["params"]["threadId"] == thread_id]
+
     deadline = asyncio.get_running_loop().time() + timeout_s
-    while not (found := requests(path, method)):
+    while not (found := matching()):
         if asyncio.get_running_loop().time() > deadline:
             break
         await asyncio.sleep(0.02)
     return found
 
 
-def test_prompt_maps_system_to_developer_and_flattens_history() -> None:
+CONTEXT = {"role": "system", "content": f"{CONTEXT_HEADER}\n[非语言信号] 用户竖起大拇指"}
+
+
+def test_prompt_keeps_persona_in_developer_and_context_with_the_turn() -> None:
     developer, prompt = build_codex_prompt([
         {"role": "system", "content": "你是小助手"},
-        {"role": "system", "content": "[感知上下文] 用户竖起大拇指"},
+        CONTEXT,
         {"role": "user", "content": "你好"},
         {"role": "assistant", "content": "你好呀"},
         {"role": "user", "content": [{"type": "text", "text": "今天天气怎么样"}]},
     ])
-    assert "实时语音数字人" in developer and developer.endswith("[感知上下文] 用户竖起大拇指")
-    assert "你是小助手" in developer
+    assert "实时语音数字人" in developer and developer.endswith("你是小助手")
+    assert "竖起大拇指" not in developer  # per-turn context must not change the (reusable) thread instructions
     assert prompt.splitlines()[1:3] == ["用户：你好", "助手：你好呀"]
+    assert "[非语言信号] 用户竖起大拇指" in prompt
     assert prompt.endswith("用户现在说：今天天气怎么样")
     assert build_codex_prompt([{"role": "user", "content": "嗨"}])[1] == "嗨"
 
@@ -100,6 +110,7 @@ async def test_streams_deltas_in_locked_down_ephemeral_thread(
     thread = requests(fake_log, "thread/start")[0]["params"]
     assert thread["ephemeral"] is True and thread["sandbox"] == "read-only"
     assert thread["approvalPolicy"] == "never" and thread["model"] == "gpt-x"
+    assert thread["config"] == {"model_reasoning_effort": "low"}
     assert thread["cwd"] == str(tmp_path / "work")
     turn = requests(fake_log, "turn/start")[0]["params"]
     assert turn["effort"] == "low" and turn["input"] == [{"type": "text", "text": "你好"}]
@@ -215,10 +226,81 @@ async def test_interrupt_through_proxy_sends_turn_interrupt(
         assert loop.time() - started < 0.2
         interrupts = await wait_for_request(fake_log, "turn/interrupt")
         assert interrupts and interrupts[0]["params"]["threadId"].startswith("thr-")
+        # An interrupted thread holds a reply the caller never stored, so it is not kept for reuse.
+        assert await wait_for_request(fake_log, "thread/unsubscribe", thread_id=interrupts[0]["params"]["threadId"])
         assert 3 <= len(received) < 500
         assert metrics.counter("turns_total", outcome="cancelled") == 1
     finally:
         await llm.aclose()
+
+
+async def chat_in(llm: CodexAppServerLLM, messages: list[dict[str, Any]], conversation_id: str = "s1") -> str:
+    return "".join([d async for d in llm.stream_chat(messages, max_tokens=64, conversation_id=conversation_id)])
+
+
+PERSONA = {"role": "system", "content": "你是小助手"}
+
+
+async def test_conversation_reuses_its_thread_and_prestarts_a_spare(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="da_orchestrator.providers.codex")
+    llm = make_llm(tmp_path, monkeypatch)
+    try:
+        assert await chat_in(llm, [PERSONA, {"role": "user", "content": "你好"}]) == "你好，世界"
+        # OAC stores the reply through its punctuation filter and sends the whole history again.
+        assert await chat_in(llm, [PERSONA, CONTEXT, {"role": "user", "content": "你好"},
+                                   {"role": "assistant", "content": "你好世界"},
+                                   {"role": "user", "content": "再见"}]) == "你好，世界"
+        # History that no longer ends with this thread's reply (e.g. OAC dropped an interrupted turn).
+        assert await chat_in(llm, [PERSONA, {"role": "user", "content": "你好"},
+                                   {"role": "assistant", "content": "别的回答"},
+                                   {"role": "user", "content": "在吗"}]) == "你好，世界"
+        assert await chat_in(llm, [PERSONA, {"role": "user", "content": "嗨"}], conversation_id="s2")
+    finally:
+        await llm.aclose()
+    started = [e["thread_started"] for e in entries(fake_log) if "thread_started" in e]
+    turns = [e["params"] for e in requests(fake_log, "turn/start")]
+    assert turns[0]["threadId"] == turns[1]["threadId"] == started[0]
+    assert turns[1]["input"] == [{"type": "text", "text": f"{CONTEXT['content']}\n\n用户现在说：再见"}]
+    assert turns[2]["threadId"] == started[1]  # the pre-started spare, not a thread started on demand
+    assert "此前的对话记录" in turns[2]["input"][0]["text"]
+    assert turns[3]["threadId"] == started[2] and turns[3]["threadId"] not in (turns[0]["threadId"], started[1])
+    assert await wait_for_request(fake_log, "thread/unsubscribe", thread_id=started[0])
+    timings = [r for r in caplog.records if r.getMessage() == "codex turn"]
+    assert [(r.thread_source, r.status) for r in timings] == [  # type: ignore[attr-defined]
+        ("fresh", "completed"), ("reused", "completed"), ("spare", "completed"), ("spare", "completed")]
+    assert all(r.first_delta_ms is not None and "你好" not in str(r.__dict__) for r in timings)  # type: ignore[attr-defined]
+
+
+async def test_thread_started_for_a_cancelled_turn_is_released(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path) -> None:
+    monkeypatch.setenv("FAKE_CODEX_THREAD_START_DELAY_S", "0.3")
+    llm = make_llm(tmp_path, monkeypatch, prestart_threads=False)
+    try:
+        turn = asyncio.ensure_future(chat_in(llm, [PERSONA, {"role": "user", "content": "你好"}]))
+        assert await wait_for_request(fake_log, "thread/start")
+        turn.cancel()  # barge-in while thread/start is still in flight
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        assert await wait_for_request(fake_log, "thread/unsubscribe", thread_id="thr-1")
+        assert not requests(fake_log, "turn/start")
+    finally:
+        await llm.aclose()
+
+
+@pytest.mark.parametrize("options", [{"reuse_threads": False}, {"thread_idle_s": 0.0}])
+async def test_thread_not_reused_when_disabled_or_idle_too_long(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path, options: dict[str, Any]) -> None:
+    llm = make_llm(tmp_path, monkeypatch, **options)
+    try:
+        await chat_in(llm, [PERSONA, {"role": "user", "content": "你好"}])
+        await chat_in(llm, [PERSONA, {"role": "user", "content": "你好"},
+                            {"role": "assistant", "content": "你好，世界"}, {"role": "user", "content": "再见"}])
+    finally:
+        await llm.aclose()
+    turns = [e["params"] for e in requests(fake_log, "turn/start")]
+    assert turns[0]["threadId"] != turns[1]["threadId"]
+    assert "此前的对话记录" in turns[1]["input"][0]["text"]
 
 
 async def test_codex_vlm_passes_frame_as_local_image_and_deletes_it(

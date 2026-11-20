@@ -22,6 +22,7 @@ import { SettingsSheet } from "./SettingsSheet.js";
 import { TopBar } from "./TopBar.js";
 import { TranscriptSheet } from "./TranscriptSheet.js";
 import { useSessionState } from "./useController.js";
+import { useAvSync } from "./useAvSync.js";
 
 const APP_VERSION = "0.1.0";
 const desktop = desktopApi();
@@ -77,6 +78,8 @@ export function App() {
   const active = state.phase === "starting" || state.phase === "running";
   const running = state.phase === "running";
   const now = useNow(state.startedAtMs !== null);
+  const [avatarVideo, setAvatarVideo] = useState<HTMLVideoElement | null>(null);
+  const avatarStats = useCallback(() => controller.avatarStats(), [controller]);
 
   // Restores a remembered token once at launch.
   useEffect(() => {
@@ -195,11 +198,13 @@ export function App() {
   const detectionKey = detection ? `${detection}:${state.perception.detectedAtMs ?? 0}` : null;
   const gesture = useTransient(detection, detectionKey, 2200);
   const errorText = state.error && state.error !== dismissedError ? state.error : null;
+  const hudVisible = preferences.hud && active;
+  const avDiagnostics = useAvSync(hudVisible, avatarVideo, state.remoteStream, avatarStats);
 
   return (
     <div className="app" data-platform={uiPlatform(desktop)} data-phase={state.phase}>
       <main className="stage">
-        <MediaView stream={state.remoteStream} className="avatar" />
+        <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
         {!state.remoteStream && <StagePlaceholder state={state} />}
       </main>
 
@@ -213,7 +218,7 @@ export function App() {
         onOpenSettings={() => setSheet("settings")}
       />
 
-      {preferences.hud && active && <Hud state={state} />}
+      {hudVisible && <Hud state={state} av={avDiagnostics} />}
       {errorText && <Toast message={errorText} onDismiss={() => setDismissedError(state.error)} />}
       {gesture && detectionKey && <GestureTag key={detectionKey} label={gesture} />}
       {visibleCaption && <CaptionView caption={visibleCaption} />}

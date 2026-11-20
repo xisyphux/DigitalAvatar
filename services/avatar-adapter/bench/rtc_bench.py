@@ -11,7 +11,12 @@ Measured on the receiving side, before any playout buffer:
 * orchestrator_first_token_ms assistant.turn(first_token).elapsed_ms reported by the orchestrator
 * speech_fps                  decoded avatar video frames / s while the avatar is speaking
 * interrupt_to_silence_ms     interrupt sent -> start of >=100 ms of avatar audio below threshold
-Speech input (VAD/ASR) is NOT exercised: text is injected after ASR. Run with OAC's venv:
+* av_onset_offset_ms          first mouth movement - first loud audio (positive: video late), corrected
+                              for aiortc's receive-side skew (RECEIVER_SKEW_MS); needs --mouth-box
+* av_xcorr_lag_ms             lag maximising the correlation of mouth motion and audio RMS envelopes
+By default text is injected after ASR (VAD/ASR not exercised). ``--voice-rounds N --speech-wav a.wav``
+plays real speech through the microphone track instead, which exercises VAD/ASR and multi-turn voice
+(speech_end_to_first_audio_ms: end of the clip -> first loud avatar audio). Run with OAC's venv:
     third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_bench.py --help
 """
 
@@ -38,10 +43,18 @@ import httpx
 import numpy as np
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import AudioStreamTrack, MediaStreamError, VideoStreamTrack
-from av import VideoFrame
+from av import AudioFrame, VideoFrame
 from websockets.asyncio.client import connect as ws_connect
 
 SILENCE_RUN_FRAMES = 5  # 5 x 20 ms = 100 ms
+MIC_RATE = 48000
+MIC_FRAME = 960  # 20 ms
+AIORTC_AUDIO_PREFETCH_MS = 80.0  # aiortc RTCRtpReceiver: JitterBuffer(capacity=16, prefetch=4) for audio
+# aiortc releases a video frame only when the first packet of the next frame arrives: one frame at 25 fps.
+AIORTC_VIDEO_HOLD_MS = 40.0
+RECEIVER_SKEW_MS = AIORTC_AUDIO_PREFETCH_MS - AIORTC_VIDEO_HOLD_MS  # added to (video - audio) receive times
+DEFAULT_MOUTH_BOX = "320,440,480,560"  # x0,y0,x1,y1 for the default LiteAvatar avatar (890x1920)
+ENV_STEP_S = 0.02
 
 
 def now() -> float:
@@ -85,14 +98,125 @@ class BlackVideoTrack(VideoStreamTrack):
         return frame
 
 
+class SpeechMicTrack(AudioStreamTrack):
+    """Microphone stand-in: 48 kHz mono silence, or queued speech clips once ``play`` is called."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pending = np.zeros(0, dtype=np.int16)
+        self._lock = threading.Lock()
+        self._start: float | None = None
+        self._pts = 0
+        self.played_until: float | None = None  # now() when the last queued sample was sent
+
+    def play(self, samples: np.ndarray) -> None:
+        with self._lock:
+            self._pending = np.concatenate([self._pending, samples.astype(np.int16)])
+            self.played_until = None
+
+    async def recv(self) -> AudioFrame:
+        if self.readyState != "live":
+            raise MediaStreamError
+        if self._start is None:
+            self._start = time.time()
+        await asyncio.sleep(max(0.0, self._start + self._pts / MIC_RATE - time.time()))
+        buf = np.zeros(MIC_FRAME, dtype=np.int16)
+        with self._lock:
+            chunk, self._pending = self._pending[:MIC_FRAME], self._pending[MIC_FRAME:]
+            if chunk.size and not self._pending.size:
+                self.played_until = now()
+        buf[:chunk.size] = chunk
+        frame = AudioFrame.from_ndarray(buf.reshape(1, -1), format="s16", layout="mono")
+        frame.sample_rate = MIC_RATE
+        frame.pts = self._pts
+        frame.time_base = fractions.Fraction(1, MIC_RATE)
+        self._pts += MIC_FRAME
+        return frame
+
+
+def load_wav(path: str) -> np.ndarray:
+    """Mono int16 samples at MIC_RATE (16-bit PCM WAV, resampled linearly if needed)."""
+    import wave
+
+    with wave.open(path, "rb") as wav:
+        if wav.getsampwidth() != 2:
+            raise ValueError(f"{path}: 16-bit PCM WAV required")
+        raw = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16)
+        samples = raw.reshape(-1, wav.getnchannels()).mean(axis=1)
+        rate = wav.getframerate()
+    if rate != MIC_RATE:
+        n = round(len(samples) * MIC_RATE / rate)
+        samples = np.interp(np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples)
+    return samples.astype(np.int16)
+
+
+def _envelope(samples: list[tuple[float, float]], start: float, bins: int) -> np.ndarray:
+    """Sample-and-hold ``(t, value)`` series onto a ENV_STEP_S grid starting at ``start``."""
+    env = np.full(bins, np.nan)
+    for t, v in samples:
+        i = int((t - start) / ENV_STEP_S)
+        if 0 <= i < bins:
+            env[i] = v if np.isnan(env[i]) else max(env[i], v)
+    last = np.nanmin(env) if not np.all(np.isnan(env)) else 0.0
+    for i in range(bins):
+        if np.isnan(env[i]):
+            env[i] = last
+        last = env[i]
+    return env
+
+
+def av_xcorr_lag_ms(audio: list[tuple[float, float]], mouth: list[tuple[float, float]], t0: float, t1: float,
+                    max_lag_s: float = 0.6) -> tuple[float, float] | None:
+    """Lag (ms, positive = video later) maximising corr(audio RMS, mouth motion), and the peak value."""
+    bins = int((t1 - t0) / ENV_STEP_S)
+    max_lag = int(max_lag_s / ENV_STEP_S)
+    if bins < 4 * max_lag or not audio or not mouth:
+        return None
+    a = _envelope(audio, t0, bins)
+    v = _envelope(mouth, t0, bins)
+    if a.std() == 0 or v.std() == 0:
+        return None
+    a = (a - a.mean()) / a.std()
+    v = (v - v.mean()) / v.std()
+    best: tuple[float, float] | None = None
+    for lag in range(-max_lag, max_lag + 1):
+        x, y = (a[:bins - lag], v[lag:]) if lag >= 0 else (a[-lag:], v[:bins + lag])
+        corr = float(np.mean(x * y))
+        if best is None or corr > best[1]:
+            best = (lag * ENV_STEP_S * 1000 + RECEIVER_SKEW_MS, corr)
+    return (round(best[0], 1), round(best[1], 3)) if best else None
+
+
 @dataclass
 class MediaStats:
     rms_threshold: float
+    mouth_box: tuple[int, int, int, int] | None = None
     video_frames: list[float] = field(default_factory=list)
     audio: list[tuple[float, float]] = field(default_factory=list)  # (t, rms)
+    mouth: list[tuple[float, float]] = field(default_factory=list)  # (t, mean abs frame diff in mouth box)
     first_video_t: float | None = None
     video_size: tuple[int, int] | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def mouth_onset_after(self, t0: float, idle_t0: float, t1: float) -> float | None:
+        """First time after t0 the mouth moves clearly more than during [idle_t0, t0) (2 frames in a row)."""
+        with self.lock:
+            idle = [m for t, m in self.mouth if idle_t0 <= t < t0]
+            after = [(t, m) for t, m in self.mouth if t0 <= t <= t1]
+        if len(idle) < 10:
+            return None
+        med = float(np.median(idle))
+        mad = float(np.median(np.abs(np.array(idle) - med))) or 0.1
+        threshold = max(med + 8 * mad, med * 2.0)
+        for (t, m), (_, m2) in itertools.pairwise(after):
+            if m > threshold and m2 > threshold:
+                return t
+        return None
+
+    def series_between(self, t0: float, t1: float) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+        with self.lock:
+            return ([(t, r) for t, r in self.audio if t0 <= t <= t1],
+                    [(t, m) for t, m in self.mouth if t0 <= t <= t1])
 
     def first_loud_after(self, t0: float) -> float | None:
         with self.lock:
@@ -146,14 +270,24 @@ class MediaStats:
 
 
 async def consume_video(track: Any, stats: MediaStats) -> None:
+    prev: np.ndarray | None = None
     while True:
         try:
             frame = await track.recv()
         except MediaStreamError:
             return
         t = now()
+        motion: float | None = None
+        if stats.mouth_box is not None:
+            x0, y0, x1, y1 = stats.mouth_box
+            crop = frame.to_ndarray(format="gray")[y0:y1, x0:x1].astype(np.int16)
+            if prev is not None and prev.shape == crop.shape and crop.size:
+                motion = float(np.abs(crop - prev).mean())
+            prev = crop
         with stats.lock:
             stats.video_frames.append(t)
+            if motion is not None:
+                stats.mouth.append((t, motion))
             if stats.first_video_t is None:
                 stats.first_video_t = t
                 stats.video_size = (frame.width, frame.height)
@@ -298,9 +432,15 @@ class DataChannelLog:
         return None
 
     def avatar_text_after(self, after: float) -> str:
+        return self._text_after("EchoAvatarText", after)
+
+    def human_text_after(self, after: float) -> str:
+        return self._text_after("EchoHumanText", after)
+
+    def _text_after(self, name: str, after: float) -> str:
         return "".join(
             msg.get("payload", {}).get("text", "") or "" for t, msg in self.messages
-            if t >= after and isinstance(msg, dict) and msg.get("header", {}).get("name") == "EchoAvatarText"
+            if t >= after and isinstance(msg, dict) and msg.get("header", {}).get("name") == name
         )
 
 
@@ -333,18 +473,43 @@ async def wait_quiet(stats: MediaStats, quiet_s: float = 1.0, timeout: float = 6
     return False
 
 
-async def run_turn(dc: Any, dclog: DataChannelLog, ctrl: ControlClient, stats: MediaStats, text: str,
-                   timeout: float, interrupt_after_s: float | None) -> dict[str, Any]:
-    result: dict[str, Any] = {"prompt": text}
+def _av_metrics(stats: MediaStats, first_audio: float, last: float) -> dict[str, Any]:
+    if stats.mouth_box is None:
+        return {}
+    onset = stats.mouth_onset_after(first_audio - 0.6, first_audio - 1.6, first_audio + 2.0)
+    out: dict[str, Any] = {
+        "av_onset_offset_ms": round((onset - first_audio) * 1000 + RECEIVER_SKEW_MS, 1) if onset else None}
+    audio, mouth = stats.series_between(first_audio - 1.0, last + 1.0)
+    xc = av_xcorr_lag_ms(audio, mouth, first_audio - 0.3, last + 0.3)
+    if xc is not None:
+        out["av_xcorr_lag_ms"], out["av_xcorr_peak"] = xc
+    return out
+
+
+async def run_turn(dc: Any, dclog: DataChannelLog, ctrl: ControlClient, stats: MediaStats, text: str | None,
+                   timeout: float, interrupt_after_s: float | None, mic: SpeechMicTrack | None = None,
+                   clip: np.ndarray | None = None) -> dict[str, Any]:
+    """One turn: ``text`` via SendHumanText, or ``clip`` (speech samples) played through ``mic``."""
+    result: dict[str, Any] = {"prompt": text} if clip is None else {"mode": "voice"}
     if not await wait_quiet(stats):
         result["warning"] = "avatar audio did not go quiet before the turn"
-    t0 = now()
-    dc.send(send_text_msg(text))
+    t_send = now()
+    if clip is None:
+        dc.send(send_text_msg(text or ""))
+        t0 = t_send
+    else:
+        assert mic is not None
+        mic.play(clip)
+        t0 = await wait_until(lambda: mic.played_until, len(clip) / MIC_RATE + 5) or now()
     first_audio = await wait_until(lambda: stats.first_loud_after(t0), timeout)
+    if clip is not None:
+        result["asr_text"] = dclog.human_text_after(t_send)[:200]
     if first_audio is None:
-        result["error"] = "no avatar audio within timeout"
+        result["error"] = "no avatar audio within timeout" + (
+            " (speech not picked up by VAD/ASR?)" if clip is not None else "")
         return result
-    result["first_audio_ms"] = round((first_audio - t0) * 1000, 1)
+    result["first_audio_ms" if clip is None else "speech_end_to_first_audio_ms"] = round(
+        (first_audio - t0) * 1000, 1)
 
     if interrupt_after_s is not None:
         await asyncio.sleep(interrupt_after_s)
@@ -356,6 +521,7 @@ async def run_turn(dc: Any, dclog: DataChannelLog, ctrl: ControlClient, stats: M
         ack = await ctrl.wait_for("control.interrupt_ack", t_int, 2)
         result["interrupt_ack_ms"] = round((ack[0] - t_int) * 1000, 1) if ack else None
         result["speech_fps"] = stats.fps_between(first_audio, t_int)
+        result.update(_av_metrics(stats, first_audio, t_int))
         await asyncio.sleep(3.0)
         if silent:
             # Interrupted output must not resume: count loud audio after silence began.
@@ -376,6 +542,7 @@ async def run_turn(dc: Any, dclog: DataChannelLog, ctrl: ControlClient, stats: M
         if last_loud:
             result["speech_duration_s"] = round(last_loud - first_audio, 2)
             result["speech_fps"] = stats.fps_between(first_audio, last_loud)
+            result.update(_av_metrics(stats, first_audio, last_loud))
     first_text = dclog.first("EchoAvatarText", t0)
     result["first_text_ms"] = round((first_text - t0) * 1000, 1) if first_text else None
     hit = ctrl.find("assistant.turn", t0, lambda m: m["payload"].get("phase") == "first_token")
@@ -421,9 +588,11 @@ async def run_session(args: argparse.Namespace, http: httpx.AsyncClient, sess: d
     token = sess["session_token"]
     await ctrl.start()
 
-    stats = MediaStats(rms_threshold=args.rms_threshold)
+    stats = MediaStats(rms_threshold=args.rms_threshold, mouth_box=args.mouth_box)
     dclog = DataChannelLog()
-    pc.addTrack(AudioStreamTrack())  # silence: VAD/ASR are not exercised
+    mic = SpeechMicTrack()  # silence until a voice round plays a clip
+    clips = [load_wav(path) for path in args.speech_wav]
+    pc.addTrack(mic)
     pc.addTrack(BlackVideoTrack())
     dc = pc.createDataChannel("text")
     dc_open = asyncio.Event()
@@ -470,6 +639,12 @@ async def run_session(args: argparse.Namespace, http: httpx.AsyncClient, sess: d
                                          args.interrupt_after_s))
         print(json.dumps(interrupts[-1], ensure_ascii=False), file=sys.stderr)
         await asyncio.sleep(1)
+    voice: list[dict[str, Any]] = []
+    for i in range(args.voice_rounds):
+        voice.append(await run_turn(dc, dclog, ctrl, stats, None, args.timeout, None, mic=mic,
+                                    clip=clips[i % len(clips)]))
+        print(json.dumps(voice[-1], ensure_ascii=False), file=sys.stderr)
+        await asyncio.sleep(1)
 
     trigger: dict[str, Any] = {}
     if args.trigger:
@@ -508,17 +683,24 @@ async def run_session(args: argparse.Namespace, http: httpx.AsyncClient, sess: d
     report["video_frame_interval_ms"] = summarize(intervals)
     report["turns"] = turns
     report["interrupts"] = interrupts
+    report["voice"] = voice
     report["trigger"] = trigger
     report["vision"] = vision
     report["summary"] = {
         "first_audio_ms": summarize([x.get("first_audio_ms") for x in turns]),
         "first_text_ms": summarize([x.get("first_text_ms") for x in turns]),
-        "orchestrator_first_token_ms": summarize([x.get("orchestrator_first_token_ms") for x in turns]),
-        "speech_fps": summarize([x.get("speech_fps") for x in turns + interrupts]),
+        "orchestrator_first_token_ms": summarize([x.get("orchestrator_first_token_ms") for x in turns + voice]),
+        "speech_end_to_first_audio_ms": summarize([x.get("speech_end_to_first_audio_ms") for x in voice]),
+        "speech_fps": summarize([x.get("speech_fps") for x in turns + interrupts + voice]),
+        "av_onset_offset_ms": summarize([x.get("av_onset_offset_ms") for x in turns + interrupts + voice]),
+        "av_xcorr_lag_ms": summarize([x.get("av_xcorr_lag_ms") for x in turns + interrupts + voice]),
         "interrupt_to_silence_ms": summarize([x.get("interrupt_to_silence_ms") for x in interrupts]),
         "interrupt_ack_ms": summarize([x.get("interrupt_ack_ms") for x in interrupts]),
-        "failed_turns": sum(1 for x in turns + interrupts if "error" in x),
+        "failed_turns": sum(1 for x in turns + interrupts + voice if "error" in x),
     }
+    if args.dump_av:
+        with stats.lock:
+            report["_av_series"] = {"audio": list(stats.audio), "mouth": list(stats.mouth)}
     report["orchestrator_metrics"] = (await http.get(f"{args.orchestrator}/metrics.json")).json()
 
 
@@ -541,10 +723,24 @@ def main() -> None:
     p.add_argument("--no-trigger", dest="trigger", action="store_false")
     p.add_argument("--no-vision", dest="vision", action="store_false")
     p.add_argument("--out", default=None, help="write JSON report here")
+    p.add_argument("--voice-rounds", type=int, default=0,
+                   help="voice turns: play --speech-wav clips through the mic track (exercises VAD/ASR)")
+    p.add_argument("--speech-wav", action="append", default=[],
+                   help="16-bit PCM WAV with a spoken question; repeat to cycle several clips")
+    p.add_argument("--mouth-box", default=DEFAULT_MOUTH_BOX,
+                   help="x0,y0,x1,y1 of the avatar mouth in video pixels for A/V sync metrics; 'none' disables")
+    p.add_argument("--dump-av", default=None, help="write raw (t, audio rms) / (t, mouth motion) series here")
     args = p.parse_args()
     if not args.token:
         p.error("--token or DA_CLIENT_ACCESS_TOKENS is required")
+    if args.voice_rounds and not args.speech_wav:
+        p.error("--voice-rounds needs at least one --speech-wav")
+    args.mouth_box = None if args.mouth_box.lower() == "none" else tuple(int(v) for v in args.mouth_box.split(","))
     report = asyncio.run(main_async(args))
+    series = report.pop("_av_series", None)
+    if args.dump_av and series is not None:
+        with open(args.dump_av, "w", encoding="utf-8") as fh:
+            json.dump(series, fh)
     text = json.dumps(report, ensure_ascii=False, indent=1)
     if args.out:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)

@@ -560,6 +560,11 @@ export class SessionController {
     this.peer?.interrupt();
   }
 
+  /** WebRTC stats of the avatar connection (HUD diagnostics only). */
+  async avatarStats(): Promise<RTCStatsReport | null> {
+    return (await this.peer?.getStats()) ?? null;
+  }
+
   // ------------------------------------------------------------------------------------------ perception
 
   private async startPerception(): Promise<void> {

@@ -13,6 +13,8 @@ def build_codex(settings: Settings) -> CodexAppServerLLM:
         codex_bin=settings.codex_bin, model=settings.codex_model, effort=settings.codex_effort,
         timeout_s=settings.llm_timeout_s, startup_timeout_s=settings.codex_startup_timeout_s,
         codex_home=settings.codex_home, workdir=settings.codex_workdir, extra_args=settings.codex_extra_args,
+        reuse_threads=settings.codex_reuse_threads, prestart_threads=settings.codex_prestart_threads,
+        thread_idle_s=settings.codex_thread_idle_s,
     )
 
 

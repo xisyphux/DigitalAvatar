@@ -12,11 +12,33 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 | 顶栏 | 左：状态胶囊（点击展开诊断面板）；中：通话计时 + “画面上传”标记；右：摄像头/麦克风隐私指示点、麦克风开关、对话记录、设置 |
 | 模式条 | `语音`（不开摄像头）/ `手势`（本机 MediaPipe，画面不出本机）/ `视觉`（服务端请求时上传单帧给 VLM）。首次切到“视觉”会弹出授权确认，拒绝则保持原模式 |
 | 底部 | 左：本地摄像头缩略图（可镜像）；中：快门键（开始 / 结束会话）；右：打断按钮 |
-| 叠加层 | 实时字幕、性能 HUD（首 token / 总时长 / 中位数 / RTT）、手势提示、错误提示 |
+| 叠加层 | 实时字幕、性能 HUD（首 token / 总时长 / 中位数 / RTT / 口型同步 / 抖动缓冲，见[性能 HUD](#性能-hud)）、手势提示、错误提示 |
 | 对话记录 | 右侧面板；底部文本框可直接给数字人发文字（不依赖麦克风） |
 | 设置 | 服务器地址与访问令牌、记住令牌、麦克风、显示选项（字幕 / HUD / 镜像）、诊断、版本信息 |
 
 快捷键：`←` / `→` 切换模式，`空格` 打断，`Esc` 关闭弹窗 / 面板。
+
+### 性能 HUD
+
+在设置中打开 HUD，会话进行时才会显示和采样。
+
+| 行 | 含义 |
+| --- | --- |
+| 首 token · 总计 | 当前或上一轮的首 token 时延与整轮时长（编排器 `assistant.turn` 事件） |
+| 中位数 · RTT | 最近几轮首 token 的中位数；控制通道的往返时延 |
+| 轨道估计 ±N ms (n=) · 未校准 · 播放时间估计差 | 视频口型相对独立音轨采样的相关性估计，正值表示画面晚于该采样；不是扬声器实测。“播放时间估计差”取自 `estimatedPlayoutTimestamp`（视频 − 音频），同样不能直接用来判断实际音画同步 |
+| 缓冲 音/视 · 关键帧 · 丢帧 | getStats 中音频、视频的抖动缓冲时延，以及已解码关键帧数和丢帧数 |
+
+“轨道估计”的方法（[src/lib/avSync.ts](src/lib/avSync.ts)）：
+
+- 视频：用 `requestVideoFrameCallback` 截取嘴部区域，按帧的预计显示时间记录它与闭嘴参考图的差异。默认嘴部框适配 LiteAvatar 示例形象。
+- 音频：用独立 AudioContext 分支采样接收音轨的音量包络。它不经过播放器的实际音频输出路径，不能用这个 AudioContext 的输出时延校正扬声器时间。
+- 每 2 s 对最近 8 s 的两条序列做一次互相关，HUD 显示最近 5 次结果的中位数。
+- 有效语音占比不足 20%、相关系数低于 0.3、或者采样存在超过 160 ms 的缺口时，显示“—”并清除旧估计。视频静止/停止更新不能被显示成“同步”。
+
+这个值未经过声学/屏幕标定，**0 ms 不等于实际同步，也不能用它设置固定音频补偿**。发生声音先到时，记录“缓冲 音/视”、丢帧/关键帧数、音频设备（内置/有线/蓝牙）以及一次实际播放素材。不要将私密对话或摄像头画面用于复现。
+
+Mac 集成浏览器的三轮预录语音复测与独立 Electron 客户端尚未覆盖的项目，见[语音多轮报告](../../docs/benchmarks/voice-multiturn.md#5-mac-播放链路复核)。
 
 ## 功能与数据流
 
@@ -85,7 +107,18 @@ npm run dist                 # 为当前系统打安装包，输出到 release/�
 
 - `DA_HOST=0.0.0.0`（默认）。
 - `DA_PUBLIC_BASE_URL=http://<服务器局域网 IP>:8100`。**必须改**，否则返回的 `ws_url` 仍指向 `127.0.0.1`，控制通道连不上。
-- `DA_CORS_ORIGINS` 中包含 `app://desktop`（默认已包含）。
+- `DA_CORS_ORIGINS` 中包含 `app://desktop`（默认已包含）。用 `npm run electron:dev` 时页面源是 `http://127.0.0.1:1420`，需追加 `http://127.0.0.1:1420,http://localhost:1420` 并重启编排器；`npm run build && npm start` 使用 `app://desktop`，不需要追加。
+
+Mac 上的最短步骤（需要 Node ≥ 22.12 与 git）：
+
+```bash
+git clone git@github.com:xisyphux/DigitalAvatar.git && cd DigitalAvatar
+npm ci
+printf 'VITE_ORCHESTRATOR_URL=http://<服务器局域网 IP>:8100\n' > apps/desktop/.env.local
+npm run electron:dev -w apps/desktop
+```
+
+启动后在“设置”里填写访问令牌，即服务器 `deploy/.env` 中 `DA_CLIENT_ACCESS_TOKENS` 的其中一个值；然后按快门键开始会话。
 
 已在本机用 `app://desktop` 源访问局域网 IP（`http://10.x.x.x:8100`）实测：REST、CORS 与带令牌的控制 WebSocket 均正常。跨机器的 WebRTC 媒体（UDP）未测。
 

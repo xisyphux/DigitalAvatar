@@ -1,0 +1,153 @@
+{
+  "date": "2026-11-20",
+  "stack": "scripts/compose_up.sh: da-orchestrator:dev-codex (codex-cli 0.171.0, DA_CODEX_EFFORT=low) + da-oac:dev (LiteAvatar GPU0, Edge TTS); client rtc_bench.py on 127.0.0.1, text input over the data channel",
+  "user_mac_test_server_logs": {
+    "note": "server-side timestamps from the user's Mac session before the fixes (voice input)",
+    "turns": [
+      {
+        "input": "voice",
+        "asr_s": 0.22,
+        "llm_first_token_s": 6.68,
+        "tts_first_audio_s": 0.87,
+        "speech_end_to_first_audio_s": 7.8
+      },
+      {
+        "input": "gesture trigger",
+        "llm_first_token_s": 4.18,
+        "tts_first_audio_s": 1.19
+      },
+      {
+        "input": "voice",
+        "asr_s": 0.068,
+        "llm_first_token_s": 3.91,
+        "tts_first_audio_s": 0.98,
+        "speech_end_to_first_audio_s": 5.0
+      },
+      {
+        "input": "gesture trigger",
+        "llm_first_token_s": 5.48
+      }
+    ],
+    "orchestrator_first_token_ms": {
+      "p50": 5472,
+      "p95": 6673
+    },
+    "webrtc_offer_s": 5.1
+  },
+  "webrtc_connect": {
+    "before_upstream_rtc_client": [
+      {
+        "run": "before_1",
+        "signaling_ms": 5130.8,
+        "connect_ms": 5804.8
+      },
+      {
+        "run": "before_2",
+        "signaling_ms": 5132.0,
+        "connect_ms": 5814.4
+      }
+    ],
+    "after_server_ice_empty": [
+      {
+        "run": "after_1",
+        "signaling_ms": 117.1,
+        "connect_ms": 12617.1
+      },
+      {
+        "run": "after_2",
+        "signaling_ms": 133.2,
+        "connect_ms": 835.6
+      },
+      {
+        "run": "after_3",
+        "signaling_ms": 128.4,
+        "connect_ms": 834.0
+      }
+    ],
+    "note": "after_1 was the first session right after container start and waited for LiteAvatar's initial warmup (30 frames in 25.4 s)"
+  },
+  "codex_turns_through_stack": {
+    "reuse_and_prestart_disabled": [
+      {
+        "orchestrator_first_token_ms": 4485,
+        "first_text_ms": 4524.7,
+        "first_audio_ms": 5874.5
+      },
+      {
+        "orchestrator_first_token_ms": 3933,
+        "first_text_ms": 3971.3,
+        "first_audio_ms": 5728.5
+      },
+      {
+        "orchestrator_first_token_ms": 4571,
+        "first_text_ms": 4639.2,
+        "first_audio_ms": 5952.5
+      },
+      {
+        "orchestrator_first_token_ms": 4944,
+        "first_text_ms": 4982.4,
+        "first_audio_ms": 6373.5
+      }
+    ],
+    "enabled_session_A_no_spare_yet": [
+      {
+        "orchestrator_first_token_ms": 4636,
+        "first_text_ms": 4868.8,
+        "first_audio_ms": 6766.1
+      },
+      {
+        "orchestrator_first_token_ms": 1568,
+        "first_text_ms": 1617.7,
+        "first_audio_ms": 2800.6
+      },
+      {
+        "orchestrator_first_token_ms": 1672,
+        "first_text_ms": 1698.5,
+        "first_audio_ms": 3127.6
+      },
+      {
+        "orchestrator_first_token_ms": 1884,
+        "first_text_ms": 1935.2,
+        "first_audio_ms": 3286.1
+      }
+    ],
+    "enabled_session_B_spare_thread": [
+      {
+        "orchestrator_first_token_ms": 2326,
+        "first_text_ms": 2377.8,
+        "first_audio_ms": 3851.8
+      },
+      {
+        "orchestrator_first_token_ms": 1563,
+        "first_text_ms": 1588.8,
+        "first_audio_ms": 3129.6
+      }
+    ],
+    "final_build_smoke_after_restart": [
+      {
+        "orchestrator_first_token_ms": 4188,
+        "first_text_ms": 4384.9,
+        "first_audio_ms": 7263.0
+      },
+      {
+        "orchestrator_first_token_ms": 1873,
+        "first_text_ms": 1905.2,
+        "first_audio_ms": 3955.0
+      }
+    ]
+  },
+  "codex_app_server_probe": {
+    "note": "direct app-server JSON-RPC probe inside the orchestrator container; time from turn/start",
+    "fresh_thread_first_delta_ms": 3771,
+    "prestarted_thread_first_delta_ms": [
+      2037,
+      2543
+    ],
+    "reused_thread_first_delta_ms": [
+      1579,
+      1722
+    ],
+    "reused_thread_after_45s_idle_first_delta_ms": 1847,
+    "per_thread_fixed_cost": "prewarm request (input_token_count=2) ~1.8 s at thread/start + ~0.45 s extra on a thread's first turn"
+  }
+}
