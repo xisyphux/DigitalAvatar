@@ -64,7 +64,7 @@ def test_vad_subscribes_to_empty_asr_events() -> None:
 
 def test_vad_adapter_still_loads_the_upstream_silero_model_after_oac_registration() -> None:
     handler = HandlerAudioVADASRRecovery()
-    # HandlerManager.register_handler 以“定义 handler 类的模块所在目录”作为 handler_root。
+    # HandlerManager.register_handler sets handler_root to the directory of the module defining the class.
     handler.handler_root = os.path.split(inspect.getmodule(type(handler)).__file__)[0]
 
     handler.load(None)

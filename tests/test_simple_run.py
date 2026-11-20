@@ -1,4 +1,4 @@
-"""simple_run.py 的行为测试：docker、nvidia-smi、编排器 /readyz 和时钟都用替身，不触碰真实服务。"""
+"""Behavior tests for simple_run.py using fakes instead of real services."""
 
 from __future__ import annotations
 
@@ -32,13 +32,13 @@ def sr() -> ModuleType:
     spec = importlib.util.spec_from_file_location("simple_run", REPO / "simple_run.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules["simple_run"] = module  # dataclass 解析字符串注解时需要
+    sys.modules["simple_run"] = module  # Required for dataclass string-annotation resolution.
     spec.loader.exec_module(module)
     return module
 
 
 class FakeHost:
-    """docker / nvidia-smi / 编排器的替身；`sleep` 推进假时钟并触发 `on_tick`，用来模拟随时间变化的状态。"""
+    """Fakes for Docker, nvidia-smi, and /readyz; sleep advances a fake clock and invokes on_tick."""
 
     def __init__(self, sr: ModuleType, root: Path) -> None:
         self.sr = sr
@@ -74,7 +74,7 @@ class FakeHost:
             }
             for name, (state, health) in self.states.items()
         ]
-        return "\n".join(json.dumps(row) for row in rows)  # compose v2 输出逐行 JSON
+        return "\n".join(json.dumps(row) for row in rows)  # Compose v2 emits newline-delimited JSON.
 
     def run_streaming(self, cmd: list[str], *, cwd: Path | None = None) -> int:
         self.streamed.append((list(cmd), cwd))
@@ -121,7 +121,7 @@ def run(sr: ModuleType, host: FakeHost, *argv: str) -> int:
     return code
 
 
-# --------------------------------------------------------------------------- 解析
+# --------------------------------------------------------------------------- Parsing
 
 
 def test_parse_env_file(sr: ModuleType) -> None:
@@ -153,7 +153,7 @@ def test_list_services_prefers_running_container_and_reports_missing(
         assert (orchestrator.state, orchestrator.ok) == ("missing", False)
 
 
-# --------------------------------------------------------------------------- status
+# --------------------------------------------------------------------------- Status
 
 
 def test_status_without_command_prints_overview_and_hides_secrets(
@@ -166,7 +166,7 @@ def test_status_without_command_prints_overview_and_hides_secrets(
     assert "https://avatar.example.test" in out
     assert "RTX 5090" in out
     assert "do-not-print" not in out
-    assert host.ports == [9123]  # 端口来自 deploy/.env 的 DA_PORT
+    assert host.ports == [9123]  # Port comes from DA_PORT in deploy/.env.
     assert host.commands() == []
 
 
@@ -223,7 +223,7 @@ def test_status_watch_refreshes_until_interrupted(sr: ModuleType, host: FakeHost
     assert host.ps_calls == 2
 
 
-# --------------------------------------------------------------------------- start / restart
+# --------------------------------------------------------------------------- Start / restart
 
 
 def test_restart_service_delegates_to_compose_up_without_touching_others(sr: ModuleType, host: FakeHost) -> None:
@@ -262,7 +262,7 @@ def test_start_and_restart_need_env_file_but_monitoring_does_not(
     assert run(sr, host, "status") == 0
 
 
-# --------------------------------------------------------------------------- 等待就绪
+# --------------------------------------------------------------------------- Readiness
 
 
 def test_restart_waits_for_healthy_containers_and_readyz(sr: ModuleType, host: FakeHost) -> None:
@@ -277,7 +277,7 @@ def test_restart_waits_for_healthy_containers_and_readyz(sr: ModuleType, host: F
 
     host.on_tick = tick
     assert run(sr, host, "restart") == 0
-    assert host.now >= 10  # 容器 6s 时已健康，但 /readyz 10s 才恢复
+    assert host.now >= 10  # The container is healthy at 6s, but /readyz recovers at 10s.
 
 
 def test_restart_fails_fast_and_shows_logs_when_container_crashes(sr: ModuleType, host: FakeHost) -> None:
@@ -307,7 +307,7 @@ def test_restart_times_out_with_diagnostics(
     assert compose("logs", "--tail", "30", "orchestrator") in host.commands()
 
 
-# --------------------------------------------------------------------------- 会话保护、dry-run、stop / down / logs
+# --------------------------------------------------------------------------- Session guards and lifecycle commands
 
 GUARDED = [
     (["restart"], compose_up("--force-recreate")),
@@ -343,7 +343,7 @@ def test_stop_runs_when_there_is_no_active_session(
 def test_dry_run_prints_commands_without_executing_or_waiting(
     sr: ModuleType, host: FakeHost, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    host.readyz = {**READY, "sessions": 1}  # dry-run 只警告，不拦截
+    host.readyz = {**READY, "sessions": 1}  # Dry-run warns about active sessions but does not block.
     for argv in (["restart", "oac"], ["start", "--build"], ["stop"], ["down"]):
         assert run(sr, host, *argv, "--dry-run") == 0
     assert host.commands() == []
@@ -375,7 +375,7 @@ def test_invalid_arguments_exit_with_2_and_run_nothing(sr: ModuleType, host: Fak
     assert host.commands() == []
 
 
-# --------------------------------------------------------------------------- 与部署文件保持一致
+# --------------------------------------------------------------------------- Match the deployment files
 
 
 def test_project_and_services_match_compose_file(sr: ModuleType) -> None:

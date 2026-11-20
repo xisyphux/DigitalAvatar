@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""DigitalAvatar 服务入口：启动 / 重启 / 停止 / 监控 Docker Compose 服务栈（oac + orchestrator）。
+"""Service entry point for starting, restarting, stopping, and monitoring the Docker Compose stack.
 
-只依赖 Python 标准库，用系统 python3 即可运行（不需要 uv）。
+Uses only the Python standard library and runs with the system Python 3 (no uv required).
 
-    ./simple_run.py status                  # 容器状态 + 编排器 /readyz + GPU 显存（--watch 持续刷新）
-    ./simple_run.py start [--build]         # 渲染配置并启动，等待就绪
-    ./simple_run.py restart [--build] [oac] # 重新创建并重启；不带服务名则重启全部
-    ./simple_run.py logs -f oac             # 跟随日志（-n 行数、--since 10m）
-    ./simple_run.py stop | down             # 停止 / 停止并删除容器
+    ./simple_run.py status                  # Container state, orchestrator /readyz, and GPU memory
+    ./simple_run.py start [--build]         # Render configuration, start services, and wait for readiness
+    ./simple_run.py restart [--build] [oac] # Recreate services; defaults to restarting all services
+    ./simple_run.py logs -f oac             # Follow logs (-n lines, --since 10m)
+    ./simple_run.py stop | down             # Stop services / stop and remove containers
 
-start / restart 复用 scripts/compose_up.sh：渲染 OAC 配置、检查权重与证书、按 provider 叠加 Codex
-overlay，--build 时先拉取锁定的 OAC 源码。restart 会重新创建容器，因此会重新读取 deploy/.env 和
-渲染后的配置。其余命令按 Compose 项目名 `digital-avatar` 操作已有容器，不依赖 .env 是否有效。
-重启 / 停止前读取编排器 /readyz，存在活动会话时拒绝执行，加 --force 才继续；--dry-run 只打印命令。
+start and restart reuse scripts/compose_up.sh to render OAC configuration, check weights and certificates,
+and apply the Codex overlay when needed. With --build, the locked OAC source is fetched first. Restart
+recreates containers and therefore rereads deploy/.env and renders configuration again. Other commands
+operate on existing containers in the `digital-avatar` Compose project and do not require a valid .env.
+Before disruptive operations, /readyz is checked; active sessions block the operation unless --force is
+provided. The --dry-run option only prints the commands.
 """
 
 from __future__ import annotations
@@ -33,23 +35,23 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent
-PROJECT = "digital-avatar"  # deploy/docker-compose.yml 顶层的 `name:`
-SERVICES = ("oac", "orchestrator")  # 编排器 depends_on OAC
+PROJECT = "digital-avatar"  # Top-level `name` in deploy/docker-compose.yml.
+SERVICES = ("oac", "orchestrator")  # The orchestrator depends on OAC.
 DEFAULT_PORT = 8100
 POLL_INTERVAL_S = 2.0
-# 容器已崩溃或不存在：继续等待没有意义，直接报错并给出日志。
+# A crashed or missing container will not recover by waiting; fail immediately and show its logs.
 FAILED_STATES = frozenset({"exited", "dead", "restarting", "missing"})
 
 
 class SimpleRunError(Exception):
-    """预期内的失败：只向用户显示消息，不打印 traceback。"""
+    """Expected failure that should be shown without a traceback."""
 
 
-# --------------------------------------------------------------------------- 配置
+# --------------------------------------------------------------------------- Configuration
 
 
 def parse_env_file(text: str) -> dict[str, str]:
-    """解析 KEY=VALUE（支持引号、export 前缀和行尾 ` # 注释`）；只做文本解析，不执行任何内容。"""
+    """Parse KEY=VALUE lines, including quotes and export prefixes, without executing the file."""
     values: dict[str, str] = {}
     for raw in text.splitlines():
         line = raw.strip()
@@ -69,7 +71,7 @@ def parse_env_file(text: str) -> dict[str, str]:
 @dataclass(frozen=True)
 class Context:
     root: Path
-    env: Mapping[str, str]  # deploy/.env；只用于读取端口和展示非敏感配置，不会输出密钥
+    env: Mapping[str, str]  # Values are used for the port and non-sensitive display only.
     dry_run: bool = False
 
     @property
@@ -91,7 +93,7 @@ def load_env(root: Path) -> dict[str, str]:
         return {}
 
 
-# --------------------------------------------------------------------------- 外部命令
+# --------------------------------------------------------------------------- External commands
 
 
 def say(message: str = "") -> None:
@@ -107,7 +109,7 @@ def fail(message: str) -> None:
 
 
 def compose(*args: str) -> list[str]:
-    """按项目名操作已有容器；不读取 compose 文件，因此 .env 损坏时仍可查看状态和日志。"""
+    """Operate on existing containers by project name without reading Compose files."""
     return ["docker", "compose", "-p", PROJECT, *args]
 
 
@@ -129,7 +131,7 @@ def capture(cmd: Sequence[str], *, timeout: float = 30.0) -> tuple[int, str, str
 
 
 def step(ctx: Context, cmd: Sequence[str]) -> int:
-    """打印并执行一条会改变状态的命令；--dry-run 时只打印。"""
+    """Print and execute a state-changing command, or only print it in dry-run mode."""
     say(f"{'[dry-run] ' if ctx.dry_run else ''}$ {shlex.join(cmd)}")
     return 0 if ctx.dry_run else run_streaming(cmd, cwd=ctx.root)
 
@@ -138,7 +140,7 @@ _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def fetch_readyz(port: int, timeout: float = 3.0) -> dict[str, Any] | None:
-    """读取编排器 /readyz；不可达或响应异常时返回 None。直连本机，不经过 http_proxy。"""
+    """Read orchestrator /readyz directly from localhost, bypassing http_proxy."""
     try:
         with _NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/readyz", timeout=timeout) as resp:
             data = json.load(resp)
@@ -147,15 +149,15 @@ def fetch_readyz(port: int, timeout: float = 3.0) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-# --------------------------------------------------------------------------- 状态采集
+# --------------------------------------------------------------------------- State collection
 
 
 @dataclass(frozen=True)
 class ServiceStatus:
     service: str
     state: str  # running / exited / restarting / missing ...
-    health: str  # healthy / unhealthy / starting；没有健康检查时为空
-    status: str  # docker 的可读状态，例如 "Up 5 minutes (healthy)"
+    health: str  # healthy / unhealthy / starting; empty when no health check is configured
+    status: str  # Human-readable Docker status, e.g. "Up 5 minutes (healthy)"
     image: str
     container: str
 
@@ -208,7 +210,7 @@ class Snapshot:
 
 
 def parse_ps_json(text: str) -> list[dict[str, Any]]:
-    """兼容 `docker compose ps --format json` 的 JSON 数组与逐行 JSON 两种输出。"""
+    """Accept both JSON arrays and newline-delimited JSON from docker compose ps."""
     text = text.strip()
     if not text:
         return []
@@ -239,14 +241,14 @@ def list_services() -> list[ServiceStatus]:
             str(row.get("Image") or ""),
             str(row.get("Name") or ""),
         )
-        # 重建过程中可能短暂出现旧容器；优先采用运行中的那个。
+        # During recreation, an old container may briefly remain; prefer the running one.
         if name not in found or item.state == "running":
             found[name] = item
     return [found.get(name) or ServiceStatus.missing(name) for name in SERVICES]
 
 
 def query_gpus() -> list[GpuInfo]:
-    """用 nvidia-smi 读取每张卡的显存与利用率；没有 nvidia-smi 或失败时返回空列表。"""
+    """Read memory and utilization for each GPU; return an empty list if nvidia-smi is unavailable."""
     query = "--query-gpu=index,name,memory.used,memory.total,utilization.gpu"
     try:
         rc, out, _ = capture(["nvidia-smi", query, "--format=csv,noheader,nounits"], timeout=5.0)
@@ -270,7 +272,7 @@ def take_snapshot(ctx: Context, *, gpus: bool = True) -> Snapshot:
     return Snapshot(list_services(), fetch_readyz(ctx.port), query_gpus() if gpus else [])
 
 
-# --------------------------------------------------------------------------- 展示
+# --------------------------------------------------------------------------- Display
 
 
 class Painter:
@@ -341,7 +343,7 @@ def use_color() -> bool:
     return sys.stdout.isatty() and "NO_COLOR" not in os.environ
 
 
-# --------------------------------------------------------------------------- 等待就绪与会话保护
+# --------------------------------------------------------------------------- Readiness and session protection
 
 
 def show_logs_tail(ctx: Context, service: str, lines: int = 30) -> None:
@@ -350,7 +352,7 @@ def show_logs_tail(ctx: Context, service: str, lines: int = 30) -> None:
 
 
 def wait_ready(ctx: Context, targets: Sequence[str], timeout: float) -> bool:
-    """等待目标容器 running 且健康；编排器在运行时还要求 /readyz 为 ok（含 OAC 可达）。"""
+    """Wait for healthy target containers and, when running, an OK orchestrator /readyz."""
     started = time.monotonic()
     seen: dict[str, str] = {}
     say(f"→ 等待服务就绪（最长 {timeout:g}s）…")
@@ -390,7 +392,7 @@ def wait_ready(ctx: Context, targets: Sequence[str], timeout: float) -> bool:
 
 
 def guard_active_sessions(ctx: Context, action: str, force: bool) -> bool:
-    """有活动会话时拒绝执行会中断它的操作，除非 --force。读不到 /readyz（编排器没运行）视为无会话。"""
+    """Block disruptive operations during active sessions unless --force is given."""
     sessions = (fetch_readyz(ctx.port) or {}).get("sessions")
     if not isinstance(sessions, int) or sessions <= 0:
         return True
@@ -405,7 +407,7 @@ def guard_active_sessions(ctx: Context, action: str, force: bool) -> bool:
     return True
 
 
-# --------------------------------------------------------------------------- 子命令
+# --------------------------------------------------------------------------- Subcommands
 
 
 def cmd_up(ctx: Context, args: argparse.Namespace, *, recreate: bool) -> int:
@@ -419,7 +421,7 @@ def cmd_up(ctx: Context, args: argparse.Namespace, *, recreate: bool) -> int:
             return 1
     flags = ["--build"] if args.build else []
     if recreate:
-        # --force-recreate 会连带重建依赖；指定了服务就不要动其它容器。
+        # --force-recreate also recreates dependencies; --no-deps limits this when a service is specified.
         flags += ["--force-recreate", *(["--no-deps"] if args.services else [])]
     rc = step(ctx, ["bash", "scripts/compose_up.sh", *flags, *args.services])
     if rc != 0:
@@ -484,7 +486,7 @@ def cmd_logs(ctx: Context, args: argparse.Namespace) -> int:
         return 0 if args.follow else 130
 
 
-# --------------------------------------------------------------------------- 命令行
+# --------------------------------------------------------------------------- Command line
 
 
 def service_name(value: str) -> str:
