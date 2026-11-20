@@ -103,10 +103,15 @@
 | `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话；超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
+| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，原始请求体 ≤5 MiB。返回 204，照片随会话关闭或过期释放 |
 | `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
 | `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
 | `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
 | `POST /llm/v1/chat/completions` | `Bearer <DA_INTERNAL_LLM_KEY>` + `X-DA-Session-Id` | 仅供 OAC 桥接处理器调用的 OpenAI 兼容接口 |
+
+照片角色使用现有 WebRTC 媒体通道。编排器在每个新 offer 前，为 **已鉴权的 `webrtc_id`** 调用 FlashHead 内部 `PUT /internal/v1/portraits/{webrtc_id}`。OAC 验证内部令牌，成功的媒体会话一次性领取准备好的角色。信令失败时编排器请求删除暂存角色，未领取的角色也会自动过期。重连时用相同会话照片和新的 WebRTC ID。服务端只为当前会话在内存保存照片。
+
+相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 
 ## 5. OAC DataChannel（上游格式，客户端直接使用）
 

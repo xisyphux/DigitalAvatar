@@ -43,6 +43,9 @@ default:
         # Interrupt-aware subclass of upstream tts/edgetts (drops stale sentences after an interrupt).
         module: da_bridge/tts_handler_edgetts_interruptible
         voice: "zh-CN-XiaoxiaoNeural"   # rendered
+        rate: "+0%"                    # rendered
+        pitch: "+0Hz"                  # rendered
+        split_on_commas: True          # rendered
         persistent_connections: True    # reuse warm Edge websockets (~0.3 s/sentence instead of ~1 s)
       # The orchestrator acts as the LLM: fusion, triggers, vision lookups, interrupts, routing.
       LLMOrchestratorBridge:

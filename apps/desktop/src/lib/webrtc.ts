@@ -33,6 +33,7 @@ export class AvatarSignalingError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "AvatarSignalingError";
@@ -46,6 +47,12 @@ const OFFER_STATUS_HINTS: Record<number, string> = {
   409: "数字人连接冲突（webrtc_id 已被使用）",
   413: "SDP 过大",
   502: "数字人服务不可用",
+};
+
+const PORTRAIT_ERRORS: Record<string, string> = {
+  PORTRAIT_AVATAR_UNAVAILABLE: "服务器尚未启用 FlashHead Lite 照片角色",
+  INVALID_AVATAR_PORTRAIT: "服务器无法读取这张照片，请换一张再试",
+  AVATAR_PORTRAIT_BUSY: "照片角色正在准备，请稍后再试",
 };
 
 /**
@@ -62,9 +69,11 @@ export function parseOfferAnswer(status: number, body: string): RTCSessionDescri
   if (status < 200 || status >= 300) {
     const hint = OFFER_STATUS_HINTS[status];
     const detail = errorDetail(body);
+    const portraitError = detail && Object.hasOwn(PORTRAIT_ERRORS, detail) ? PORTRAIT_ERRORS[detail] : undefined;
     throw new AvatarSignalingError(
-      [`数字人信令失败 (HTTP ${status})`, hint, detail].filter(Boolean).join("："),
+      portraitError ?? [`数字人信令失败 (HTTP ${status})`, hint, detail].filter(Boolean).join("："),
       status,
+      detail,
     );
   }
   if (typeof data !== "object" || data === null) throw new AvatarSignalingError("数字人信令返回了非 JSON 内容", status);

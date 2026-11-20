@@ -1,6 +1,6 @@
 import type { ConsentPayload, ConsentState, CreateSessionResponse, ServerEventOf } from "@da/protocol";
 import type { MediaPipePerception, MediaPipePerceptionOptions } from "@da/perception-client";
-import { createSession, deleteSession, detectPlatform } from "./api.js";
+import { createSession, deleteSession, detectPlatform, prepareSessionPortrait, setSessionPortrait } from "./api.js";
 import { ControlChannel, type ConnectionStatus } from "./controlChannel.js";
 import type { Shell } from "./desktopBridge.js";
 import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
@@ -11,6 +11,7 @@ import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type Transc
 import { TriggerTracker, triggerNote } from "./triggers.js";
 import {
   AvatarPeer,
+  AvatarSignalingError,
   createPlaceholderVideoTrack,
   createSilentAudioTrack,
   makeWebrtcId,
@@ -166,8 +167,8 @@ export class SessionController {
 
   // ------------------------------------------------------------------------------------------ lifecycle
 
-  async start(settings: Settings): Promise<void> {
-    if (this.state.phase === "starting" || this.state.phase === "running") return;
+  async start(settings: Settings, portrait?: Blob): Promise<void> {
+    if (this.state.phase === "starting" || this.state.phase === "running" || this.state.phase === "ending") return;
     const generation = ++this.generation;
     this.settings = settings;
     const { consent, camera } = this.state;
@@ -179,6 +180,8 @@ export class SessionController {
       transcript: this.state.transcript,
     });
     try {
+      const prepared = portrait ? await prepareSessionPortrait(portrait) : undefined;
+      if (generation !== this.generation) return;
       await this.reconcileCamera();
       if (generation !== this.generation) return;
       if (consent.microphone) await this.enableMicrophone();
@@ -194,6 +197,10 @@ export class SessionController {
         return;
       }
       this.session = session;
+      if (prepared) {
+        await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared);
+        if (generation !== this.generation) return;
+      }
       this.update({ sessionId: session.session_id, phase: "running", startedAtMs: Date.now() });
       this.note(`会话已创建：${session.session_id}`);
 
@@ -516,7 +523,16 @@ export class SessionController {
       await peer.connect(webrtcId, this.audioTrackForAvatar(), this.videoTrackForAvatar());
     } catch (err) {
       if (this.peer !== peer) return;
-      this.note(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      this.note(message);
+      if (err instanceof AvatarSignalingError &&
+          (err.code === "PORTRAIT_AVATAR_UNAVAILABLE" || err.code === "INVALID_AVATAR_PORTRAIT")) {
+        const generation = this.generation;
+        this.update({ phase: "ending" });
+        await this.teardown();
+        if (generation === this.generation) this.update({ phase: "error", sessionId: null, error: message });
+        return;
+      }
       this.update({ avatar: "failed" });
       this.scheduleAvatarReconnect(peer);
     }

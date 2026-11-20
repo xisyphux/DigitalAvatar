@@ -287,6 +287,7 @@ export class AvSyncProbe {
   private sampleMouth(displayAt: number): void {
     const { videoWidth: w, videoHeight: h } = this.video;
     if (!this.draw || !w || !h) return;
+    if (this.box === DEFAULT_MOUTH_BOX && (w !== 890 || h !== 1920)) return;
     const sx = this.box.x0 * w;
     const sy = this.box.y0 * h;
     this.draw.drawImage(this.video, sx, sy, (this.box.x1 - this.box.x0) * w, (this.box.y1 - this.box.y0) * h, 0, 0, CROP_W, CROP_H);

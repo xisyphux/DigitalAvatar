@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSession, deleteSession, detectPlatform, ApiError } from "../src/lib/api.js";
+import { createSession, deleteSession, detectPlatform, setSessionPortrait, ApiError } from "../src/lib/api.js";
 import { latencyReducer, EMPTY_LATENCY } from "../src/lib/latency.js";
 import {
   loadSettings,
@@ -89,6 +89,19 @@ describe("REST api", () => {
     expect(fetchImpl.mock.calls[0]![1]?.method).toBe("DELETE");
     const failing = vi.fn(async () => json(401, { detail: "TOKEN_INVALID" }));
     await expect(deleteSession("http://o", "sess_1", "st", failing)).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("uploads only a supplied portrait with the scoped session token", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledWith("http://o/v1/sessions/sess_1/avatar/portrait", expect.objectContaining({
+      method: "PUT",
+      headers: { Authorization: "Bearer st", "Content-Type": "image/jpeg" },
+      body: portrait,
+    }));
+    const outdated = vi.fn(async () => json(404, { detail: "Not Found" }));
+    await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, outdated)).rejects.toThrow(/升级服务端/);
   });
 
   it("labels the platform", () => {

@@ -1,15 +1,33 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 
 interface Props {
+  title?: string;
+  description?: string;
+  allowLabel?: string;
+  denyLabel?: string;
   onAllow(): void;
   onDeny(): void;
 }
 
-/** iOS-style alert asking for frame-upload consent before entering vision mode. */
-export function ConsentAlert({ onAllow, onDeny }: Props) {
+/** Consent prompt for uploading camera frames or a selected album portrait. */
+export function ConsentAlert({
+  title = "允许上传摄像头画面？",
+  description = "视觉模式下，当你的问题需要“看”时，服务器会请求一帧压缩后的摄像头画面，发送给云端视觉模型。画面不会持续上传，也不会被本应用保存。授权仅在本次运行内有效。",
+  allowLabel = "允许",
+  denyLabel = "不允许",
+  onAllow,
+  onDeny,
+}: Props) {
   const deny = useRef<HTMLButtonElement>(null);
+  const allow = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
   useEffect(() => {
+    const previous = document.activeElement;
     deny.current?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
   }, []);
   return (
     <div className="alert-layer">
@@ -17,21 +35,28 @@ export function ConsentAlert({ onAllow, onDeny }: Props) {
         className="alert"
         role="alertdialog"
         aria-modal="true"
-        aria-labelledby="consent-title"
-        aria-describedby="consent-body"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        onKeyDown={(event) => {
+          if (event.key !== "Tab") return;
+          const first = deny.current;
+          const last = allow.current;
+          const boundary = event.shiftKey ? first : last;
+          if (document.activeElement !== boundary) return;
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }}
       >
         <div className="alert-content">
-          <h2 id="consent-title">允许上传摄像头画面？</h2>
-          <p id="consent-body">
-            视觉模式下，当你的问题需要“看”时，服务器会请求一帧压缩后的摄像头画面，发送给云端视觉模型。画面不会持续上传，也不会被本应用保存。授权仅在本次运行内有效。
-          </p>
+          <h2 id={titleId}>{title}</h2>
+          <p id={descriptionId}>{description}</p>
         </div>
         <div className="alert-actions">
           <button ref={deny} type="button" onClick={onDeny}>
-            不允许
+            {denyLabel}
           </button>
-          <button type="button" className="primary" onClick={onAllow}>
-            允许
+          <button ref={allow} type="button" className="primary" onClick={onAllow}>
+            {allowLabel}
           </button>
         </div>
       </div>

@@ -1,11 +1,15 @@
 **
 !deploy/docker/oac/requirements.lock.txt
+!deploy/docker/oac/requirements.flashhead.lock.txt
 !third_party/LOCK.json
+!third_party/wheels/flash_attn-2.8.3+cu12torch2.8cxx11abiTRUE-cp311-cp311-linux_x86_64.whl
 !third_party/OpenAvatarChat/LICENSE
 !third_party/OpenAvatarChat/src/**
 !services/avatar-adapter/oac_handlers/**
 # Large / runtime data is bind-mounted, never baked in.
 third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights
+third_party/OpenAvatarChat/src/handlers/avatar/flashhead/SoulX-FlashHead/assets
+third_party/OpenAvatarChat/src/handlers/avatar/flashhead/SoulX-FlashHead/examples
 **/.git
 **/__pycache__
 **/*.pyc

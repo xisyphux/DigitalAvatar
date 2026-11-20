@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 import time
 from typing import Any, Dict, List
 
@@ -32,6 +33,8 @@ import handlers.client.rtc_client.client_handler_rtc as _upstream_rtc
 from aiortc.codecs import h264
 from loguru import logger
 from pydantic import Field
+
+from da_bridge.session_portraits import mount_portrait_routes
 
 BITRATE_DOWN_RATIO = 0.7
 BITRATE_DOWN_HOLD_S = 2.0
@@ -81,6 +84,9 @@ class ClientRtcServerIceConfigModel(_upstream_rtc.ClientRtcConfigModel):
         default=True,
         description="Damp REMB-driven H.264 bitrate changes that re-create the encoder (keyframe bursts).",
     )
+    session_portraits: bool = Field(
+        default=False, description="Expose the private session portrait registration routes for FlashHead.",
+    )
 
 
 class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
@@ -97,6 +103,20 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
     def server_rtc_configuration(self) -> Dict[str, Any]:
         servers = getattr(self.handler_config, "server_ice_servers", None) or []
         return {"iceServers": [dict(server) for server in servers]}
+
+    def on_setup_app(self, app, ui, parent_block=None):
+        if app is not None and getattr(self.handler_config, "session_portraits", False):
+            from da_bridge.avatar_handler_flashhead import HandlerAvatarFlashHeadInterruptible
+
+            engine = self.engine()
+            registries = engine.handler_manager.get_enabled_handler_registries()
+            avatar = next((entry.handler for entry in registries
+                           if isinstance(entry.handler, HandlerAvatarFlashHeadInterruptible)
+                           and entry.handler_config.session_portraits), None)
+            if avatar is not None:
+                mount_portrait_routes(app, os.environ.get("DA_INTERNAL_LLM_KEY", ""),
+                                     store=avatar.pending_portraits, prepare=avatar.prepare_session_portrait)
+        return super().on_setup_app(app, ui, parent_block)
 
     def setup_rtc_ui(self, ui, parent_block, fastapi, avatar_config):
         # Upstream builds the Stream inside setup_rtc_ui; inject the server-side configuration only for

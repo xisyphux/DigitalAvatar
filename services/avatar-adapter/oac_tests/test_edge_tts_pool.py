@@ -112,6 +112,15 @@ def test_pool_reuses_one_connection_for_sequential_requests(make_pool) -> None:
     assert sum("Path:ssml" in m for m in socket.sent) == 2
 
 
+def test_pool_sends_configured_rate_and_pitch(make_pool) -> None:
+    service = FakeService()
+    pool = make_pool(service, rate="+15%", pitch="-10Hz")
+    assert pool.synthesize("你好！") == "你好！".encode()
+    ssml = next(message for message in service.sockets[0].sent if "Path:ssml" in message)
+    assert "rate='+15%'" in ssml
+    assert "pitch='-10Hz'" in ssml
+
+
 def test_pool_retries_a_dead_pooled_connection_once(make_pool) -> None:
     service = FakeService()
     pool = make_pool(service)

@@ -13,6 +13,7 @@ import {
   vaultTokenStore,
   type Settings,
 } from "../lib/settings.js";
+import { AlbumSheet } from "./AlbumSheet.js";
 import { CameraControls } from "./CameraControls.js";
 import { ConsentAlert } from "./ConsentAlert.js";
 import { useNow, useTransient } from "./hooks.js";
@@ -21,6 +22,7 @@ import { CaptionView, GestureTag, Hud, StagePlaceholder, Toast } from "./Overlay
 import { SettingsSheet } from "./SettingsSheet.js";
 import { TopBar } from "./TopBar.js";
 import { TranscriptSheet } from "./TranscriptSheet.js";
+import { useAlbum, type AlbumPhoto } from "./useAlbum.js";
 import { useSessionState } from "./useController.js";
 import { useAvSync } from "./useAvSync.js";
 
@@ -29,7 +31,12 @@ const desktop = desktopApi();
 const store = browserStore();
 const tokens = desktop ? vaultTokenStore(desktop.token) : localTokenStore(store);
 
-type SheetId = "settings" | "transcript";
+type SheetId = "settings" | "transcript" | "album";
+
+interface PortraitConsent {
+  photo: AlbumPhoto;
+  settings: Settings;
+}
 
 function mediapipeModels() {
   const base = import.meta.env.VITE_MEDIAPIPE_MODEL_BASE as string | undefined;
@@ -69,14 +76,23 @@ export function App() {
   const [sheet, setSheet] = useState<SheetId | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [pendingMode, setPendingMode] = useState<ModeId | null>(null);
+  const [pendingPortrait, setPendingPortrait] = useState<PortraitConsent | null>(null);
+  const [conversationPortrait, setConversationPortrait] = useState<Pick<AlbumPhoto, "name" | "url"> | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [tokenNote, setTokenNote] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(() => document.fullscreenElement !== null);
+  const [fullscreenError, setFullscreenError] = useState<string | null>(null);
   // Frame-upload consent lives in memory only: asked again on every launch.
   const uploadConsented = useRef(false);
 
   const active = state.phase === "starting" || state.phase === "running";
   const running = state.phase === "running";
+  const locked = active || state.phase === "ending";
+  const album = useAlbum({ paused: locked || sheet === "album" || pendingPortrait !== null });
+  const photo = album.currentPhoto;
+  const stagePhoto = locked ? (!state.remoteStream ? conversationPortrait : null) : photo;
+  const photoAction = !locked && photo ? (photo.interactive ? "与这张照片对话" : "选择可对话角色") : undefined;
   const now = useNow(state.startedAtMs !== null);
   const [avatarVideo, setAvatarVideo] = useState<HTMLVideoElement | null>(null);
   const avatarStats = useCallback(() => controller.avatarStats(), [controller]);
@@ -99,6 +115,12 @@ export function App() {
   useEffect(() => {
     savePreferences(store, preferences);
   }, [preferences]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => setFullscreen(document.fullscreenElement !== null);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
 
   useEffect(() => {
     const onUnload = () => void controller.stop();
@@ -139,42 +161,65 @@ export function App() {
     }
   };
 
-  const onShutter = async () => {
+  const settingsForStart = (): Settings | null => {
+    try {
+      if (!settings.clientToken.trim()) throw new Error("请先填写客户端访问令牌");
+      return { ...settings, baseUrl: normalizeBaseUrl(settings.baseUrl), clientToken: settings.clientToken.trim() };
+    } catch (err) {
+      setFormError(message(err));
+      setSheet("settings");
+      return null;
+    }
+  };
+
+  const startConversation = (next: Settings, portrait?: AlbumPhoto) => {
+    setSheet(null);
+    setFormError(null);
+    setDismissedError(null);
+    setSettings(next);
+    setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url } : null);
+    void controller.start(next, portrait?.blob);
+    void saveSettings(store, tokens, next)
+      .then((saved) => setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null))
+      .catch((err: unknown) => setTokenNote(`保存设置失败：${message(err)}`));
+  };
+
+  const onShutter = () => {
     if (active) {
       void controller.stop();
       return;
     }
-    if (state.phase === "ending") return;
-    let next: Settings;
-    try {
-      if (!settings.clientToken.trim()) throw new Error("请先填写客户端访问令牌");
-      next = { ...settings, baseUrl: normalizeBaseUrl(settings.baseUrl), clientToken: settings.clientToken.trim() };
-    } catch (err) {
-      setFormError(message(err));
-      setSheet("settings");
+    if (locked || album.loading || pendingPortrait || pendingMode) return;
+    if (photo && !photo.interactive) {
+      setSheet("album");
       return;
     }
-    setFormError(null);
-    setDismissedError(null);
-    setSettings(next);
+    const next = settingsForStart();
+    if (!next) return;
+    if (photo) setPendingPortrait({ photo, settings: next });
+    else startConversation(next);
+  };
+
+  const toggleFullscreen = async () => {
+    setFullscreenError(null);
     try {
-      const saved = await saveSettings(store, tokens, next);
-      setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null);
-    } catch (err) {
-      setTokenNote(`保存设置失败：${message(err)}`);
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      setFullscreenError("无法切换全屏，请使用窗口的全屏按钮。");
     }
-    void controller.start(next);
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (pendingMode) setPendingMode(null);
+        if (pendingPortrait) setPendingPortrait(null);
+        else if (pendingMode) setPendingMode(null);
         else if (sheet) setSheet(null);
         else setDiagnosticsOpen(false);
         return;
       }
-      if (sheet || pendingMode || isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (sheet || pendingMode || pendingPortrait || isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === " " && running) {
         e.preventDefault();
         controller.interrupt();
@@ -185,7 +230,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [controller, pendingMode, preferences.mode, requestMode, running, sheet]);
+  }, [controller, pendingMode, pendingPortrait, preferences.mode, requestMode, running, sheet]);
 
   const caption = preferences.captions && active ? currentCaption(state.transcript.entries) : null;
   const visibleCaption = useTransient(
@@ -205,7 +250,8 @@ export function App() {
     <div className="app" data-platform={uiPlatform(desktop)} data-phase={state.phase}>
       <main className="stage">
         <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
-        {!state.remoteStream && <StagePlaceholder state={state} />}
+        {stagePhoto && <img className="album-stage-photo" src={stagePhoto.url} alt={stagePhoto.name} draggable={false} />}
+        {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
       </main>
 
       <TopBar
@@ -214,12 +260,14 @@ export function App() {
         diagnosticsOpen={diagnosticsOpen}
         onToggleDiagnostics={() => setDiagnosticsOpen((open) => !open)}
         onToggleMicrophone={() => void controller.setConsent({ microphone: !state.consent.microphone })}
+        onOpenAlbum={() => setSheet("album")}
         onOpenTranscript={() => setSheet("transcript")}
         onOpenSettings={() => setSheet("settings")}
       />
 
       {hudVisible && <Hud state={state} av={avDiagnostics} />}
       {errorText && <Toast message={errorText} onDismiss={() => setDismissedError(state.error)} />}
+      {!errorText && fullscreenError && <Toast message={fullscreenError} onDismiss={() => setFullscreenError(null)} />}
       {gesture && detectionKey && <GestureTag key={detectionKey} label={gesture} />}
       {visibleCaption && <CaptionView caption={visibleCaption} />}
 
@@ -227,9 +275,13 @@ export function App() {
         state={state}
         mode={preferences.mode}
         mirror={preferences.mirror}
+        photoAction={photoAction}
+        startDisabled={album.loading}
+        fullscreen={fullscreen}
         onMode={requestMode}
-        onShutter={() => void onShutter()}
+        onShutter={onShutter}
         onInterrupt={() => controller.interrupt()}
+        onToggleFullscreen={!locked && (photo || fullscreen) ? () => void toggleFullscreen() : undefined}
       />
 
       {sheet === "settings" && (
@@ -257,6 +309,18 @@ export function App() {
           onClose={() => setSheet(null)}
         />
       )}
+      {sheet === "album" && (
+        <AlbumSheet
+          album={album}
+          locked={locked}
+          onStartDefault={() => {
+            if (locked || pendingMode || pendingPortrait) return;
+            const next = settingsForStart();
+            if (next) startConversation(next);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      )}
       {pendingMode && (
         <ConsentAlert
           onAllow={() => {
@@ -265,6 +329,19 @@ export function App() {
             void applyMode(pendingMode);
           }}
           onDeny={() => setPendingMode(null)}
+        />
+      )}
+      {pendingPortrait && (
+        <ConsentAlert
+          title="与这张照片对话？"
+          description={`确认后，照片“${pendingPortrait.photo.name}”将发送到 ${pendingPortrait.settings.baseUrl}，用于生成本次会话的数字人。`}
+          allowLabel="与这张照片对话"
+          denyLabel="取消"
+          onAllow={() => {
+            setPendingPortrait(null);
+            startConversation(pendingPortrait.settings, pendingPortrait.photo);
+          }}
+          onDeny={() => setPendingPortrait(null)}
         />
       )}
     </div>

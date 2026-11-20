@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+from da_avatar_adapter.signaling import MAX_PORTRAIT_BYTES
 from fastapi.testclient import TestClient
-from orch_helpers import CLIENT_TOKEN, FakeOac, create_session
+from orch_helpers import CLIENT_TOKEN, INTERNAL_KEY, FakeOac, create_session
+
+JPEG_SAMPLE = b"\xff\xd8\xffsample"
 
 
 def auth(token: str) -> dict[str, str]:
@@ -61,7 +65,7 @@ def test_signaling_proxy_scopes_webrtc_id(client: TestClient, fake_oac: FakeOac)
     assert resp.json()["type"] == "answer"
     assert fake_oac.requests[-1]["webrtc_id"] == sid
 
-    for foreign in ("someone-else", b["session_id"], f"{sid}-has-dash", f"{sid}x"):
+    for foreign in ("someone-else", b["session_id"], f"{sid}-has-dash", f"{sid}x", f"{sid}-r2\n"):
         resp = client.post(url, headers=auth(token), json={"type": "offer", "sdp": "v=0 offer-sdp",
                                                             "webrtc_id": foreign})
         assert resp.status_code == 403, foreign
@@ -87,6 +91,74 @@ def test_signaling_proxy_validation_and_errors(client: TestClient, fake_oac: Fak
     assert client.post(url, headers=auth(token), content=b"{not json").status_code == 400
     fake_oac.fail_with = 500
     assert client.post(url, headers=auth(token), json={"type": "offer", "sdp": "v=0 offer-sdp"}).status_code == 502
+
+
+def test_portrait_upload_is_private_to_session_and_size_limited(client: TestClient, fake_oac: FakeOac) -> None:
+    a = create_session(client)
+    other = create_session(client)
+    url = f"/v1/sessions/{a['session_id']}/avatar/portrait"
+    headers = {**auth(a["session_token"]), "Content-Type": "image/jpeg"}
+    assert client.put(url, content=JPEG_SAMPLE).status_code == 401
+    assert client.put(url, content=JPEG_SAMPLE, headers=auth(other["session_token"])).status_code == 403
+    assert client.put(url, content=JPEG_SAMPLE, headers=auth(a["session_token"])).status_code == 415
+    assert client.put(url, content=b"wrong-format", headers=headers).status_code == 422
+    assert client.put(url, content=b"x" * (MAX_PORTRAIT_BYTES + 1), headers=headers).status_code == 413
+    assert client.put(url, content=JPEG_SAMPLE, headers=headers).status_code == 204
+    assert fake_oac.portraits == []
+    session = client.app.state.manager.get(a["session_id"])
+    assert session.avatar_portrait.data == JPEG_SAMPLE
+    assert client.delete(f"/v1/sessions/{a['session_id']}", headers=auth(a["session_token"])).status_code == 204
+    assert session.avatar_portrait is None
+
+
+def test_portrait_is_staged_for_each_authorized_offer(client: TestClient, fake_oac: FakeOac) -> None:
+    a = create_session(client)
+    sid, token = a["session_id"], a["session_token"]
+    base = f"/v1/sessions/{sid}/avatar"
+    headers = {**auth(token), "Content-Type": "image/jpeg"}
+    assert client.put(f"{base}/portrait", content=JPEG_SAMPLE, headers=headers).status_code == 204
+
+    for peer in (sid, f"{sid}-r2"):
+        offer = {"type": "offer", "sdp": "v=0 offer-sdp", "webrtc_id": peer}
+        assert client.post(f"{base}/offer", json=offer, headers=auth(token)).status_code == 200
+        stage = fake_oac.portraits[-1]
+        assert stage.method == "PUT" and stage.url.path == f"/internal/v1/portraits/{peer}"
+        assert stage.content == JPEG_SAMPLE and stage.headers["Content-Type"] == "image/jpeg"
+        assert stage.headers["Authorization"] == f"Bearer {INTERNAL_KEY}"
+        assert fake_oac.requests[-1]["webrtc_id"] == peer
+
+    assert client.put(f"{base}/portrait", content=JPEG_SAMPLE, headers=headers).status_code == 409
+
+
+@pytest.mark.parametrize(("stage_status", "expected", "detail"), [
+    (404, 409, "PORTRAIT_AVATAR_UNAVAILABLE"), (422, 422, "INVALID_AVATAR_PORTRAIT"),
+    (409, 409, "AVATAR_PORTRAIT_BUSY"),
+])
+def test_portrait_registration_failure_does_not_silently_use_default(
+    client: TestClient, fake_oac: FakeOac, stage_status: int, expected: int, detail: str,
+) -> None:
+    a = create_session(client)
+    base = f"/v1/sessions/{a['session_id']}/avatar"
+    headers = auth(a["session_token"])
+    assert client.put(f"{base}/portrait", content=JPEG_SAMPLE,
+                      headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
+    fake_oac.reject_portrait = stage_status
+    resp = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=headers)
+    assert (resp.status_code, resp.json()["detail"]) == (expected, detail)
+    assert fake_oac.requests == []
+    assert [req.method for req in fake_oac.portraits] == ["PUT"]
+
+
+def test_failed_offer_removes_its_accepted_portrait_stage(client: TestClient, fake_oac: FakeOac) -> None:
+    a = create_session(client)
+    base = f"/v1/sessions/{a['session_id']}/avatar"
+    headers = auth(a["session_token"])
+    assert client.put(f"{base}/portrait", content=JPEG_SAMPLE,
+                      headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
+    fake_oac.fail_with = 500
+    resp = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=headers)
+    assert resp.status_code == 502
+    assert [req.method for req in fake_oac.portraits] == ["PUT", "DELETE"]
 
 
 def test_health_and_metrics(client: TestClient) -> None:

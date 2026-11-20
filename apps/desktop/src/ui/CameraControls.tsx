@@ -1,4 +1,4 @@
-import { CameraOff, Hand, Mic } from "lucide-react";
+import { CameraOff, Hand, Maximize, Mic, Minimize } from "lucide-react";
 import { MODES, type ModeId } from "../lib/modes.js";
 import type { SessionState } from "../lib/sessionController.js";
 import { MediaView } from "./MediaView.js";
@@ -7,16 +7,23 @@ interface Props {
   state: SessionState;
   mode: ModeId;
   mirror: boolean;
+  photoAction?: string;
+  startDisabled: boolean;
+  fullscreen: boolean;
   onMode(mode: ModeId): void;
   onShutter(): void;
   onInterrupt(): void;
+  onToggleFullscreen?: () => void;
 }
 
 /** iPhone Camera-style bottom bar: mode strip, then thumbnail · shutter · action. */
-export function CameraControls({ state, mode, mirror, onMode, onShutter, onInterrupt }: Props) {
+export function CameraControls({
+  state, mode, mirror, photoAction, startDisabled, fullscreen, onMode, onShutter, onInterrupt, onToggleFullscreen,
+}: Props) {
   const running = state.phase === "running";
   const busy = state.phase === "starting";
-  const shutterLabel = running ? "结束会话" : busy ? "取消连接" : "开始会话";
+  const shutterLabel = running ? "结束会话" : busy ? "取消连接" : photoAction ?? "开始会话";
+  const fullscreenLabel = fullscreen ? "退出全屏" : "全屏显示照片";
   return (
     <footer className="bottombar">
       <nav className="modes" aria-label="模式">
@@ -51,7 +58,7 @@ export function CameraControls({ state, mode, mirror, onMode, onShutter, onInter
           type="button"
           className={`shutter ${running ? "running" : busy ? "starting" : "idle"}`}
           onClick={onShutter}
-          disabled={state.phase === "ending"}
+          disabled={state.phase === "ending" || (startDisabled && !running && !busy)}
           aria-label={shutterLabel}
           title={shutterLabel}
         >
@@ -59,7 +66,7 @@ export function CameraControls({ state, mode, mirror, onMode, onShutter, onInter
         </button>
 
         <div className="action-slot">
-          {running && (
+          {running ? (
             <button
               type="button"
               className="round-btn"
@@ -69,9 +76,20 @@ export function CameraControls({ state, mode, mirror, onMode, onShutter, onInter
             >
               <Hand size={22} />
             </button>
+          ) : onToggleFullscreen && (
+            <button
+              type="button"
+              className="round-btn"
+              onClick={onToggleFullscreen}
+              aria-label={fullscreenLabel}
+              title={fullscreenLabel}
+            >
+              {fullscreen ? <Minimize size={21} /> : <Maximize size={21} />}
+            </button>
           )}
         </div>
       </div>
+      {photoAction && <div className="shutter-description" aria-hidden="true">{photoAction}</div>}
     </footer>
   );
 }

@@ -70,6 +70,54 @@ export async function createSession(
   return result.value;
 }
 
+/** Upload the explicitly selected portrait before WebRTC signaling. */
+export async function setSessionPortrait(
+  baseUrl: string,
+  sessionId: string,
+  sessionToken: string,
+  portrait: Blob,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  const res = await fetchImpl(`${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait`, {
+    method: "PUT",
+    headers: { "Content-Type": portrait.type, Authorization: `Bearer ${sessionToken}` },
+    body: portrait,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status === 404) {
+    const err = await failure(res, "上传角色照片");
+    if (err.code === "Not Found") throw new ApiError("服务器尚未接入照片角色，请升级服务端", 404, err.code);
+    throw err;
+  }
+  if (!res.ok) throw await failure(res, "上传角色照片");
+}
+
+/** Resize a local album image for the server and strip the source file's metadata. */
+export async function prepareSessionPortrait(photo: Blob): Promise<Blob> {
+  const bitmap = await createImageBitmap(photo).catch(() => {
+    throw new Error("无法读取角色照片，请换一张照片再试");
+  });
+  try {
+    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法准备角色照片");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("无法压缩角色照片"));
+      }, "image/jpeg", 0.88);
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
 /** Best-effort session deletion. A 404 counts as success (already gone). */
 export async function deleteSession(
   baseUrl: string,

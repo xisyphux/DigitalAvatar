@@ -76,6 +76,42 @@ def test_tts_finishes_reply_on_last_data_flag(tts_env) -> None:
     assert tts_env.submitted == [(30, False), (60, False), (240, True)]
 
 
+@pytest.mark.parametrize("split_on_commas", [True, False])
+def test_tts_respects_comma_boundaries_across_stream_chunks(tts_env, monkeypatch, split_on_commas) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    monkeypatch.setattr(h, "_warm_up", lambda: None)
+    h.load(None, tts.TTSInterruptibleConfig(voice=h.voice, persistent_connections=False,
+                                          split_on_commas=split_on_commas))
+    h.handle(ctx, _text("text_1", "你好，"), out)
+    tts_env.idle()
+    assert tts_env.spoken == (["你好，"] if split_on_commas else [])
+
+    h.handle(ctx, _text("text_1", "今天天气不错。再见", last=True), out)
+    tts_env.idle()
+    expected = ["你好，", "今天天气不错。", "再见"] if split_on_commas else ["你好，今天天气不错。", "再见"]
+    assert sorted(tts_env.spoken) == sorted(expected)
+    assert tts_env.submitted == [(10 * len(sentence), False) for sentence in expected] + [(240, True)]
+
+
+def test_tts_sends_configured_voice_rate_and_pitch_without_pool(monkeypatch) -> None:
+    handler = tts.HandlerTTSInterruptible()
+    calls: list[tuple[str, str, str, str]] = []
+    voice = "zh-CN-XiaoyiNeural"
+
+    def communicate(text: str, voice: str, *, rate: str, pitch: str) -> SimpleNamespace:
+        calls.append((text, voice, rate, pitch))
+        return SimpleNamespace(stream_sync=lambda: iter([{"type": "audio", "data": b"mp3"}]))
+
+    monkeypatch.setattr(handler, "_warm_up", lambda: None)
+    monkeypatch.setattr(tts.edge_tts, "Communicate", communicate)
+    monkeypatch.setattr(tts.librosa, "load", lambda _data, sr: (np.ones(10), 24000))
+    handler.load(None, tts.TTSInterruptibleConfig(
+        voice=voice, rate="+15%", pitch="-10Hz", persistent_connections=False,
+    ))
+    assert handler._synthesize("你好").shape == (1, 10)
+    assert calls == [("你好", voice, "+15%", "-10Hz")]
+
+
 def test_tts_synthesizes_in_parallel_but_submits_in_order(tts_env) -> None:
     h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
     tts_env.hooks["第一句很慢。"] = lambda: time.sleep(0.2)

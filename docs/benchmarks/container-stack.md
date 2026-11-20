@@ -60,3 +60,37 @@
 - **first_audio 偏高**：容器的 P50 比原生高约 0.9 s，但只有 3 个样本，最小值 1537 ms 落在原生区间附近。编排器首 token（30 ms）与 first_text 和原生持平，差异出现在 Edge TTS 合成首句这一段，而 Edge TTS 是公网服务，时延波动大。目前**不能**把差异归因于容器。需要在同一时段做原生与容器各 10 轮以上的交替对比才能下结论（未做）。
 - 打断 P95 246 ms 只有 3 个样本，不能证明稳定低于 300 ms。
 - 本机回环；跨机器 WebRTC、TURN、多会话、长时间稳定性均未测。
+
+## FlashHead Lite 单图形象
+
+2026-11-20，在 Ubuntu 的 GPU1（RTX 5090，32 GB，`sm_120`）用官方 `girl.png`（512×512）验证。OAC `8b7b3b4`、SoulX `c2b0b0f`、Torch `2.8.0+cu128`、FlashAttention `2.8.3`。模型版本及 SHA-256 见 [第三方锁文件](../../third_party/LOCK.json)。隔离编排器用 mock LLM、SenseVoice 和真实 Edge TTS（晓晓、`+15%`、整句合成）。本机 WebRTC 客户端使用预录中文样本，摄像头轨为黑帧。
+
+| 指标 | 上游原生 | FlashHead 容器与适配器 |
+| --- | --- | --- |
+| 普通文字转首音 | 1.47 s | 1.28 s，重新建会话后 1.08 s |
+| 用户说完至首音（两轮） | 1.90 / 1.50 s | 1.63 / 2.09 s |
+| 打断至静音（各一轮） | 160 ms | 373 ms |
+| WebRTC 接收分辨率和帧率 | 512×512，25.0 FPS | 512×512，25.0 FPS |
+| 24 帧推理耗时（中位数 / 最大） | 199.9 / 234.9 ms（39 个分块） | 200.2 / 286.0 ms（48 个分块） |
+| GPU1 整卡显存峰值 | 7256 MiB | 7154 MiB |
+
+每个分块有 960 ms 的画面内容。接收帧率包含待机画面，模型吞吐从实际语音推理日志单独统计。两次打断都没有在静音后恢复旧声音。原生上游日志出现一次已取消的播放流再次打开，加入适配器后容器日志中没有重复打开。容器会话释放后新建会话并正常回复。
+
+复测使用本机 mock 编排器 `127.0.0.1:18100`，OAC `127.0.0.1:18282`。为该编排器设置 `DA_CLIENT_ACCESS_TOKENS` 后，从仓库根目录运行：
+
+```bash
+speech_wav=$(find third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights \
+  -path '*/example/asr_example.wav' -print -quit)
+third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_bench.py \
+  --orchestrator http://127.0.0.1:18100 --gpu 1 --rounds 1 --interrupt-rounds 1 \
+  --interrupt-after-s 1 --no-trigger --no-vision --voice-rounds 2 --speech-wav "$speech_wav" \
+  --mouth-box 212,297,332,378 --timeout 28 --out /tmp/flashhead-benchmark.json
+```
+
+容器测试样本量小。打断的单次容器结果超过 300 ms 目标。真实 LLM、跨机器 WebRTC、Mac 麦克风、实际扬声器与屏幕的音画同步，以及用户自定义照片的效果均待验证。
+
+### 桌面相册与会话照片
+
+在 Ubuntu 使用实际 Electron 和隔离的 GPU1 FlashHead 容器复测相册。客户端经文件选择器导入普通图和两张有不同色标的测试人物照。展示普通图、浏览相册和等待照片上传确认时，编排器会话数为 0。确认后，两次独立会话的 WebRTC 解码帧分别匹配所选照片的色标。下一次默认角色会话恢复服务端默认图。
+
+另经同一会话照片接口，用 `rtc_bench.py` 播放预录中文给已选择照片的角色。SenseVoice 有转写，真实 Edge TTS 音频在说完后 **1.49 s** 到达，接收分辨率 512×512、25.0 FPS。单轮使用模拟 LLM。相册轮播和跨重启持久化分别在 Linux Electron 用可控计时器和实际 IndexedDB 验证。Mac 真机与实际麦克风待复测。

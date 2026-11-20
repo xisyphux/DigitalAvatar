@@ -212,6 +212,8 @@ npm run electron:dev -w apps/desktop
 - [ ] P2/P3 感知融合（部分完成）：协议、本地检测器、编排器触发与按需视觉已实现并有单元测试；真实摄像头误报/漏报统计未做
 - [ ] 桌面客户端（部分完成）：Electron + React 相机风格界面，单测通过；已在 Linux + Xvfb（假媒体设备）下对接真实后端跑通端到端；macOS / Windows 真机、安装包与 CI 打包未验证
 - [x] 服务端容器化：`da-oac`（GPU0）+ `da-orchestrator`（含 Codex 变体）以 Docker Compose 跑通端到端，显存与帧率和原生一致（[ADR-0009](docs/decisions/0009-oac-container-image.md)、[实测](docs/benchmarks/container-stack.md)）
+- [x] 单图形象 PoC：FlashHead Lite 在单张 RTX 5090 上完成 WebRTC 语音对话和打断测试，支持通过服务端配置换图（[部署指南](docs/deployment.md)、[实测](docs/benchmarks/container-stack.md#flashhead-lite-单图形象)）
+- [x] 桌面电子相册：本地保存、全屏显示和定时换图。选择已授权的人物照片后可使用 FlashHead Lite 发起会话（[客户端说明](apps/desktop/README.md#电子相册)）
 - [ ] 生产化：TURN 跨网络、多会话压测、监控告警、镜像仓库与 CI 构建
 
 开发代理请先阅读 [AGENTS.md](AGENTS.md)。

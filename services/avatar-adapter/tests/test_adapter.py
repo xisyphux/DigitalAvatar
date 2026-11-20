@@ -36,7 +36,12 @@ def test_render_wires_bridge_and_disables_other_llms() -> None:
     assert engine["concurrent_limit"] == 2
     assert Path(engine["handler_search_path"][-1], "da_bridge/llm_handler_orchestrator_bridge.py").is_file()
     assert handlers["RtcClient"]["output_video_fps"] == handlers["LiteAvatar"]["fps"] == 20
+    assert "FlashHead" not in handlers
     assert handlers["RtcClient"]["server_ice_servers"] == []  # no default (unreachable) Google STUN
+    assert handlers["Edge_TTS"]["voice"] == "zh-CN-XiaoxiaoNeural"
+    assert handlers["Edge_TTS"]["rate"] == "+0%"
+    assert handlers["Edge_TTS"]["pitch"] == "+0Hz"
+    assert handlers["Edge_TTS"]["split_on_commas"] is True
 
 
 def test_render_mirrors_turn_config_to_server_side_ice() -> None:
@@ -44,6 +49,38 @@ def test_render_mirrors_turn_config_to_server_side_ice() -> None:
     rtc = render(load_template(), RenderOptions(turn_config=turn))["default"]["chat_engine"]["handler_configs"][
         "RtcClient"]
     assert rtc["turn_config"] == turn and rtc["server_ice_servers"] == [turn]
+
+
+def test_cli_render_selects_photo_avatar(tmp_path: Path) -> None:
+    out = tmp_path / "oac.yaml"
+    photo = "/opt/da/portrait/condition.png"
+    assert cli_main([
+        "render-config", "-o", str(out), "--avatar-engine", "flashhead-lite", "--avatar-image", photo,
+    ]) == 0
+    handlers = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]["handler_configs"]
+    assert "LiteAvatar" not in handlers
+    assert handlers["FlashHead"] == {
+        "module": "da_bridge/avatar_handler_flashhead",
+        "model_type": "lite",
+        "cond_image_path": photo,
+        "fps": 25,
+        "use_face_crop": False,
+        "session_portraits": True,
+    }
+    assert handlers["RtcClient"]["output_video_fps"] == 25
+    assert handlers["RtcClient"]["session_portraits"] is True
+    assert handlers["Edge_TTS"]["enabled"] and handlers[BRIDGE_HANDLER]["enabled"]
+
+
+@pytest.mark.parametrize("options", [
+    RenderOptions(avatar_engine="flashhead-lite"),
+    RenderOptions(avatar_engine="flashhead-lite", avatar_image="photo.png", use_gpu=False),
+    RenderOptions(avatar_engine="flashhead-lite", avatar_image="photo.png", fps=30),
+    RenderOptions(avatar_engine="flashhead-lite", avatar_image="photo.png", concurrent_limit=2),
+])
+def test_render_rejects_unsupported_photo_avatar_options(options: RenderOptions) -> None:
+    with pytest.raises(ConfigRenderError, match="FlashHead Lite requires"):
+        render(load_template(), options)
 
 
 def test_render_rejects_bad_options() -> None:
@@ -90,6 +127,42 @@ def test_cli_render_container_handlers_dir(tmp_path: Path) -> None:
     assert cli_main(["render-config", "-o", str(out), "--handlers-dir", "/opt/da/oac_handlers"]) == 0
     engine = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]
     assert engine["handler_search_path"] == ["src/handlers", "/opt/da/oac_handlers"]
+
+
+def test_cli_renders_tts_env_and_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DA_TTS_VOICE", "zh-CN-XiaoyiNeural")
+    monkeypatch.setenv("DA_TTS_RATE", "+15%")
+    monkeypatch.setenv("DA_TTS_PITCH", "+10Hz")
+    monkeypatch.setenv("DA_TTS_SPLIT_ON_COMMAS", "false")
+    out = tmp_path / "oac.yaml"
+    args = ["render-config", "-o", str(out)]
+
+    assert cli_main(args) == 0
+    tts = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]["handler_configs"]["Edge_TTS"]
+    assert tts["voice"] == "zh-CN-XiaoyiNeural"
+    assert tts["rate"] == "+15%"
+    assert tts["pitch"] == "+10Hz"
+    assert tts["split_on_commas"] is False
+
+    assert cli_main([*args, "--voice", "zh-CN-XiaoxiaoNeural", "--rate=-10%", "--pitch=-5Hz", "--split-on-commas"]) == 0
+    tts = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]["handler_configs"]["Edge_TTS"]
+    assert tts["voice"] == "zh-CN-XiaoxiaoNeural"
+    assert tts["rate"] == "-10%"
+    assert tts["pitch"] == "-5Hz"
+    assert tts["split_on_commas"] is True
+
+
+@pytest.mark.parametrize(("env", "value"), [
+    ("DA_TTS_RATE", "15%"), ("DA_TTS_PITCH", "+10%"), ("DA_TTS_SPLIT_ON_COMMAS", "maybe"),
+])
+def test_cli_rejects_invalid_tts_env(
+    env: str, value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(env, value)
+    out = tmp_path / "oac.yaml"
+    assert cli_main(["render-config", "-o", str(out)]) == 2
+    assert env in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_signaling_request_validation() -> None:

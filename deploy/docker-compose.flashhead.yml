@@ -1,0 +1,17 @@
+# Engine overlay selected by scripts/compose_up.sh when DA_AVATAR_ENGINE=flashhead-lite.
+services:
+  oac:
+    build:
+      target: flashhead
+    image: da-oac:flashhead-dev
+    # Replace the default mounts to omit the LiteAvatar-specific weights directory.
+    volumes: !override
+      - ./configs/generated/oac.docker.yaml:/opt/da/config/oac.yaml:ro
+      - ../third_party/OpenAvatarChat/models:/opt/oac/models
+      - ../third_party/OpenAvatarChat/ssl_certs:/opt/oac/ssl_certs:ro
+      - type: bind
+        source: ${DA_FLASHHEAD_PHOTO:?set DA_FLASHHEAD_PHOTO in deploy/.env}
+        target: /opt/da/portrait/condition.png
+        read_only: true
+        bind:
+          create_host_path: false

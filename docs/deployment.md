@@ -31,7 +31,7 @@ set -a && source deploy/configs/generated/dev.env && set +a
 third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_bench.py --rounds 3 --interrupt-rounds 3
 ```
 
-`oac_run.sh` 调用 `da-avatar-adapter render-config` 生成 OAC 配置（参数可透传，如 `--concurrent-limit`、`--voice`、`--avatar-name`、`--cpu`），且只向 OAC 进程导出 `DA_INTERNAL_LLM_KEY`，不泄露其他密钥。
+`oac_run.sh` 调用 `da-avatar-adapter render-config` 生成 OAC 配置（参数可透传，如 `--concurrent-limit`、`--voice`、`--rate`、`--avatar-name`、`--cpu`），且只向 OAC 进程导出 `DA_INTERNAL_LLM_KEY`，不泄露其他密钥。
 
 ## 2. 原型：用 Codex CLI 作为 LLM/VLM（无 API Key 时，可选）
 
@@ -113,6 +113,31 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 - **隐私**：上游 SenseVoice 会把用户语音写入 `dump_talk_audio.pcm`，镜像中已将该文件链接到 `/dev/null`。原生运行时该文件仍会写在 `third_party/OpenAvatarChat/` 下。
 - **依赖锁**：镜像的 Python 依赖来自 `deploy/docker/oac/requirements.lock.txt`（带哈希）。更换 OAC 版本或处理器后，先在原生环境验证，再执行 `scripts/oac_lock_requirements.sh` 重新生成。
 
+### FlashHead Lite（可选）
+
+FlashHead Lite 从服务端的一张照片生成 512×512 数字人画面。此路线沿用现有的编排器、SenseVoice、VAD 和 Edge TTS，容器仍以 `oac` 服务名运行。需要 Docker Compose 2.24.4 或更新版本。[Compose 配置合并规则](https://docs.docker.com/reference/compose-file/merge/#replace-value)
+
+先运行 `scripts/oac_setup_flashhead.sh` 准备锁定的 FlashHead Lite 和 Wav2Vec2 权重、FlashAttention wheel 以及自签名证书。首次下载的权重约 8.2 GB，wheel 约 256 MB。然后在 `deploy/.env` 中设置以下变量。`DA_FLASHHEAD_PHOTO` 指向服务器上的可读 PNG 或 JPEG 文件。请使用已获授权、光线均匀的正面单人照片，确保面部和嘴唇位于画面中央。文件以只读方式挂载到容器中。
+
+```dotenv
+DA_AVATAR_ENGINE=flashhead-lite
+DA_FLASHHEAD_PHOTO=/absolute/path/to/portrait.jpg
+DA_OAC_GPU=1
+DA_MAX_SESSIONS=1
+```
+
+```bash
+./simple_run.py restart --build oac       # 已有 Docker 栈时切换引擎
+./simple_run.py status
+./simple_run.py logs -f oac
+```
+
+首次部署整个栈时使用 `./simple_run.py start --build`。首次构建 FlashHead 镜像会生成 `da-oac:flashhead-dev`。启动前确认 `DA_OAC_GPU` 指定的显卡可用。若同时更改 `DA_MAX_SESSIONS`，需重启编排器读取新值。仅更换照片时修改 `DA_FLASHHEAD_PHOTO` 后运行 `./simple_run.py restart oac`。要切回 LiteAvatar，将 `DA_AVATAR_ENGINE` 改为 `liteavatar` 后重启 `oac`。如果相应镜像尚未构建，重启时加 `--build`。
+
+FlashHead Lite 已在 Ubuntu 单张 RTX 5090 的隔离容器中通过 WebRTC 语音、打断和重新建会话测试。Mac 独立客户端与真实麦克风需复测。模型和照片的许可见[许可证清单](licenses.md)，数据和测试方法见[单图形象基准](benchmarks/container-stack.md#flashhead-lite-单图形象)。
+
+**桌面相册的照片角色**由这个引擎提供。保留 `DA_FLASHHEAD_PHOTO` 作为服务端默认形象。升级时重建编排器和 OAC（`./simple_run.py restart --build`），再更新桌面端。之后可从相册直接选择其他人物发起通话，每次通话可以使用不同的照片。照片角色仍使用单 GPU、单会话配置。普通相册与照片轮播只依赖桌面端。
+
 ### Codex 后端（容器）
 
 在 `deploy/.env` 中设置 `DA_LLM_PROVIDER=codex` 和/或 `DA_VLM_PROVIDER=codex`，然后运行 `scripts/compose_up.sh`。脚本会：
@@ -139,7 +164,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 ./simple_run.py down                      # 停止并删除容器（镜像与挂载数据保留）
 ```
 
-- **复用 `compose_up.sh`**：`start` / `restart` 最终调用 `scripts/compose_up.sh`，所以配置渲染、权重与证书检查、Codex 叠加层都与本节上文一致。`restart` 额外传 `--force-recreate`；指定了服务名时再加 `--no-deps`，不会动其它容器。
+- **复用 `compose_up.sh`**：`start` / `restart` 最终调用 `scripts/compose_up.sh`，因此沿用配置渲染、权重与证书检查以及 Codex 和 FlashHead 的 Compose 叠加配置。`restart` 额外传 `--force-recreate`。指定服务名时会加 `--no-deps`，只重启指定的容器。
 - **何时用 `restart`**：它会重新创建容器，因此会重新读取 `deploy/.env` 并重新渲染配置。`oac_handlers/` 或编排器代码打在镜像里，修改后要用 `restart --build [服务]` 才会生效，只执行 `restart` 仍然运行旧代码。
 - **活动会话保护**：`restart`、`start --build`、`stop`、`down` 会先读取编排器 `/readyz`，有活动会话时拒绝执行，加 `--force` 才继续（会中断通话）。`--dry-run` 只打印将执行的命令。
 - **等待就绪**：要求容器 `running` 且 `healthy`，编排器还要求 `/readyz` 为 `ok`。容器退出或反复重启时立即失败并打印最近 30 行日志，不会空等到超时（`--timeout` 默认 300 s，`--no-wait` 不等待）。
@@ -155,9 +180,17 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 | `DA_JWT_SECRET` / `DA_CLIENT_ACCESS_TOKENS` / `DA_INTERNAL_LLM_KEY` | 必填；用 `python3 -c "import secrets; print(secrets.token_urlsafe(48))"` 生成 |
 | `DA_LLM_PROVIDER` / `DA_VLM_PROVIDER` | `mock`（默认）、`openai`（任意 OpenAI 兼容端点：DashScope、OpenAI、本地 vLLM）或 `codex`（原型，见第 2 节） |
 | `DA_LLM_BASE_URL` / `DA_LLM_API_KEY` / `DA_LLM_MODEL` | 云 LLM 配置（VLM 同理） |
-| `DA_MAX_SESSIONS` | PoC 每张 GPU 1 个 LiteAvatar 会话 |
+| `DA_MAX_SESSIONS` | PoC 每张 GPU 1 个数字人会话 |
+| `DA_AVATAR_ENGINE` | `liteavatar`（默认）或 `flashhead-lite` |
+| `DA_FLASHHEAD_PHOTO` | FlashHead Lite 所用照片的宿主机路径，可用绝对路径或相对仓库根目录的路径 |
+| `DA_TTS_VOICE` | Edge TTS 音色，默认 `zh-CN-XiaoxiaoNeural`，可试听 `zh-CN-XiaoyiNeural` |
+| `DA_TTS_RATE` | 相对音色默认语速的有符号百分比，默认 `+0%`，可试 `+15%` |
+| `DA_TTS_PITCH` | 相对音色默认音高的有符号赫兹值，默认 `+0Hz`。`-10Hz` 降低音高，`+10Hz` 提高音高 |
+| `DA_TTS_SPLIT_ON_COMMAS` | 默认 `true`，逗号处即可开始合成。设为 `false` 时保留句内逗号，等到句末标点或回复结束再合成 |
 | `DA_ICE_SERVERS_JSON` / `DA_OAC_TURN_CONFIG_JSON` | 客户端与 OAC 两侧的 TURN 配置 |
 | `DA_TURN_*` | coturn 渲染参数，`DA_TURN_EXTERNAL_IP` 填公网 IP |
+
+**调整播报节奏**可在服务端的 `deploy/.env` 设置 `DA_TTS_RATE=+15%` 和 `DA_TTS_SPLIT_ON_COMMAS=false`。语速和音高传给合成服务，数字人引擎用合成后的音频生成口型。整句合成保留句内语调，也可能等更久才开始合成第一句。情感和说话风格需要支持风格控制的 TTS 后端。更新处理器代码时运行 `./simple_run.py restart --build oac`。之后仅修改这些配置时运行 `./simple_run.py restart oac`。
 
 桌面端只需 `VITE_ORCHESTRATOR_URL`（见 `apps/desktop/.env.example`）；访问令牌在应用设置中填写，不打包进应用。
 

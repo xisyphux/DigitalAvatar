@@ -1,5 +1,6 @@
-# OpenAvatarChat avatar engine image for DigitalAvatar: LiteAvatar + SenseVoice + Edge TTS +
-# Silero VAD only (not upstream's `install.py --all`), with the da_bridge handlers baked in.
+# syntax=docker/dockerfile:1.19
+# OpenAvatarChat avatar engine image for DigitalAvatar, with the da_bridge handlers baked in.
+# Default target: LiteAvatar + SenseVoice + Edge TTS + Silero VAD. FlashHead Lite is opt-in.
 #   - Python packages: deploy/docker/oac/requirements.lock.txt, a hashed freeze of the verified
 #     native venv (scripts/oac_lock_requirements.sh); torch 2.8.0+cu128 / onnxruntime-gpu 1.20.2.
 #   - OAC source: third_party/OpenAvatarChat at the commit pinned in third_party/LOCK.json.
@@ -7,12 +8,14 @@
 #     secrets. They are bind-mounted by deploy/docker-compose.yml.
 # Build from the repository root (context filtered by deploy/docker/oac.Dockerfile.dockerignore):
 #   docker build -f deploy/docker/oac.Dockerfile -t da-oac:dev .
+#   scripts/oac_setup_flashhead.sh
+#   docker build --target flashhead -f deploy/docker/oac.Dockerfile -t da-oac:flashhead-dev .
 ARG CUDA_BASE=nvidia/cuda:12.8.0-base-ubuntu24.04@sha256:e778509d37d66475120929671500377524f7278478ba08131b07ef3ffcc0dce0
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.10.9@sha256:10902f58a1606787602f303954cea099626a4adb02acbac4c69920fe9d278f82
 
 FROM ${UV_IMAGE} AS uv
 
-FROM ${CUDA_BASE}
+FROM ${CUDA_BASE} AS oac-base
 # Runtime user; match the owner of the bind-mounted models/resource dirs (they are written to on
 # first start when OAC downloads SenseVoice / avatar data from ModelScope).
 ARG DA_UID=1000
@@ -50,7 +53,7 @@ RUN missing="$(ldd /opt/oac/.venv/lib/python3.11/site-packages/onnxruntime/capi/
 
 COPY third_party/LOCK.json /opt/oac/LOCK.json
 COPY third_party/OpenAvatarChat/LICENSE /opt/oac/LICENSE
-COPY third_party/OpenAvatarChat/src /opt/oac/src
+COPY --exclude=handlers/avatar/flashhead/SoulX-FlashHead third_party/OpenAvatarChat/src /opt/oac/src
 COPY services/avatar-adapter/oac_handlers /opt/da/oac_handlers
 # - Mount points for the bind-mounted data, owned by the runtime user.
 # - Upstream SenseVoice unconditionally records the user's speech to <project>/dump_talk_audio.pcm;
@@ -77,3 +80,20 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=240s --retries=3 \
   CMD python -c "import ssl,sys,urllib.request as u; sys.exit(0 if u.urlopen('https://127.0.0.1:8282/openavatarchat/initconfig',timeout=4,context=ssl._create_unverified_context()).status==200 else 1)"
 ENTRYPOINT ["python", "src/demo.py"]
 CMD ["--config", "/opt/da/config/oac.yaml"]
+
+FROM oac-base AS flashhead
+USER root
+ENV UV_NO_SYNC=1
+COPY third_party/OpenAvatarChat/src/handlers/avatar/flashhead/SoulX-FlashHead/flash_head /opt/oac/src/handlers/avatar/flashhead/SoulX-FlashHead/flash_head
+COPY third_party/OpenAvatarChat/src/handlers/avatar/flashhead/SoulX-FlashHead/LICENSE /opt/oac/src/handlers/avatar/flashhead/SoulX-FlashHead/LICENSE
+COPY deploy/docker/oac/requirements.flashhead.lock.txt /tmp/requirements.flashhead.lock.txt
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,source=third_party/wheels,target=/opt/flashhead-wheels \
+    uv pip install --python /opt/oac/.venv/bin/python --only-binary :all: --require-hashes --no-deps --compile-bytecode \
+      -r /tmp/requirements.flashhead.lock.txt \
+ && uv pip check --python /opt/oac/.venv/bin/python \
+ && rm /tmp/requirements.flashhead.lock.txt
+LABEL org.opencontainers.image.description="OpenAvatarChat (FlashHead Lite route) for DigitalAvatar"
+USER oac
+
+FROM oac-base AS runtime

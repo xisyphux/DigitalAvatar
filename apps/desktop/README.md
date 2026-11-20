@@ -18,6 +18,12 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 
 快捷键：`←` / `→` 切换模式，`空格` 打断，`Esc` 关闭弹窗 / 面板。
 
+### 电子相册
+
+打开顶栏相册可导入本地 JPEG、PNG 或 WebP，选择当前照片，并设置轮播间隔。默认每 5 分钟切换一张。相册保存于当前客户端的 IndexedDB，可在空闲时全屏展示，打开相册或通话时暂停轮播。
+
+给授权单人照片打开「可对话角色」，然后从展示页发起会话。确认后客户端将照片缩小至长边最多 1024 像素，重新编码为 JPEG，并发送给当前配置的服务器。照片只保留在本次会话的服务端内存中。照片角色需要启用 [FlashHead Lite](../../docs/deployment.md#flashhead-lite可选)。相册同时提供服务端默认角色入口。
+
 ### 性能 HUD
 
 在设置中打开 HUD，会话进行时才会显示和采样。
@@ -31,7 +37,7 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 
 “轨道估计”的方法（[src/lib/avSync.ts](src/lib/avSync.ts)）：
 
-- 视频：用 `requestVideoFrameCallback` 截取嘴部区域，按帧的预计显示时间记录它与闭嘴参考图的差异。默认嘴部框适配 LiteAvatar 示例形象。
+- 视频：用 `requestVideoFrameCallback` 截取嘴部区域，按帧的预计显示时间记录它与闭嘴参考图的差异。默认嘴部框适配 890×1920 的 LiteAvatar 示例形象。FlashHead 的方形画面显示“—”，WebRTC 缓冲诊断仍可用。
 - 音频：用独立 AudioContext 分支采样接收音轨的音量包络。它不经过播放器的实际音频输出路径，不能用这个 AudioContext 的输出时延校正扬声器时间。
 - 每 2 s 对最近 8 s 的两条序列做一次互相关，HUD 显示最近 5 次结果的中位数。
 - 有效语音占比不足 20%、相关系数低于 0.3、或者采样存在超过 160 ms 的缺口时，显示“—”并清除旧估计。视频静止/停止更新不能被显示成“同步”。

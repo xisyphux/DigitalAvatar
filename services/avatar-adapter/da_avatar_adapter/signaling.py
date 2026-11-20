@@ -9,10 +9,21 @@ Why proxy instead of letting clients hit OAC directly?
 
 from __future__ import annotations
 
+import contextlib
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+PORTRAIT_CONTENT_TYPES = frozenset({"image/jpeg", "image/png"})
+MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class AvatarPortrait:
+    content_type: str
+    data: bytes
 
 
 class AvatarEngineError(Exception):
@@ -62,10 +73,44 @@ class SignalingRequest(BaseModel):
 
 class OacSignalingClient:
     def __init__(self, base_url: str, *, verify_tls: bool = True, timeout_s: float = 10.0,
+                 internal_key: str = "",
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/"), verify=verify_tls, timeout=timeout_s, transport=transport
         )
+        self._portrait_auth = {"Authorization": f"Bearer {internal_key}"}
+
+    async def forward_portrait_offer(
+        self, webrtc_id: str, request: SignalingRequest, portrait: AvatarPortrait,
+    ) -> dict[str, Any]:
+        """Stage the portrait for this exact peer before forwarding the offer."""
+        path = f"/internal/v1/portraits/{webrtc_id}"
+        try:
+            response = await self._client.put(
+                path, headers={**self._portrait_auth, "Content-Type": portrait.content_type},
+                content=portrait.data,
+            )
+        except httpx.HTTPError as exc:
+            # Each unconsumed stage has its own TTL, including when the PUT response is lost.
+            raise AvatarEngineError("PORTRAIT_ENGINE_UNREACHABLE") from exc
+        if response.status_code == 404:
+            raise AvatarEngineError("PORTRAIT_AVATAR_UNAVAILABLE", status_code=409)
+        if response.status_code in (400, 413, 415, 422):
+            raise AvatarEngineError("INVALID_AVATAR_PORTRAIT", status_code=422)
+        if response.status_code in (409, 429):
+            raise AvatarEngineError("AVATAR_PORTRAIT_BUSY", status_code=409)
+        if response.status_code != 204:
+            raise AvatarEngineError("PORTRAIT_ENGINE_UNREACHABLE")
+
+        forwarded = False
+        try:
+            result = await self.forward(webrtc_id, request)
+            forwarded = True
+            return result
+        finally:
+            if not forwarded:
+                with contextlib.suppress(httpx.HTTPError):
+                    await self._client.delete(path, headers=self._portrait_auth, timeout=2.0)
 
     async def forward(self, webrtc_id: str, request: SignalingRequest) -> dict[str, Any]:
         """Forward to OAC using ``webrtc_id`` (already authorized by the caller)."""

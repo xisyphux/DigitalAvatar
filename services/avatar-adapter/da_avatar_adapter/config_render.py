@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,11 @@ OAC_HANDLERS_DIR = PACKAGE_ROOT / "oac_handlers"
 DEFAULT_TEMPLATE = "oac_liteavatar_edgetts.yaml"
 BRIDGE_HANDLER = "LLMOrchestratorBridge"
 RTC_SERVER_ICE_HANDLER = "da_bridge/client_handler_rtc_server_ice"
+AVATAR_ENGINES = ("liteavatar", "flashhead-lite")
+DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
+DEFAULT_TTS_RATE = "+0%"
+DEFAULT_TTS_PITCH = "+0Hz"
+DEFAULT_TTS_SPLIT_ON_COMMAS = True
 
 
 class ConfigRenderError(ValueError):
@@ -38,10 +44,15 @@ class RenderOptions:
     avatar_name: str = "20250408/sample_data"
     fps: int = 25
     use_gpu: bool = True
-    tts_voice: str = "zh-CN-XiaoxiaoNeural"
+    tts_voice: str = DEFAULT_TTS_VOICE
     system_prompt: str | None = None
     turn_config: dict[str, Any] | None = None
     handlers_dir: Path = field(default_factory=lambda: OAC_HANDLERS_DIR)
+    tts_rate: str = DEFAULT_TTS_RATE
+    tts_split_on_commas: bool = DEFAULT_TTS_SPLIT_ON_COMMAS
+    tts_pitch: str = DEFAULT_TTS_PITCH
+    avatar_engine: str = "liteavatar"
+    avatar_image: str | None = None
 
 
 def load_template(name: str = DEFAULT_TEMPLATE) -> dict[str, Any]:
@@ -61,6 +72,17 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
         raise ConfigRenderError("fps must be between 1 and 60")
     if not options.orchestrator_llm_url.startswith(("http://", "https://")):
         raise ConfigRenderError("orchestrator_llm_url must be an http(s) URL")
+    if re.fullmatch(r"[+-][0-9]+%", options.tts_rate) is None:
+        raise ConfigRenderError("TTS rate (--rate or DA_TTS_RATE) must be a signed percentage such as +15%")
+    if re.fullmatch(r"[+-][0-9]+Hz", options.tts_pitch) is None:
+        raise ConfigRenderError("TTS pitch (--pitch or DA_TTS_PITCH) must be signed hertz such as +10Hz")
+    if options.avatar_engine not in AVATAR_ENGINES:
+        raise ConfigRenderError(f"avatar_engine must be one of {', '.join(AVATAR_ENGINES)}")
+    if options.avatar_engine == "flashhead-lite":
+        if options.avatar_image is None or not options.avatar_image.strip():
+            raise ConfigRenderError("FlashHead Lite requires --avatar-image")
+        if not options.use_gpu or options.concurrent_limit != 1 or options.fps != 25:
+            raise ConfigRenderError("FlashHead Lite requires one GPU session at 25 fps")
 
     cfg = copy.deepcopy(template)
     root = cfg["default"]
@@ -100,12 +122,25 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
         # Upstream only hands turn_config to the browser; the server-side aiortc peer needs it explicitly.
         rtc["server_ice_servers"] = [dict(options.turn_config)] if options.turn_config else []
 
-    avatar = handlers.get("LiteAvatar")
-    if isinstance(avatar, dict):
-        avatar.update(avatar_name=options.avatar_name, fps=options.fps, use_gpu=options.use_gpu)
+    if options.avatar_engine == "flashhead-lite":
+        rtc["session_portraits"] = True
+        handlers.pop("LiteAvatar", None)
+        handlers["FlashHead"] = {
+            "module": "da_bridge/avatar_handler_flashhead",
+            "model_type": "lite",
+            "cond_image_path": options.avatar_image,
+            "fps": options.fps,
+            "use_face_crop": False,
+            "session_portraits": True,
+        }
+    else:
+        avatar = handlers.get("LiteAvatar")
+        if isinstance(avatar, dict):
+            avatar.update(avatar_name=options.avatar_name, fps=options.fps, use_gpu=options.use_gpu)
     tts = handlers.get("Edge_TTS")
     if isinstance(tts, dict):
-        tts["voice"] = options.tts_voice
+        tts.update(voice=options.tts_voice, rate=options.tts_rate, pitch=options.tts_pitch,
+                   split_on_commas=options.tts_split_on_commas)
     return cfg
 
 

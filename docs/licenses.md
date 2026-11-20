@@ -35,6 +35,7 @@
 | --- | --- | --- | --- |
 | SenseVoiceSmall（`iic/SenseVoiceSmall`） | ModelScope | 模型卡标注 Apache License 2.0 | 已下载（约 0.9 GB） |
 | LiteAvatar 权重与示例形象 `20250408/sample_data` | ModelScope（OAC 下载脚本） | **待核验**：需确认形象素材的肖像与商用授权 | 已下载，仅用于 PoC |
+| FlashHead Lite DiT、LTX VAE 与 wav2vec2 | [FlashHead 组件许可](https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B#component-licenses) | DiT 和 wav2vec2 为 Apache-2.0，LTX VAE 为 Open‑RAIL‑M | 官方示例图用于本机验证。部署自定义照片需获得肖像授权，分发前核查各组件条款 |
 | MediaPipe `.task` 模型 | Google | Apache-2.0（以模型卡为准） | 客户端运行时下载 |
 | 本地 LLM（可选） | — | 视所选模型 | 未下载 |
 

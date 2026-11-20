@@ -10,7 +10,12 @@ import sys
 from pathlib import Path
 
 from da_avatar_adapter.config_render import (
+    AVATAR_ENGINES,
     DEFAULT_TEMPLATE,
+    DEFAULT_TTS_PITCH,
+    DEFAULT_TTS_RATE,
+    DEFAULT_TTS_SPLIT_ON_COMMAS,
+    DEFAULT_TTS_VOICE,
     OAC_HANDLERS_DIR,
     ConfigRenderError,
     RenderOptions,
@@ -24,6 +29,12 @@ from da_avatar_adapter.signaling import OacSignalingClient
 
 def _render(args: argparse.Namespace) -> int:
     try:
+        split_on_commas = args.split_on_commas
+        if split_on_commas is None:
+            env_value = os.environ.get("DA_TTS_SPLIT_ON_COMMAS", str(DEFAULT_TTS_SPLIT_ON_COMMAS)).strip().lower()
+            if env_value not in ("true", "false"):
+                raise ConfigRenderError("DA_TTS_SPLIT_ON_COMMAS must be true or false")
+            split_on_commas = env_value == "true"
         options = RenderOptions(
             orchestrator_llm_url=args.llm_url,
             host=args.host,
@@ -31,9 +42,14 @@ def _render(args: argparse.Namespace) -> int:
             concurrent_limit=args.concurrent_limit,
             connection_ttl_s=args.connection_ttl,
             avatar_name=args.avatar_name,
+            avatar_engine=args.avatar_engine,
+            avatar_image=args.avatar_image,
             fps=args.fps,
             use_gpu=not args.cpu,
             tts_voice=args.voice,
+            tts_rate=args.rate,
+            tts_pitch=args.pitch,
+            tts_split_on_commas=split_on_commas,
             system_prompt=args.system_prompt,
             turn_config=parse_turn_config(os.environ.get("DA_OAC_TURN_CONFIG_JSON")),
             handlers_dir=Path(args.handlers_dir) if args.handlers_dir else OAC_HANDLERS_DIR,
@@ -76,8 +92,17 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--concurrent-limit", type=int, default=1)
     r.add_argument("--connection-ttl", type=int, default=900)
     r.add_argument("--avatar-name", default="20250408/sample_data")
+    r.add_argument("--avatar-engine", choices=AVATAR_ENGINES, default="liteavatar")
+    r.add_argument("--avatar-image", help="conditioning photo path as seen by the FlashHead Lite process")
     r.add_argument("--fps", type=int, default=25)
-    r.add_argument("--voice", default="zh-CN-XiaoxiaoNeural")
+    r.add_argument("--voice", default=os.environ.get("DA_TTS_VOICE", DEFAULT_TTS_VOICE),
+                   help="Edge TTS voice (DA_TTS_VOICE)")
+    r.add_argument("--rate", default=os.environ.get("DA_TTS_RATE", DEFAULT_TTS_RATE),
+                   help="Edge TTS speaking rate as a signed percentage (DA_TTS_RATE)")
+    r.add_argument("--pitch", default=os.environ.get("DA_TTS_PITCH", DEFAULT_TTS_PITCH),
+                   help="Edge TTS pitch shift in signed hertz (DA_TTS_PITCH)")
+    r.add_argument("--split-on-commas", action=argparse.BooleanOptionalAction,
+                   help="synthesize each comma-separated clause separately (DA_TTS_SPLIT_ON_COMMAS)")
     r.add_argument("--system-prompt", default=None)
     r.add_argument("--cpu", action="store_true", help="run LiteAvatar on CPU")
     r.add_argument("--handlers-dir", default=None,

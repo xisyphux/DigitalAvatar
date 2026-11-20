@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from da_avatar_adapter.signaling import AvatarPortrait
 from da_protocol import models as m
 from pydantic import BaseModel
 
@@ -94,6 +95,11 @@ class Session:
         self.expires_at_ms = self.created_at_ms + settings.session_ttl_s * 1000
         self.last_activity_mono = time.monotonic()
         self.closed = False
+
+        # A portrait belongs to this conversation and is reused on WebRTC reconnects.
+        self.avatar_portrait: AvatarPortrait | None = None
+        self.avatar_offer_started = False
+        self.avatar_lock = asyncio.Lock()
 
         self.consent = m.ConsentState(
             camera_upload=consent.camera_upload, microphone=consent.microphone, updated_at_ms=self.created_at_ms
@@ -384,6 +390,7 @@ class Session:
     async def close(self, reason: m.CloseReason) -> None:
         if self.closed:
             return
+        self.avatar_portrait = None
         self.interrupt()
         conn = self.connection
         if conn is not None:

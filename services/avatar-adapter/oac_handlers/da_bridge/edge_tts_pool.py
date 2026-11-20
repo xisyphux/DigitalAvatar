@@ -98,11 +98,12 @@ def config_message() -> str:
 
 
 class EdgeTTSPool:
-    def __init__(self, voice: str, *, connect: Optional[Connect] = None, max_idle: int = 3, warm: int = 1,
+    def __init__(self, voice: str, *, rate: str = "+0%", pitch: str = "+0Hz", connect: Optional[Connect] = None,
+                 max_idle: int = 3, warm: int = 1,
                  keepalive_s: float = 8.0, stale_s: float = 15.0, max_age_s: float = 300.0,
                  request_timeout_s: float = 20.0, tick_s: float = 2.0, warm_retry_s: float = 10.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
-        self._config = TTSConfig(voice, "+0%", "+0%", "+0Hz", "SentenceBoundary")
+        self._config = TTSConfig(voice, rate, "+0%", pitch, "SentenceBoundary")
         self._connect_impl = connect
         self._max_idle = max_idle
         self._warm = warm

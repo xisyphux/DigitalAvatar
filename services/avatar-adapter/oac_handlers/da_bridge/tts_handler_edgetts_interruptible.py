@@ -54,7 +54,10 @@ from da_bridge.edge_tts_pool import EdgeTTSPool
 
 _MAX_DROPPED = 64
 _SYNTH_WORKERS = 3
-_SENTENCE_SPLIT = re.compile(r"(?<=[,.~!?，。！？])")
+_CLAUSE_SPLIT = re.compile(r"(?<=[,.~!?，。！？])")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?。！？])")
+_DEFAULT_RATE = "+0%"
+_DEFAULT_PITCH = "+0Hz"
 _END_OF_SPEECH = np.zeros(shape=(1, 240), dtype=np.float32)
 
 
@@ -181,6 +184,9 @@ class _SpeechPipeline:
 
 
 class TTSInterruptibleConfig(_upstream_tts.TTSConfig):
+    rate: str = Field(default=_DEFAULT_RATE, pattern=r"^[+-][0-9]+%$", description="Edge TTS speaking rate.")
+    pitch: str = Field(default=_DEFAULT_PITCH, pattern=r"^[+-][0-9]+Hz$", description="Edge TTS pitch shift.")
+    split_on_commas: bool = Field(default=True, description="Synthesize individual clauses for faster speech onset.")
     persistent_connections: bool = Field(
         default=True, description="Reuse Edge TTS websockets (keeps one warm while a session is active).")
 
@@ -189,6 +195,9 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
     def __init__(self) -> None:
         super().__init__()
         self.da_pool: Optional[EdgeTTSPool] = None
+        self.rate = _DEFAULT_RATE
+        self.pitch = _DEFAULT_PITCH
+        self.speech_split = _CLAUSE_SPLIT
 
     def get_handler_info(self):
         info = super().get_handler_info()
@@ -197,11 +206,14 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
 
     def load(self, engine_config, handler_config=None):
         super().load(engine_config, handler_config)
+        self.rate = getattr(handler_config, "rate", _DEFAULT_RATE)
+        self.pitch = getattr(handler_config, "pitch", _DEFAULT_PITCH)
+        self.speech_split = _CLAUSE_SPLIT if getattr(handler_config, "split_on_commas", True) else _SENTENCE_SPLIT
         if self.da_pool is not None:
             self.da_pool.close()
             self.da_pool = None
         if getattr(handler_config, "persistent_connections", True):
-            self.da_pool = EdgeTTSPool(self.voice)
+            self.da_pool = EdgeTTSPool(self.voice, rate=self.rate, pitch=self.pitch)
         # The first MP3 decode in a process costs ~0.5 s (codec/library init); pay it before the first reply.
         threading.Thread(target=self._warm_up, name="da-tts-warmup", daemon=True).start()
 
@@ -261,7 +273,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             data = self.da_pool.synthesize(text)
         else:
             data = b""
-            for chunk in edge_tts.Communicate(text, self.voice).stream_sync():
+            for chunk in edge_tts.Communicate(text, self.voice, rate=self.rate, pitch=self.pitch).stream_sync():
                 if chunk["type"] == "audio":
                     data += chunk["data"]
         return librosa.load(io.BytesIO(data), sr=None)[0][np.newaxis, ...]
@@ -292,7 +304,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             context.input_text += self.filter_text(re.sub(r"<\|.*?\|>", "", text))
 
         text_end = inputs.is_last_data or inputs.data.get_meta("avatar_text_end", False)
-        sentences = _SENTENCE_SPLIT.split(context.input_text)
+        sentences = self.speech_split.split(context.input_text)
         if text_end:
             logger.info("last sentence" + sentences[-1])
             context.input_text = ""

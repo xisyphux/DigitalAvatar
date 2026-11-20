@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from da_avatar_adapter import AvatarEngineError, OacSignalingClient, SignalingRequest
+from da_avatar_adapter.signaling import MAX_PORTRAIT_BYTES, PORTRAIT_CONTENT_TYPES, AvatarPortrait
 from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Query, Request, WebSocket
 from fastapi.responses import PlainTextResponse
@@ -21,14 +22,14 @@ from da_orchestrator.ws import ControlChannel
 log = logging.getLogger(__name__)
 
 # fastrtc refuses a webrtc_id that is still registered, so reconnects use "<session_id>-<suffix>".
-_WEBRTC_SUFFIX_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
+_WEBRTC_SUFFIX_RE = re.compile(r"[A-Za-z0-9]{1,16}")
 
 
 def authorize_webrtc_id(session_id: str, requested: str | None) -> str:
     if requested is None or requested == session_id:
         return session_id
     prefix = session_id + "-"
-    if requested.startswith(prefix) and _WEBRTC_SUFFIX_RE.match(requested[len(prefix):]):
+    if requested.startswith(prefix) and _WEBRTC_SUFFIX_RE.fullmatch(requested[len(prefix):]):
         return requested
     raise HTTPException(status_code=403, detail="WEBRTC_ID_NOT_ALLOWED")
 
@@ -117,6 +118,32 @@ class Api:
             if not await self.manager.delete(session_id, m.CloseReason.DELETED):
                 raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
 
+        @router.put("/v1/sessions/{session_id}/avatar/portrait", status_code=204)
+        async def set_avatar_portrait(session_id: str, request: Request,
+                                      authorization: str | None = Header(default=None)) -> None:
+            self._session_claims(authorization, session_id)
+            session = self.manager.get(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+            content_type = request.headers.get("content-type", "").lower()
+            if content_type not in PORTRAIT_CONTENT_TYPES:
+                raise HTTPException(status_code=415, detail="INVALID_AVATAR_PORTRAIT")
+            async with session.avatar_lock:
+                if session.avatar_offer_started:
+                    raise HTTPException(status_code=409, detail="AVATAR_OFFER_ALREADY_STARTED")
+                body = bytearray()
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > MAX_PORTRAIT_BYTES:
+                        raise HTTPException(status_code=413, detail="AVATAR_PORTRAIT_TOO_LARGE")
+                    body.extend(chunk)
+                expected = b"\x89PNG\r\n\x1a\n" if content_type == "image/png" else b"\xff\xd8\xff"
+                if not body.startswith(expected):
+                    raise HTTPException(status_code=422, detail="INVALID_AVATAR_PORTRAIT")
+                if self.manager.get(session_id) is not session:
+                    raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+                session.avatar_portrait = AvatarPortrait(content_type, bytes(body))
+                session.touch()
+
         @router.post("/v1/sessions/{session_id}/avatar/offer")
         async def avatar_signaling(session_id: str, request: Request,
                                    authorization: str | None = Header(default=None)) -> dict[str, Any]:
@@ -136,7 +163,18 @@ class Api:
             webrtc_id = authorize_webrtc_id(session.id, parsed.webrtc_id)
             session.touch()
             try:
-                result = await self.signaling.forward(webrtc_id, parsed)
+                if parsed.kind == "offer":
+                    async with session.avatar_lock:
+                        if self.manager.get(session_id) is not session:
+                            raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+                        session.avatar_offer_started = True
+                        if session.avatar_portrait is not None:
+                            result = await self.signaling.forward_portrait_offer(webrtc_id, parsed,
+                                                                                session.avatar_portrait)
+                        else:
+                            result = await self.signaling.forward(webrtc_id, parsed)
+                else:
+                    result = await self.signaling.forward(webrtc_id, parsed)
             except AvatarEngineError as exc:
                 self.metrics.inc("avatar_signaling_failures_total")
                 log.warning("avatar signaling failed", extra={"session_id": session.id, "error": str(exc)})

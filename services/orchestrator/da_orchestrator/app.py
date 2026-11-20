@@ -45,7 +45,8 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
     llm = llm or build_llm(settings)
     vlm = vlm or build_vlm(settings, llm)
     signaling = signaling or OacSignalingClient(
-        settings.oac_base_url, verify_tls=settings.oac_verify_tls, timeout_s=settings.oac_request_timeout_s
+        settings.oac_base_url, verify_tls=settings.oac_verify_tls, timeout_s=settings.oac_request_timeout_s,
+        internal_key=settings.internal_llm_key.get_secret_value(),
     )
     control = ControlChannel(settings, manager, auth, metrics)
     api = Api(settings, manager, auth, metrics, control, signaling)
@@ -70,7 +71,7 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         allow_credentials=False,
     )
