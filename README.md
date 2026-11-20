@@ -112,6 +112,7 @@ flowchart TB
 .
 ├── README.md
 ├── AGENTS.md
+├── simple_run.py          # 服务入口：启动 / 重启 / 停止 / 监控 Docker 服务栈
 ├── apps/
 │   └── desktop/           # Electron + React 客户端
 ├── services/
@@ -129,6 +130,7 @@ flowchart TB
 │   ├── benchmarks/
 │   └── decisions/
 ├── scripts/               # 拉取上游、安装、运行、GPU 冒烟
+├── tests/                 # 仓库级测试（目前覆盖 simple_run.py）
 └── third_party/           # 上游项目（按 LOCK.json 锁定版本拉取，不入库）
 ```
 
@@ -138,14 +140,14 @@ flowchart TB
 
 ```bash
 # Python：协议、编排器、适配层（需 uv）
-uv sync && uv run pytest -q && uv run ruff check . && uv run mypy packages/protocol/python/da_protocol services/orchestrator/da_orchestrator services/avatar-adapter/da_avatar_adapter
+uv sync && uv run pytest -q && uv run ruff check . && uv run mypy packages/protocol/python/da_protocol services/orchestrator/da_orchestrator services/avatar-adapter/da_avatar_adapter simple_run.py
 # TypeScript：协议类型、感知库、桌面端（需 Node ≥ 22.12）
 npm install && npm test && npm run typecheck && npm run build
 # 桌面端开发模式（Vite + Electron 窗口；打包与远程连接见 apps/desktop/README.md）
 npm run electron:dev -w apps/desktop
 ```
 
-服务端（OAC + 编排器）的拉取、安装、启动与 Compose 部署见 [部署指南](docs/deployment.md)。推荐用容器方式：`scripts/compose_up.sh --build`。没有 LLM API Key 时可先用 Codex CLI 做原型，见部署指南第 2、3 节。协议见 [docs/architecture/protocol.md](docs/architecture/protocol.md)；第三方许可见 [docs/licenses.md](docs/licenses.md)。
+服务端（OAC + 编排器）的拉取、安装、启动与 Compose 部署见 [部署指南](docs/deployment.md)。推荐用容器方式：`scripts/compose_up.sh --build`；日常启停和监控用 `./simple_run.py status`、`./simple_run.py restart [--build] [oac]`、`./simple_run.py logs -f oac`（见部署指南第 3 节）。没有 LLM API Key 时可先用 Codex CLI 做原型，见部署指南第 2、3 节。协议见 [docs/architecture/protocol.md](docs/architecture/protocol.md)；第三方许可见 [docs/licenses.md](docs/licenses.md)。
 
 ## 核心事件协议（草案）
 

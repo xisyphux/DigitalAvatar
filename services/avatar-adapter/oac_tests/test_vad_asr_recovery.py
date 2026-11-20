@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -58,6 +60,16 @@ def test_vad_subscribes_to_empty_asr_events() -> None:
         ChatSignalSourceType.HANDLER,
         ChatDataType.HUMAN_AUDIO,
     ) in detail.signal_filters
+
+
+def test_vad_adapter_still_loads_the_upstream_silero_model_after_oac_registration() -> None:
+    handler = HandlerAudioVADASRRecovery()
+    # HandlerManager.register_handler 以“定义 handler 类的模块所在目录”作为 handler_root。
+    handler.handler_root = os.path.split(inspect.getmodule(type(handler)).__file__)[0]
+
+    handler.load(None)
+
+    assert handler.model is not None
 
 
 @pytest.mark.parametrize(

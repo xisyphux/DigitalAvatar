@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""DigitalAvatar 服务入口：启动 / 重启 / 停止 / 监控 Docker Compose 服务栈（oac + orchestrator）。
+
+只依赖 Python 标准库，用系统 python3 即可运行（不需要 uv）。
+
+    ./simple_run.py status                  # 容器状态 + 编排器 /readyz + GPU 显存（--watch 持续刷新）
+    ./simple_run.py start [--build]         # 渲染配置并启动，等待就绪
+    ./simple_run.py restart [--build] [oac] # 重新创建并重启；不带服务名则重启全部
+    ./simple_run.py logs -f oac             # 跟随日志（-n 行数、--since 10m）
+    ./simple_run.py stop | down             # 停止 / 停止并删除容器
+
+start / restart 复用 scripts/compose_up.sh：渲染 OAC 配置、检查权重与证书、按 provider 叠加 Codex
+overlay，--build 时先拉取锁定的 OAC 源码。restart 会重新创建容器，因此会重新读取 deploy/.env 和
+渲染后的配置。其余命令按 Compose 项目名 `digital-avatar` 操作已有容器，不依赖 .env 是否有效。
+重启 / 停止前读取编排器 /readyz，存在活动会话时拒绝执行，加 --force 才继续；--dry-run 只打印命令。
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent
+PROJECT = "digital-avatar"  # deploy/docker-compose.yml 顶层的 `name:`
+SERVICES = ("oac", "orchestrator")  # 编排器 depends_on OAC
+DEFAULT_PORT = 8100
+POLL_INTERVAL_S = 2.0
+# 容器已崩溃或不存在：继续等待没有意义，直接报错并给出日志。
+FAILED_STATES = frozenset({"exited", "dead", "restarting", "missing"})
+
+
+class SimpleRunError(Exception):
+    """预期内的失败：只向用户显示消息，不打印 traceback。"""
+
+
+# --------------------------------------------------------------------------- 配置
+
+
+def parse_env_file(text: str) -> dict[str, str]:
+    """解析 KEY=VALUE（支持引号、export 前缀和行尾 ` # 注释`）；只做文本解析，不执行任何内容。"""
+    values: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip()
+        if value[:1] in ("'", '"'):
+            end = value.find(value[0], 1)
+            value = value[1:end] if end > 0 else value[1:]
+        else:
+            value = value.split(" #", 1)[0].rstrip()
+        values[key.strip().removeprefix("export ").strip()] = value
+    return values
+
+
+@dataclass(frozen=True)
+class Context:
+    root: Path
+    env: Mapping[str, str]  # deploy/.env；只用于读取端口和展示非敏感配置，不会输出密钥
+    dry_run: bool = False
+
+    @property
+    def env_file(self) -> Path:
+        return self.root / "deploy" / ".env"
+
+    @property
+    def port(self) -> int:
+        try:
+            return int(self.env.get("DA_PORT") or DEFAULT_PORT)
+        except ValueError:
+            return DEFAULT_PORT
+
+
+def load_env(root: Path) -> dict[str, str]:
+    try:
+        return parse_env_file((root / "deploy" / ".env").read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+
+
+# --------------------------------------------------------------------------- 外部命令
+
+
+def say(message: str = "") -> None:
+    print(message, flush=True)
+
+
+def warn(message: str) -> None:
+    print(f"⚠ {message}", file=sys.stderr, flush=True)
+
+
+def fail(message: str) -> None:
+    print(f"✘ {message}", file=sys.stderr, flush=True)
+
+
+def compose(*args: str) -> list[str]:
+    """按项目名操作已有容器；不读取 compose 文件，因此 .env 损坏时仍可查看状态和日志。"""
+    return ["docker", "compose", "-p", PROJECT, *args]
+
+
+def run_streaming(cmd: Sequence[str], *, cwd: Path | None = None) -> int:
+    try:
+        return subprocess.run(list(cmd), cwd=cwd, check=False).returncode
+    except FileNotFoundError as exc:
+        raise SimpleRunError(f"找不到命令: {cmd[0]}") from exc
+
+
+def capture(cmd: Sequence[str], *, timeout: float = 30.0) -> tuple[int, str, str]:
+    try:
+        done = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout, check=False)
+    except FileNotFoundError as exc:
+        raise SimpleRunError(f"找不到命令: {cmd[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise SimpleRunError(f"命令超时（{timeout:g}s）: {shlex.join(cmd[:4])}") from exc
+    return done.returncode, done.stdout, done.stderr
+
+
+def step(ctx: Context, cmd: Sequence[str]) -> int:
+    """打印并执行一条会改变状态的命令；--dry-run 时只打印。"""
+    say(f"{'[dry-run] ' if ctx.dry_run else ''}$ {shlex.join(cmd)}")
+    return 0 if ctx.dry_run else run_streaming(cmd, cwd=ctx.root)
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def fetch_readyz(port: int, timeout: float = 3.0) -> dict[str, Any] | None:
+    """读取编排器 /readyz；不可达或响应异常时返回 None。直连本机，不经过 http_proxy。"""
+    try:
+        with _NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/readyz", timeout=timeout) as resp:
+            data = json.load(resp)
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+# --------------------------------------------------------------------------- 状态采集
+
+
+@dataclass(frozen=True)
+class ServiceStatus:
+    service: str
+    state: str  # running / exited / restarting / missing ...
+    health: str  # healthy / unhealthy / starting；没有健康检查时为空
+    status: str  # docker 的可读状态，例如 "Up 5 minutes (healthy)"
+    image: str
+    container: str
+
+    @classmethod
+    def missing(cls, service: str) -> ServiceStatus:
+        return cls(service, "missing", "", "未创建", "", "")
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "running" and self.health in ("", "healthy")
+
+    @property
+    def label(self) -> str:
+        return f"{self.state}/{self.health}" if self.health else self.state
+
+
+@dataclass(frozen=True)
+class GpuInfo:
+    index: int
+    name: str
+    memory_used_mib: int
+    memory_total_mib: int
+    utilization_pct: int
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    services: list[ServiceStatus]
+    readyz: dict[str, Any] | None
+    gpus: list[GpuInfo]
+
+    @property
+    def ready(self) -> bool:
+        return self.readyz is not None and self.readyz.get("status") == "ok"
+
+    @property
+    def ok(self) -> bool:
+        return all(s.ok for s in self.services) and self.ready
+
+    def by_name(self) -> dict[str, ServiceStatus]:
+        return {s.service: s for s in self.services}
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "services": [{**asdict(s), "ok": s.ok} for s in self.services],
+            "readyz": self.readyz,
+            "gpus": [asdict(g) for g in self.gpus],
+        }
+
+
+def parse_ps_json(text: str) -> list[dict[str, Any]]:
+    """兼容 `docker compose ps --format json` 的 JSON 数组与逐行 JSON 两种输出。"""
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        if text.startswith("["):
+            rows = json.loads(text)
+        else:
+            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    except json.JSONDecodeError as exc:
+        raise SimpleRunError(f"无法解析 docker compose ps 的输出: {exc}") from exc
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def list_services() -> list[ServiceStatus]:
+    rc, out, err = capture(compose("ps", "-a", "--format", "json"))
+    if rc != 0:
+        raise SimpleRunError(f"docker compose ps 失败: {(err or out).strip()}")
+    found: dict[str, ServiceStatus] = {}
+    for row in parse_ps_json(out):
+        name = str(row.get("Service") or "")
+        if name not in SERVICES:
+            continue
+        item = ServiceStatus(
+            name,
+            str(row.get("State") or ""),
+            str(row.get("Health") or ""),
+            str(row.get("Status") or ""),
+            str(row.get("Image") or ""),
+            str(row.get("Name") or ""),
+        )
+        # 重建过程中可能短暂出现旧容器；优先采用运行中的那个。
+        if name not in found or item.state == "running":
+            found[name] = item
+    return [found.get(name) or ServiceStatus.missing(name) for name in SERVICES]
+
+
+def query_gpus() -> list[GpuInfo]:
+    """用 nvidia-smi 读取每张卡的显存与利用率；没有 nvidia-smi 或失败时返回空列表。"""
+    query = "--query-gpu=index,name,memory.used,memory.total,utilization.gpu"
+    try:
+        rc, out, _ = capture(["nvidia-smi", query, "--format=csv,noheader,nounits"], timeout=5.0)
+    except SimpleRunError:
+        return []
+    if rc != 0:
+        return []
+    gpus: list[GpuInfo] = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != 5:
+            continue
+        try:
+            gpus.append(GpuInfo(int(parts[0]), parts[1], int(parts[2]), int(parts[3]), int(parts[4])))
+        except ValueError:
+            continue
+    return gpus
+
+
+def take_snapshot(ctx: Context, *, gpus: bool = True) -> Snapshot:
+    return Snapshot(list_services(), fetch_readyz(ctx.port), query_gpus() if gpus else [])
+
+
+# --------------------------------------------------------------------------- 展示
+
+
+class Painter:
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = enabled
+
+    def __call__(self, text: str, code: str) -> str:
+        return f"\033[{code}m{text}\033[0m" if self.enabled else text
+
+
+GREEN, YELLOW, RED, BOLD, DIM = "32", "33", "31", "1", "2"
+
+
+def describe_readyz(ready: dict[str, Any] | None, port: int) -> str:
+    if ready is None:
+        return f"不可达（http://127.0.0.1:{port}/readyz 无响应）"
+    engine = ready.get("avatar_engine")
+    engine_ok = isinstance(engine, dict) and bool(engine.get("ok"))
+    return (
+        f"{ready.get('status', '?')} · 数字人引擎 {'ok' if engine_ok else '不可达'}"
+        f" · 会话 {ready.get('sessions', '?')}/{ready.get('max_sessions', '?')}"
+    )
+
+
+def format_status(ctx: Context, snap: Snapshot, *, color: bool) -> str:
+    paint = Painter(color)
+    lines = [paint(f"DigitalAvatar 服务状态  {datetime.now():%Y-%m-%d %H:%M:%S}", BOLD)]
+    providers = (("LLM", "DA_LLM_PROVIDER"), ("VLM", "DA_VLM_PROVIDER"))
+    info = [f"{label}={ctx.env[key]}" for label, key in providers if ctx.env.get(key)]
+    if ctx.env.get("DA_PUBLIC_BASE_URL"):
+        info.append(f"客户端入口 {ctx.env['DA_PUBLIC_BASE_URL']}")
+    if info:
+        lines.append("配置  " + "  ".join(info))
+    lines.append("")
+
+    header = ("SERVICE", "STATE", "HEALTH", "STATUS", "IMAGE")
+    rows = [(s.service, s.state, s.health or "-", s.status or "-", s.image or "-") for s in snap.services]
+    widths = [max(len(row[i]) for row in (header, *rows)) for i in range(len(header))]
+    lines.append(("  " + paint("  ".join(h.ljust(w) for h, w in zip(header, widths, strict=True)), DIM)).rstrip())
+    health_colors = {"healthy": GREEN, "starting": YELLOW, "unhealthy": RED, "-": DIM}
+    for svc, row in zip(snap.services, rows, strict=True):
+        cells = [cell.ljust(w) for cell, w in zip(row, widths, strict=True)]
+        cells[1] = paint(cells[1], GREEN if svc.state == "running" else RED)
+        cells[2] = paint(cells[2], health_colors.get(row[2], RED))
+        lines.append(("  " + "  ".join(cells)).rstrip())
+    lines.append("")
+
+    lines.append("就绪  " + paint(describe_readyz(snap.readyz, ctx.port), GREEN if snap.ready else YELLOW))
+    for gpu in snap.gpus:
+        name = gpu.name.removeprefix("NVIDIA ").removeprefix("GeForce ")
+        used, total = gpu.memory_used_mib / 1024, gpu.memory_total_mib / 1024
+        lines.append(f"GPU{gpu.index}  {name}  显存 {used:.1f}/{total:.1f} GiB  利用率 {gpu.utilization_pct}%")
+    lines.append("")
+
+    if snap.ok:
+        lines.append(paint("✔ 全部正常", GREEN))
+    else:
+        problems = [f"{s.service}({s.label})" for s in snap.services if not s.ok]
+        if not snap.ready:
+            problems.append("readyz")
+        lines.append(paint("✘ 存在异常: " + ", ".join(problems), RED))
+        if all(s.state in ("missing", "exited") for s in snap.services):
+            lines.append("  服务未运行？执行 ./simple_run.py start")
+    return "\n".join(lines)
+
+
+def use_color() -> bool:
+    return sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+# --------------------------------------------------------------------------- 等待就绪与会话保护
+
+
+def show_logs_tail(ctx: Context, service: str, lines: int = 30) -> None:
+    say(f"--- {service} 最近 {lines} 行日志 ---")
+    run_streaming(compose("logs", "--tail", str(lines), service), cwd=ctx.root)
+
+
+def wait_ready(ctx: Context, targets: Sequence[str], timeout: float) -> bool:
+    """等待目标容器 running 且健康；编排器在运行时还要求 /readyz 为 ok（含 OAC 可达）。"""
+    started = time.monotonic()
+    seen: dict[str, str] = {}
+    say(f"→ 等待服务就绪（最长 {timeout:g}s）…")
+    while True:
+        snap = take_snapshot(ctx, gpus=False)
+        elapsed = time.monotonic() - started
+        by_name = snap.by_name()
+        readyz_text = describe_readyz(snap.readyz, ctx.port)
+        observed = {name: by_name[name].label for name in targets}
+        observed["readyz"] = readyz_text
+        for name, text in observed.items():
+            if seen.get(name) != text:
+                seen[name] = text
+                say(f"  [{elapsed:5.1f}s] {name}: {text}")
+
+        crashed = [name for name in targets if by_name[name].state in FAILED_STATES]
+        if crashed:
+            fail(f"服务异常退出或未创建: {', '.join(crashed)}")
+            for name in crashed:
+                show_logs_tail(ctx, name)
+            return False
+        containers_ok = all(by_name[name].ok for name in targets)
+        if containers_ok and (snap.ready or not by_name["orchestrator"].ok):
+            say(f"✔ 就绪（用时 {elapsed:.0f}s）")
+            return True
+        if elapsed >= timeout:
+            waiting = [name for name in targets if not by_name[name].ok]
+            if waiting:
+                fail(f"等待超时（{timeout:g}s），未就绪: {', '.join(waiting)}")
+            else:
+                fail(f"等待超时（{timeout:g}s）：容器已运行，但 /readyz 仍为 {readyz_text}")
+                waiting = ["orchestrator"]
+            for name in waiting:
+                show_logs_tail(ctx, name)
+            return False
+        time.sleep(POLL_INTERVAL_S)
+
+
+def guard_active_sessions(ctx: Context, action: str, force: bool) -> bool:
+    """有活动会话时拒绝执行会中断它的操作，除非 --force。读不到 /readyz（编排器没运行）视为无会话。"""
+    sessions = (fetch_readyz(ctx.port) or {}).get("sessions")
+    if not isinstance(sessions, int) or sessions <= 0:
+        return True
+    message = f"检测到 {sessions} 个活动会话（来自 /readyz），{action}会中断当前通话。"
+    if force:
+        warn(f"{message}已指定 --force，继续。")
+    elif ctx.dry_run:
+        warn(f"{message}真实执行需要加 --force。")
+    else:
+        fail(f"{message}确认后加 --force 重试。")
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------- 子命令
+
+
+def cmd_up(ctx: Context, args: argparse.Namespace, *, recreate: bool) -> int:
+    if not ctx.env_file.is_file():
+        raise SimpleRunError(
+            "缺少 deploy/.env：先执行 `cp deploy/.env.example deploy/.env` 并填写密钥（见 docs/deployment.md）"
+        )
+    if recreate or args.build:
+        action = "重启服务" if recreate else "重建镜像并更新容器"
+        if not guard_active_sessions(ctx, action, args.force):
+            return 1
+    flags = ["--build"] if args.build else []
+    if recreate:
+        # --force-recreate 会连带重建依赖；指定了服务就不要动其它容器。
+        flags += ["--force-recreate", *(["--no-deps"] if args.services else [])]
+    rc = step(ctx, ["bash", "scripts/compose_up.sh", *flags, *args.services])
+    if rc != 0:
+        fail(f"scripts/compose_up.sh 失败（退出码 {rc}）")
+        return rc
+    if ctx.dry_run or args.no_wait:
+        return 0
+    return 0 if wait_ready(ctx, args.services or SERVICES, args.timeout) else 1
+
+
+def cmd_start(ctx: Context, args: argparse.Namespace) -> int:
+    return cmd_up(ctx, args, recreate=False)
+
+
+def cmd_restart(ctx: Context, args: argparse.Namespace) -> int:
+    return cmd_up(ctx, args, recreate=True)
+
+
+def cmd_stop(ctx: Context, args: argparse.Namespace) -> int:
+    if not guard_active_sessions(ctx, "停止服务", args.force):
+        return 1
+    return step(ctx, compose("stop", *args.services))
+
+
+def cmd_down(ctx: Context, args: argparse.Namespace) -> int:
+    if not guard_active_sessions(ctx, "停止并删除容器", args.force):
+        return 1
+    return step(ctx, compose("down"))
+
+
+def cmd_status(ctx: Context, args: argparse.Namespace) -> int:
+    if not args.watch:
+        snap = take_snapshot(ctx)
+        if args.json:
+            say(json.dumps(snap.to_json(), ensure_ascii=False, indent=2))
+        else:
+            say(format_status(ctx, snap, color=use_color()))
+        return 0 if snap.ok else 1
+    try:
+        while True:
+            snap = take_snapshot(ctx)
+            if sys.stdout.isatty():
+                print("\033[H\033[2J", end="")
+            say(format_status(ctx, snap, color=use_color()))
+            say(f"\n每 {args.interval:g}s 刷新，Ctrl-C 退出")
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+def cmd_logs(ctx: Context, args: argparse.Namespace) -> int:
+    cmd = compose("logs", "--tail", args.tail)
+    if args.follow:
+        cmd.append("--follow")
+    if args.since:
+        cmd += ["--since", args.since]
+    if args.timestamps:
+        cmd.append("--timestamps")
+    try:
+        return run_streaming([*cmd, *args.services], cwd=ctx.root)
+    except KeyboardInterrupt:
+        return 0 if args.follow else 130
+
+
+# --------------------------------------------------------------------------- 命令行
+
+
+def service_name(value: str) -> str:
+    if value not in SERVICES:
+        raise argparse.ArgumentTypeError(f"未知服务 {value!r}，可选: {', '.join(SERVICES)}")
+    return value
+
+
+def positive_float(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        number = 0.0
+    if number <= 0:
+        raise argparse.ArgumentTypeError("应为大于 0 的数字")
+    return number
+
+
+def tail_lines(value: str) -> str:
+    if value != "all" and not value.isdigit():
+        raise argparse.ArgumentTypeError("应为非负整数或 all")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="simple_run.py",
+        description="DigitalAvatar 服务入口：启动 / 重启 / 停止 / 监控 Docker Compose 服务栈。不带命令等同于 status。",
+        epilog=(
+            f"服务名: {', '.join(SERVICES)}。coturn / vLLM 档位（--profile）未纳入，仍可直接用 scripts/compose_up.sh。"
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", metavar="<命令>")
+
+    mutating = argparse.ArgumentParser(add_help=False)
+    mutating.add_argument("--dry-run", action="store_true", help="只打印将执行的命令，不执行")
+    mutating.add_argument("--force", action="store_true", help="存在活动会话时仍然继续（会中断通话）")
+    waiting = argparse.ArgumentParser(add_help=False)
+    waiting.add_argument("--no-wait", action="store_true", help="不等待服务就绪")
+    waiting.add_argument(
+        "--timeout", type=positive_float, default=300.0, metavar="秒", help="等待就绪的最长时间（默认 300）"
+    )
+    services = argparse.ArgumentParser(add_help=False)
+    services.add_argument("services", nargs="*", type=service_name, default=[], metavar="服务", help="默认全部")
+
+    for name, handler, text in (
+        ("start", cmd_start, "渲染配置并启动服务（已在运行且配置未变的容器不受影响）"),
+        ("restart", cmd_restart, "重新创建并重启服务，使 deploy/.env、配置模板和新镜像生效"),
+    ):
+        p = sub.add_parser(name, parents=[mutating, waiting, services], help=text, description=text)
+        p.add_argument("--build", action="store_true", help="先构建镜像（修改 oac_handlers / 编排器代码后使用）")
+        p.set_defaults(handler=handler)
+
+    p = sub.add_parser("stop", parents=[mutating, services], help="停止服务（保留容器）")
+    p.set_defaults(handler=cmd_stop)
+    p = sub.add_parser("down", parents=[mutating], help="停止并删除容器（镜像与挂载数据保留）")
+    p.set_defaults(handler=cmd_down)
+
+    p = sub.add_parser("status", help="容器状态、/readyz、GPU 显存；有异常时退出码为 1")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.add_argument("--watch", action="store_true", help="持续刷新，Ctrl-C 退出")
+    p.add_argument("--interval", type=positive_float, default=3.0, metavar="秒", help="--watch 的刷新间隔（默认 3）")
+    p.set_defaults(handler=cmd_status)
+
+    p = sub.add_parser("logs", parents=[services], help="查看日志（-f 跟随，--since 10m 限定时间）")
+    p.add_argument("-f", "--follow", action="store_true", help="持续跟随")
+    p.add_argument("-n", "--tail", type=tail_lines, default="100", metavar="行数", help="最近行数（默认 100）")
+    p.add_argument("--since", metavar="时间", help="只显示此时间之后的日志，如 10m、2h 或 2026-01-01T08:00:00")
+    p.add_argument("-t", "--timestamps", action="store_true", help="显示时间戳")
+    p.set_defaults(handler=cmd_logs)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None, *, root: Path = ROOT) -> int:
+    args = build_parser().parse_args(list(sys.argv[1:] if argv is None else argv) or ["status"])
+    ctx = Context(root=root, env=load_env(root), dry_run=getattr(args, "dry_run", False))
+    handler: Callable[[Context, argparse.Namespace], int] = args.handler
+    try:
+        return handler(ctx, args)
+    except SimpleRunError as exc:
+        fail(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        fail("已中断")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

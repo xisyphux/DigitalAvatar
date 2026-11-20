@@ -41,6 +41,7 @@ testpaths = [
   "packages/protocol/python/tests",
   "services/orchestrator/tests",
   "services/avatar-adapter/tests",
+  "tests",
 ]
 addopts = "--import-mode=importlib"
 pythonpath = ["services/orchestrator/tests"]

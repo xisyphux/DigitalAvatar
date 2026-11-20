@@ -1,4 +1,5 @@
-from typing import cast
+import os
+from typing import Optional, cast
 
 from chat_engine.common.handler_base import HandlerDetail
 from chat_engine.contexts.handler_context import HandlerContext
@@ -11,9 +12,20 @@ from handlers.vad.silerovad import vad_handler_silero as _upstream_vad
 from loguru import logger
 
 _EMPTY_ASR_EVENT = "asr_empty_result"
+_UPSTREAM_ROOT = os.path.dirname(os.path.abspath(_upstream_vad.__file__))
 
 
 class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
+    # OAC sets handler_root to the directory of the module defining the handler class; upstream load()
+    # resolves silero_vad.onnx from it, so keep pointing at the upstream handler directory.
+    @property
+    def handler_root(self) -> str:
+        return _UPSTREAM_ROOT
+
+    @handler_root.setter
+    def handler_root(self, _value: Optional[str]) -> None:
+        pass
+
     def create_context(self, session_context: SessionContext, handler_config=None) -> HandlerContext:
         context = cast(_upstream_vad.HumanAudioVADContext, super().create_context(session_context, handler_config))
         context.da_active_playback_streams: set[str] = set()

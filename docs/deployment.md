@@ -126,6 +126,28 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 - 启动日志应出现 `codex app-server started` 与 `codex account ready`。若未登录，先在宿主机执行 `codex login --device-auth`。
 - 实测：容器内单轮首 token 6.0 s，语音首音 8.2 s。
 
+### 日常运维：`simple_run.py`
+
+[simple_run.py](../simple_run.py) 封装了上面的 Compose 命令，只依赖系统 `python3`（不需要 uv）：
+
+```bash
+./simple_run.py status                    # 容器状态 + 编排器 /readyz + GPU 显存；--watch 持续刷新，--json 输出 JSON
+./simple_run.py start [--build]           # 渲染配置、启动并等待就绪
+./simple_run.py restart [--build] [oac]   # 重新创建容器；不带服务名则重启 oac 与 orchestrator
+./simple_run.py logs -f oac               # 跟随日志；-n 行数、--since 10m、-t 显示时间戳
+./simple_run.py stop                      # 停止（保留容器）
+./simple_run.py down                      # 停止并删除容器（镜像与挂载数据保留）
+```
+
+- **复用 `compose_up.sh`**：`start` / `restart` 最终调用 `scripts/compose_up.sh`，所以配置渲染、权重与证书检查、Codex 叠加层都与本节上文一致。`restart` 额外传 `--force-recreate`；指定了服务名时再加 `--no-deps`，不会动其它容器。
+- **何时用 `restart`**：它会重新创建容器，因此会重新读取 `deploy/.env` 并重新渲染配置。`oac_handlers/` 或编排器代码打在镜像里，修改后要用 `restart --build [服务]` 才会生效，只执行 `restart` 仍然运行旧代码。
+- **活动会话保护**：`restart`、`start --build`、`stop`、`down` 会先读取编排器 `/readyz`，有活动会话时拒绝执行，加 `--force` 才继续（会中断通话）。`--dry-run` 只打印将执行的命令。
+- **等待就绪**：要求容器 `running` 且 `healthy`，编排器还要求 `/readyz` 为 `ok`。容器退出或反复重启时立即失败并打印最近 30 行日志，不会空等到超时（`--timeout` 默认 300 s，`--no-wait` 不等待）。
+- **用于监控**：容器或 `/readyz` 异常时 `status` 退出码为 1，可以接到 cron / systemd 做探活。其余退出码：`2` 参数错误，`130` 被 Ctrl-C 中断。
+- **范围**：只管理 `oac` 与 `orchestrator`。coturn（`turn`）与 vLLM（`local-llm`）档位未纳入，仍用 `scripts/compose_up.sh --profile …`。
+- **验证情况**：单元测试覆盖参数解析、会话守卫、就绪等待与失败路径（`tests/test_simple_run.py`）；真实服务上执行过 `status`、`logs`、`--dry-run` 与两次 `restart --build oac`。**`stop` / `down` / `start` 只做过 `--dry-run` 与单元测试，没有在真实服务上执行。**
+- **会话残留**：守卫只看 `/readyz.sessions`。客户端断开后，会话最多保留 `DA_IDLE_TIMEOUT_S`（默认 120 s）；仍显示为已连接的会话最长保留到 `DA_SESSION_TTL_S`（默认 900 s）。此期间如果确认没人在用，可以加 `--force`。
+
 ## 4. 关键环境变量（`deploy/.env.example`）
 
 | 变量 | 说明 |
@@ -155,8 +177,9 @@ OAC 服务端的 WebRTC peer 默认只用 host 候选（模板中 `RtcClient.ser
 
 ## 6. 运维检查
 
+- `./simple_run.py status`：一次看到容器健康、编排器 `/readyz`（含活动会话数）与 GPU 显存，异常时退出码为 1（见第 3 节“日常运维”）。
 - `GET /healthz` / `GET /readyz`：编排器存活/就绪；`GET /metrics`（Prometheus 文本）与 `/metrics.json`：计数器；`uv run da-avatar-adapter health --insecure`：OAC 可达。
-- 日志为 JSON 行，已对 token/API key 打码；不记录原始图像/音频。
+- 编排器日志为 JSON 行，已对 token/API key 打码；不记录原始图像/音频。**OAC 日志是上游的 loguru 文本，没有打码，并且包含 ASR 识别出的用户语音文字以及 LLM 的输入和回复文本**，对外分享前先检查。
 - 单卡显存：LiteAvatar 路线实测约 5 GB（见 [P1 基准](benchmarks/p1-liteavatar-baseline.md)）。
 
 ## 7. 未验证项

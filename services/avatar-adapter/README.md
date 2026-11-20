@@ -14,6 +14,7 @@ OpenAvatarChat（OAC）适配层：不修改上游源码，通过配置模板与
 | `oac_handlers/da_bridge/avatar_handler_liteavatar_interruptible.py` | 打断后追加幂等打断、丢弃已取消音频流的 LiteAvatar（ADR-0005） |
 | `oac_handlers/da_bridge/client_handler_rtc_server_ice.py` | 为服务端 aiortc peer 显式指定 ICE 服务器的 RtcClient，避免不可达 STUN 带来的 5 s 信令等待（[时延分析](../../docs/benchmarks/latency-analysis.md)）；H.264 码率滞回，避免编码器频繁重建（`video_bitrate_hysteresis`） |
 | `bench/rtc_bench.py` | 端到端基准客户端（[P1 报告](../../docs/benchmarks/p1-liteavatar-baseline.md)） |
+| `bench/gen_wordless_clip.py` | 生成确定性的无词元音 WAV：Silero 判为语音但 SenseVoice 不返回文字，用来在线上复测空 ASR 恢复（[语音多轮 §8](../../docs/benchmarks/voice-multiturn.md)）。需要 OAC venv 的 numpy/scipy |
 | `tests/` | 模板渲染与上游漂移测试（仓库 venv） |
 | `oac_tests/` | `da_bridge` 处理器行为测试（需 OAC venv） |
 

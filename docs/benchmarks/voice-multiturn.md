@@ -130,6 +130,54 @@
 - `scripts/compose_up.sh --build oac`：部署最终 TTS 队列修复；未重启 Codex 编排器。两个容器 healthy，`/readyz` 返回就绪且测试结束后 `sessions=0`。
 - 最终容器再测两轮真实语音：2/2 回复，首音 **7428 / 2590 ms**，首 token **6476 / 2139 ms**；会话删除成功。新会话第一轮仍慢，不能只报告约 3 s 的较快轮次。信令 122 ms、连接首帧 857 ms；原始数据为 git 忽略的 `raw/voice_final_repair.json`。
 
+## 8. 空 ASR 结果让 VAD 永久关闭：修复、部署问题与实测
+
+**根因（与第 1 节独立的第二个原因）：** 用户 Mac 测试的服务端日志显示，后面的语音进入了 VAD 和 SenseVoice，但 ASR 只返回标签、没有文字（如 `<|en|><|EMO_UNKNOWN|><|Speech|><|woitn|>`）。上游处理器遇到空文本直接返回，于是没有 LLM、TTS 和播放流。半双工 VAD 在一句话结束时已关闭 `input_enabled`，只等播放结束信号来重新开启；这个信号永远不会来，之后整个会话不再收音。
+
+**修复（`a9ee54b`）：** [asr_handler_sensevoice_empty_signal.py](../../services/avatar-adapter/oac_handlers/da_bridge/asr_handler_sensevoice_empty_signal.py) 去掉 `<|…|>` 标签后文本为空时发出 `asr_empty_result` 信号；[vad_handler_silero_asr_recovery.py](../../services/avatar-adapter/oac_handlers/da_bridge/vad_handler_silero_asr_recovery.py) 只在信号对应当前音频流、且没有进行中的 `CLIENT_PLAYBACK` 时恢复收音。
+
+**部署时发现的缺陷（已修复）：**
+
+- 该提交之后，线上运行的 OAC 镜像仍是修复前构建的，不含这两个处理器，修复并未真正上线。
+- 用 `./simple_run.py restart --build oac` 部署后，OAC 在 `load_handlers` 阶段无声退出（退出码 0、日志无 Error），被 `restart: unless-stopped` 反复拉起，服务中断了数十秒。
+- 原因：OAC 把 `handler.handler_root` 设为“定义该类的模块所在目录”。VAD 子类位于 `da_bridge/`，上游 `load()` 因此到 `da_bridge/silero_vad/…` 找 `silero_vad.onnx`，onnxruntime 抛 `NO_SUCHFILE`。子类现在把 `handler_root` 固定到上游目录（`avatar_handler_liteavatar_interruptible.py` 早已这样处理）。
+- 新增回归测试 `test_vad_adapter_still_loads_the_upstream_silero_model_after_oac_registration`：模拟 OAC 注册后真正调用 `load()`。去掉固定后该测试复现 `NO_SUCHFILE`，恢复后通过。原有单测没有调用 `load()`，所以没有发现。
+- 修复后重新部署，两个容器 healthy、`/readyz` 就绪；日志确认 `SileroVad`、`SenseVoice`、`Edge_TTS`、`LLMOrchestratorBridge`、`LiteAvatar` 均已加载。
+
+**实测（本机 `rtc_bench.py`，真实 Codex，修复后的镜像）：** 同一会话 4 轮语音：正常 → 无词元音 → 正常 → 正常。
+
+| 轮次 | 输入 | ASR 文本 | 结果 |
+| --- | --- | --- | --- |
+| 0 | `q1.wav` | 你好你好今天天气怎么样 | 有回复；说完 → 首音 3332 ms |
+| 1 | 无词元音（见下） | （空） | 无回复（预期），bench 记为“超时” |
+| 2 | `q2.wav` | 请给我讲一个简短的笑话 | **有回复**；2712 ms |
+| 3 | `q1.wav` | 你好你好今天天气怎么样 | **有回复**；2973 ms |
+
+第 1 轮时的 OAC 日志：
+
+```text
+Start of human speech
+End of human speech, entering POST_END monitoring
+[{'key': 'rand_key_…', 'text': '<|nospeech|><|EMO_UNKNOWN|><|Event_UNK|><|woitn|>'}]
+SenseVoice returned no text; notifying VAD
+VAD input re-enabled after empty ASR result for stream_3364837_2
+```
+
+随后第 2、3 轮各出现新的 `Start of human speech` 并得到回复；会话删除成功。`failed_turns=1` 就是第 1 轮，属于预期。
+
+- **没有做修复前的对照。** 在旧镜像上重放同一素材需要再次回退并重启服务，为避免再次中断服务没有做。因此这里只能说明“恢复路径在线上生效，空识别之后的两轮被正常处理”，不是前后对比；修复前的行为依据是用户 Mac 会话的日志。
+- **触发素材要同时满足两点：** VAD 打开，SenseVoice 又不返回文字。先后试过的构造里，这些**没有**触发（ASR 非空，不计为验证）：时间反转的 `q1`（被识别成日语乱码 `はい難しね…`）；/e/ 140 Hz 的元音（经 Opus 后被识别成 `<|ko|>…예`，离线 16 kHz 直测时为空，说明直测不能代表线上路径）。
+- 截取真实语音的 0.2–0.7 s 片段不可靠：198 个候选里只有 1 个同时满足，且对增益、噪声、低通任一扰动都会翻转。
+- 无词合成元音更稳：Silero 判为语音，而 SenseVoice 没有词可解。用 aiortc 的 Opus 编解码 + PyAV 16 kHz 重采样模拟线上路径，320 个参数组合里有 31 个在两种前后填充下都打开 VAD 且返回空文本；/i/ 在 160–250 Hz、1.6 s 形成连续的通过区。选用其中心 `/i/ 200 Hz、1.6 s、峰值 0.5`，由 [gen_wordless_clip.py](../../services/avatar-adapter/bench/gen_wordless_clip.py) 生成（确定性输出，与实测所用文件 SHA-256 一致，前缀 `bd6b2206`）。筛选在 CPU 上离线进行，未占用服务 GPU。
+- 部署后另跑过一轮 4 段语音（含时间反转片段）：4/4 有回复，仅说明新处理器没有破坏常规多轮路径；因为反转语音被识别成了乱码而非空文本，那次没有触发空识别路径。
+
+**限制：**
+
+- 素材是合成元音，经 aiortc 麦克风轨送入；不是真人麦克风，也不是 Electron 客户端。只有一次运行（一个会话、一次空识别）。
+- 默认参数之外的元音/频率没有实测；SenseVoice 或 Silero 版本变化后结果可能变化，需要重新核对日志。
+- “空识别发生时数字人仍在播放”这一分支按设计继续保持关闭、等播放结束，只有单测覆盖，没有线上实测。
+- 建议在真实 Mac 客户端复测“正常一句 → 沉默或杂音 → 再一句”，同时用 `./simple_run.py logs -f oac` 观察 `VAD input re-enabled after empty ASR result`。
+
 ## 复现
 
 ```bash
@@ -141,4 +189,15 @@ third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_be
 docker logs --since <开始时间> digital-avatar-oac-1 2>&1 | grep -E "synthesized|edge tts connected|speech end|H.264 encoder created"
 ```
 
-`q1.wav` / `q2.wav` 是 16 kHz 单声道的中文提问录音，由使用者自备，不随仓库提交。每轮会消耗一次 Codex 配额。
+`q1.wav` / `q2.wav` 是 48 kHz 单声道 16 bit 的中文提问录音（约 2.6–2.8 s），由使用者自备，不随仓库提交。每轮会消耗一次 Codex 配额。
+
+空 ASR 恢复（第 8 节）：先生成无词元音，再夹在两段正常语音之间播放，用服务日志确认。空识别那一轮会等满 `--timeout` 后记为超时，这是预期。
+
+```bash
+third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/gen_wordless_clip.py wordless.wav
+third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_bench.py \
+  --rounds 0 --interrupt-rounds 0 --voice-rounds 4 \
+  --speech-wav q1.wav --speech-wav wordless.wav --speech-wav q2.wav --speech-wav q1.wav \
+  --no-trigger --no-vision --timeout 12 --out docs/benchmarks/raw/voice_empty_asr_recovery.json
+./simple_run.py logs -n 20000 --since 10m oac | grep -E "no text|re-enabled|Start of human speech"
+```
