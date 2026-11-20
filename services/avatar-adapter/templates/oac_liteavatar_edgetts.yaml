@@ -28,7 +28,7 @@ default:
       InterruptHandler:
         module: logic/interrupt/interrupt_handler
       SileroVad:
-        module: vad/silerovad/vad_handler_silero
+        module: da_bridge/vad_handler_silero_asr_recovery
         speaking_threshold: 0.5
         start_delay: 2048
         end_delay: 5000
@@ -36,7 +36,7 @@ default:
         speech_padding: 512
       SenseVoice:
         enabled: True
-        module: asr/sensevoice/asr_handler_sensevoice
+        module: da_bridge/asr_handler_sensevoice_empty_signal
         model_name: "iic/SenseVoiceSmall"
       Edge_TTS:
         enabled: True

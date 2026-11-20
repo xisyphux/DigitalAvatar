@@ -7,6 +7,8 @@ OpenAvatarChat（OAC）适配层：不修改上游源码，通过配置模板与
 | `da_avatar_adapter/` | `da-avatar-adapter` CLI：`render-config` 渲染 OAC 配置，`health` 探测 OAC；信令代理辅助 |
 | `templates/oac_liteavatar_edgetts.yaml` | LiteAvatar + Edge TTS 路线模板 |
 | `oac_handlers/da_bridge/llm_handler_orchestrator_bridge.py` | OAC 的 LLM 处理器，转发到编排器 `/llm/v1`（[ADR-0001](../../docs/decisions/0001-orchestrator-as-oac-llm.md)） |
+| `oac_handlers/da_bridge/asr_handler_sensevoice_empty_signal.py` | SenseVoice 识别结果为空时通知 VAD，避免空 ASR 让收音永久关闭 |
+| `oac_handlers/da_bridge/vad_handler_silero_asr_recovery.py` | 只对匹配的空 ASR 音频流恢复 VAD；数字人仍在播放时继续保持收音关闭 |
 | `oac_handlers/da_bridge/tts_handler_edgetts_interruptible.py` | 打断后丢弃旧文本流的 Edge TTS（[ADR-0005](../../docs/decisions/0005-adapter-side-interrupt-fix.md)）；识别 `is_last_data` 结束标记；并行合成、按序输出（[语音多轮](../../docs/benchmarks/voice-multiturn.md)） |
 | `oac_handlers/da_bridge/edge_tts_pool.py` | Edge TTS websocket 长连接池：预热、`speech.config` 保活、失效重试；`Edge_TTS.persistent_connections: false` 可关闭 |
 | `oac_handlers/da_bridge/avatar_handler_liteavatar_interruptible.py` | 打断后追加幂等打断、丢弃已取消音频流的 LiteAvatar（ADR-0005） |

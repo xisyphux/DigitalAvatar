@@ -65,6 +65,8 @@ def test_template_tracks_upstream_handlers() -> None:
     wrapped = {
         "RtcClient": ("client/rtc_client/client_handler_rtc", "da_bridge/client_handler_rtc_server_ice"),
         "Edge_TTS": ("tts/edgetts/tts_handler_edgetts", "da_bridge/tts_handler_edgetts_interruptible"),
+        "SenseVoice": ("asr/sensevoice/asr_handler_sensevoice", "da_bridge/asr_handler_sensevoice_empty_signal"),
+        "SileroVad": ("vad/silerovad/vad_handler_silero", "da_bridge/vad_handler_silero_asr_recovery"),
         "LiteAvatar": ("avatar/liteavatar/avatar_handler_liteavatar",
                        "da_bridge/avatar_handler_liteavatar_interruptible"),
     }
