@@ -93,6 +93,18 @@ def test_signaling_proxy_validation_and_errors(client: TestClient, fake_oac: Fak
     assert client.post(url, headers=auth(token), json={"type": "offer", "sdp": "v=0 offer-sdp"}).status_code == 502
 
 
+@pytest.mark.parametrize("origin", ["app://desktop", "http://127.0.0.1:1420"])
+def test_album_portrait_upload_allows_desktop_preflight(client: TestClient, origin: str) -> None:
+    resp = client.options("/v1/sessions/test-session/avatar/portrait", headers={
+        "Origin": origin,
+        "Access-Control-Request-Method": "PUT",
+        "Access-Control-Request-Headers": "authorization,content-type",
+    })
+    assert resp.status_code == 200
+    assert resp.headers["access-control-allow-origin"] == origin
+    assert "PUT" in resp.headers["access-control-allow-methods"].split(", ")
+
+
 def test_portrait_upload_is_private_to_session_and_size_limited(client: TestClient, fake_oac: FakeOac) -> None:
     a = create_session(client)
     other = create_session(client)

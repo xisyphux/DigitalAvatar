@@ -138,6 +138,16 @@ FlashHead Lite 已在 Ubuntu 单张 RTX 5090 的隔离容器中通过 WebRTC 语
 
 **桌面相册的照片角色**由这个引擎提供。保留 `DA_FLASHHEAD_PHOTO` 作为服务端默认形象。升级时重建编排器和 OAC（`./simple_run.py restart --build`），再更新桌面端。之后可从相册直接选择其他人物发起通话，每次通话可以使用不同的照片。照片角色仍使用单 GPU、单会话配置。普通相册与照片轮播只依赖桌面端。
 
+如果默认角色能通话，而照片角色立即提示 `Failed to fetch`，可在服务器检查编排器是否允许桌面端上传照片：
+
+```bash
+curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
+  -H 'Origin: app://desktop' -H 'Access-Control-Request-Method: PUT' \
+  -H 'Access-Control-Request-Headers: authorization,content-type'
+```
+
+预检应返回 HTTP 200 且允许 `PUT`。若返回 `400 Disallowed CORS method`，常见原因是编排器仍在运行旧镜像。确认已选择 `flashhead-lite` 后，用上面的 `restart --build` 同时更新编排器和 OAC。
+
 ### Codex 后端（容器）
 
 在 `deploy/.env` 中设置 `DA_LLM_PROVIDER=codex` 和/或 `DA_VLM_PROVIDER=codex`，然后运行 `scripts/compose_up.sh`。脚本会：
