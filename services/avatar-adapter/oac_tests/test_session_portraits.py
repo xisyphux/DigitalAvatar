@@ -253,3 +253,75 @@ async def test_overlay_manual_uses_entire_upload_while_full_remains_204(monkeypa
     assert result is not None
     with Image.open(io.BytesIO(result)) as normalized:
         assert normalized.size == (512, 512)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("region", ["1,2", "0,0,1,nan", "0,0,inf,0.5", "-0.1,0,1,1", "0,0,0,1", "0.5,0,0.6,1"])
+async def test_scene_rejects_invalid_face_region(region):
+    app = FastAPI()
+    store = PendingPortraits()
+
+    def unexpected_scene(_image, _region):
+        pytest.fail("scene processing must not run with an invalid face region")
+
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: content, frame_scene=unexpected_scene)
+    async with _client(app) as client:
+        response = await client.put(_ROUTE, params={"layout": "scene", "face_region": region},
+                                    headers=_AUTH, content=_png())
+        assert response.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_scene_hint_applies_to_entire_upright_image_and_returns_source_rect():
+    app = FastAPI()
+    store = PendingPortraits()
+    mapping = {
+        "crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+        "face": {"x": 0.45, "y": 0.20, "width": 0.30, "height": 0.35},
+        "source": {"x": 0.25, "y": 0, "width": 0.5, "height": 1},
+    }
+
+    def frame_scene(image, region):
+        assert image.size == (600, 1200) and image.mode == "RGB"
+        assert region == (0.4, 0.1, 0.5, 0.5)
+        return Image.new("RGB", (512, 512), "orange"), mapping
+
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: content, frame_scene=frame_scene)
+    jpeg = io.BytesIO()
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new("RGB", (1200, 600), "orange").save(jpeg, format="JPEG", exif=exif)
+    headers = {**_AUTH, "Content-Type": "image/jpeg"}
+    async with _client(app) as client:
+        response = await client.put(_ROUTE, params={"layout": "scene", "face_region": "0.4,0.1,0.5,0.5"},
+                                    headers=headers, content=jpeg.getvalue())
+        assert response.status_code == 200
+        assert response.json() == {"portrait_overlay": mapping}
+        assert (await client.put(_ROUTE, params={"layout": "scene", "framing": "manual"},
+                                 headers=headers, content=jpeg.getvalue())).status_code == 422
+
+    result = store.take("rtc-a")
+    assert result is not None
+    with Image.open(io.BytesIO(result)) as normalized:
+        assert normalized.size == (512, 512)
+        assert not normalized.getexif()
+
+
+@pytest.mark.anyio
+async def test_scene_without_confirmed_face_keeps_audio_path_and_skips_gpu():
+    app = FastAPI()
+    store = PendingPortraits()
+
+    def unexpected_gpu(_content):
+        pytest.fail("do not send an unconfirmed face to FlashHead")
+
+    mount_portrait_routes(app, "test-key", store=store, prepare=unexpected_gpu,
+                         frame_scene=lambda _image, _region: None)
+    async with _client(app) as client:
+        url = f"{_ROUTE}?layout=scene"
+        response = await client.put(url, headers=_AUTH, content=_png())
+        assert response.status_code == 200
+        assert response.json() == {"portrait_overlay": None}
+        assert (await client.put(url, headers=_AUTH, content=_png())).status_code == 409
+        assert (await client.delete(_ROUTE, headers=_AUTH)).status_code == 204
+    assert store.take("rtc-a") is None

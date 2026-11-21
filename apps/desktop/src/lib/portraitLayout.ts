@@ -5,19 +5,18 @@ interface Size {
   height: number;
 }
 
-/** Fit the complete photo in the stage without enlarging its source pixels, including on Retina. */
-export function fitAlbumPhoto(stage: Size, photo: Size, devicePixelRatio: number): Size & { x: number; y: number } {
-  const scale = Math.min(stage.width / photo.width, stage.height / photo.height, 1 / devicePixelRatio);
-  const width = photo.width * scale;
-  const height = photo.height * scale;
+/** Scale the complete photo until one edge fills the stage. */
+export function fitAlbumPhoto(stage: Size, photo: Size): Size & { x: number; y: number } {
+  const width = Math.min(stage.width, stage.height * photo.width / photo.height);
+  const height = Math.min(stage.height, stage.width * photo.height / photo.width);
   return { x: (stage.width - width) / 2, y: (stage.height - height) / 2, width, height };
 }
 
-/** Feather the edge of the generated face inside its video crop. */
-export function portraitFaceMask(face: NormalizedRect): string {
-  const radiusX = face.width * 50;
-  const radiusY = face.height * 50;
-  const centerX = face.x * 100 + radiusX;
-  const centerY = face.y * 100 + radiusY;
-  return `radial-gradient(ellipse ${radiusX}% ${radiusY}% at ${centerX}% ${centerY}%, #000 70%, transparent 100%)`;
+/** Blend the rendered head and neck into the original scene with a soft transition. */
+export function portraitSceneMask(face: NormalizedRect): string {
+  const radiusX = face.width * 94;
+  const radiusY = face.height * 96;
+  const centerX = (face.x + face.width / 2) * 100;
+  const centerY = (face.y + face.height * 0.57) * 100;
+  return `radial-gradient(ellipse ${radiusX.toFixed(3)}% ${radiusY.toFixed(3)}% at ${centerX.toFixed(3)}% ${centerY.toFixed(3)}%, #000 64%, transparent 100%)`;
 }

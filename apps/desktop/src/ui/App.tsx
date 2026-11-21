@@ -259,7 +259,7 @@ export function App() {
         {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
         {running && conversationPortrait && state.remoteStream && state.portraitOverlay == null && (
           <div className="album-animation-status" role="status">
-            {state.portraitOverlay === null ? "未定位到单张人脸，当前仅语音" : "服务器未提供人脸动画位置，当前仅语音"}
+            {state.portraitOverlay === null ? "未定位到可渲染的单张人脸，当前仅语音" : "服务器未提供整图动画，当前仅语音"}
           </div>
         )}
       </main>
@@ -345,9 +345,8 @@ export function App() {
         <ConsentAlert
           title="与这张照片对话？"
           description={
-            pendingPortrait.photo.portraitCrop
-              ? `确认后，只将照片“${pendingPortrait.photo.name}”取景框内的画面发送到 ${pendingPortrait.settings.baseUrl}，用于定位人脸和生成面部动画。通话画面保留完整照片。`
-              : `确认后，照片“${pendingPortrait.photo.name}”将发送到 ${pendingPortrait.settings.baseUrl}，用于定位人脸和生成面部动画。通话画面保留完整照片。`
+            `确认后，完整照片“${pendingPortrait.photo.name}”将发送到 ${pendingPortrait.settings.baseUrl}，用于定位人脸和生成整图动画。` +
+            (pendingPortrait.photo.portraitCrop ? "已保存的方框用于提示人脸位置。" : "")
           }
           allowLabel="与这张照片对话"
           denyLabel="取消"

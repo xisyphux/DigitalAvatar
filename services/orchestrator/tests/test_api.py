@@ -13,6 +13,11 @@ OVERLAY_SAMPLE = {
     "crop": {"x": 0.25, "y": 0.125, "width": 0.5, "height": 0.75},
     "face": {"x": 0.25, "y": 0.2, "width": 0.5, "height": 0.48},
 }
+SCENE_SAMPLE = {
+    "crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+    "face": {"x": 0.375, "y": 0.125, "width": 0.25, "height": 0.25},
+    "source": {"x": 0.25, "y": 0, "width": 0.5, "height": 1},
+}
 
 
 def auth(token: str) -> dict[str, str]:
@@ -160,21 +165,26 @@ def test_portrait_is_staged_for_each_authorized_offer(
     assert client.put(f"{base}/portrait", content=JPEG_SAMPLE, headers=headers).status_code == 409
 
 
-@pytest.mark.parametrize(("framing_query", "expected_query"), [
-    ("", b"layout=overlay"), ("&framing=manual", b"framing=manual&layout=overlay"),
+@pytest.mark.parametrize(("upload_query", "stage_params", "mapping"), [
+    ("layout=overlay", {"layout": "overlay"}, OVERLAY_SAMPLE),
+    ("layout=overlay&framing=manual", {"layout": "overlay", "framing": "manual"}, OVERLAY_SAMPLE),
+    ("layout=scene", {"layout": "scene"}, SCENE_SAMPLE),
+    ("layout=scene&face_region=.25,.125,.5,.75", {"layout": "scene", "face_region": "0.25,0.125,0.5,0.75"},
+     SCENE_SAMPLE),
 ])
 def test_portrait_overlay_is_scoped_to_the_exact_peer_offer(
-    client: TestClient, fake_oac: FakeOac, framing_query: str, expected_query: bytes,
+    client: TestClient, fake_oac: FakeOac, upload_query: str, stage_params: dict[str, str],
+    mapping: dict[str, dict[str, float]],
 ) -> None:
     session = create_session(client)
     sid, token = session["session_id"], session["session_token"]
     base = f"/v1/sessions/{sid}/avatar"
     headers = {**auth(token), "Content-Type": "image/jpeg"}
-    upload = client.put(f"{base}/portrait?layout=overlay{framing_query}", content=JPEG_SAMPLE, headers=headers)
+    upload = client.put(f"{base}/portrait?{upload_query}", content=JPEG_SAMPLE, headers=headers)
     assert upload.status_code == 204 and not upload.content
 
-    updated = {**OVERLAY_SAMPLE, "face": {**OVERLAY_SAMPLE["face"], "x": 0.125}}
-    for peer, overlay in ((sid, OVERLAY_SAMPLE), (f"{sid}-r2", updated)):
+    updated = {**mapping, "face": {**mapping["face"], "x": 0.125}}
+    for peer, overlay in ((sid, mapping), (f"{sid}-r2", updated)):
         fake_oac.portrait_responses.append(httpx.Response(200, json={"portrait_overlay": overlay}))
         reply = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp", "webrtc_id": peer},
                             headers=auth(token))
@@ -182,16 +192,44 @@ def test_portrait_overlay_is_scoped_to_the_exact_peer_offer(
         assert reply.json() == {"type": "answer", "sdp": "v=0 answer", "portrait_overlay": overlay}
         stage = fake_oac.portraits[-1]
         assert stage.url.path == f"/internal/v1/portraits/{peer}"
-        assert stage.url.query == expected_query
+        assert dict(stage.url.params) == stage_params
+        assert stage.content == JPEG_SAMPLE
 
 
+@pytest.mark.parametrize(("query", "detail"), [
+    ("layout=scene&framing=manual", "INVALID_AVATAR_PORTRAIT"),
+    ("face_region=0,0,1,1", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=overlay&face_region=0,0,1,1", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=0,0,1", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=0,0,1,1,1", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=NaN,0,.5,.5", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=0,0,Infinity,.5", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=-.1,0,.5,.5", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=0,0,1,0", "INVALID_PORTRAIT_FACE_REGION"),
+    ("layout=scene&face_region=.6,0,.5,1", "INVALID_PORTRAIT_FACE_REGION"),
+])
+def test_incompatible_or_invalid_scene_upload_does_not_store_portrait(
+    client: TestClient, fake_oac: FakeOac, query: str, detail: str,
+) -> None:
+    session = create_session(client)
+    sid, token = session["session_id"], session["session_token"]
+    reply = client.put(f"/v1/sessions/{sid}/avatar/portrait?{query}", content=JPEG_SAMPLE,
+                       headers={**auth(token), "Content-Type": "image/jpeg"})
+    assert (reply.status_code, reply.json()["detail"]) == (422, detail)
+    assert client.app.state.manager.get(sid).avatar_portrait is None
+    assert fake_oac.portraits == []
+
+
+@pytest.mark.parametrize("layout", ["overlay", "scene"])
 @pytest.mark.parametrize("stage_status", [200, 204])
-def test_portrait_overlay_can_fall_back_without_compositing(client: TestClient, fake_oac: FakeOac,
-                                                           stage_status: int) -> None:
+def test_portrait_overlay_can_fall_back_without_compositing(
+    client: TestClient, fake_oac: FakeOac, layout: str, stage_status: int,
+) -> None:
     session = create_session(client)
     base = f"/v1/sessions/{session['session_id']}/avatar"
     headers = auth(session["session_token"])
-    assert client.put(f"{base}/portrait?layout=overlay", content=JPEG_SAMPLE,
+    assert client.put(f"{base}/portrait?layout={layout}", content=JPEG_SAMPLE,
                       headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
     expected = {"portrait_overlay": None} if stage_status == 200 else {}
     fake_oac.portrait_responses.append(httpx.Response(stage_status, json=expected or None))
@@ -227,6 +265,32 @@ def test_invalid_portrait_overlay_is_not_forwarded_and_discards_staged_portrait(
     assert [req.url.query for req in fake_oac.portraits] == [b"layout=overlay", b""]
 
 
+@pytest.mark.parametrize(("layout", "mapping"), [
+    ("scene", OVERLAY_SAMPLE),
+    ("scene", {**SCENE_SAMPLE, "crop": OVERLAY_SAMPLE["crop"]}),
+    ("scene", {**SCENE_SAMPLE, "source": {**SCENE_SAMPLE["source"], "width": 1}}),
+    ("scene", {**SCENE_SAMPLE, "face": {**SCENE_SAMPLE["face"], "width": "0.25"}}),
+    ("overlay", SCENE_SAMPLE),
+])
+def test_scene_and_overlay_require_layout_specific_metadata_and_discard_invalid_stages(
+    client: TestClient, fake_oac: FakeOac, layout: str, mapping: Any,
+) -> None:
+    session = create_session(client)
+    peer = f"{session['session_id']}-r2"
+    base = f"/v1/sessions/{session['session_id']}/avatar"
+    headers = auth(session["session_token"])
+    assert client.put(f"{base}/portrait?layout={layout}", content=JPEG_SAMPLE,
+                      headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
+    fake_oac.portrait_responses.append(httpx.Response(200, json={"portrait_overlay": mapping}))
+    reply = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp", "webrtc_id": peer},
+                        headers=headers)
+    assert (reply.status_code, reply.json()["detail"]) == (502, "INVALID_PORTRAIT_OVERLAY_RESPONSE")
+    assert fake_oac.requests == []
+    assert [(req.method, req.url.path) for req in fake_oac.portraits] == [
+        ("PUT", f"/internal/v1/portraits/{peer}"), ("DELETE", f"/internal/v1/portraits/{peer}"),
+    ]
+
+
 @pytest.mark.parametrize(("stage_status", "expected", "detail"), [
     (404, 409, "PORTRAIT_AVATAR_UNAVAILABLE"), (422, 422, "INVALID_AVATAR_PORTRAIT"),
     (409, 409, "AVATAR_PORTRAIT_BUSY"),
@@ -246,23 +310,26 @@ def test_portrait_registration_failure_does_not_silently_use_default(
     assert [req.method for req in fake_oac.portraits] == ["PUT"]
 
 
-@pytest.mark.parametrize("overlay", [False, True])
+@pytest.mark.parametrize(("query", "mapping"), [
+    ("framing=manual", None),
+    ("framing=manual&layout=overlay", OVERLAY_SAMPLE),
+    ("layout=scene", SCENE_SAMPLE),
+])
 def test_failed_offer_removes_its_accepted_portrait_stage(
-    client: TestClient, fake_oac: FakeOac, overlay: bool,
+    client: TestClient, fake_oac: FakeOac, query: str, mapping: dict[str, dict[str, float]] | None,
 ) -> None:
     a = create_session(client)
     base = f"/v1/sessions/{a['session_id']}/avatar"
     headers = auth(a["session_token"])
-    layout_query = "&layout=overlay" if overlay else ""
-    assert client.put(f"{base}/portrait?framing=manual{layout_query}", content=JPEG_SAMPLE,
+    assert client.put(f"{base}/portrait?{query}", content=JPEG_SAMPLE,
                       headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
-    if overlay:
-        fake_oac.portrait_responses.append(httpx.Response(200, json={"portrait_overlay": OVERLAY_SAMPLE}))
+    if mapping is not None:
+        fake_oac.portrait_responses.append(httpx.Response(200, json={"portrait_overlay": mapping}))
     fake_oac.fail_with = 500
     resp = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=headers)
     assert resp.status_code == 502
     assert [req.method for req in fake_oac.portraits] == ["PUT", "DELETE"]
-    assert [req.url.query for req in fake_oac.portraits] == [f"framing=manual{layout_query}".encode(), b""]
+    assert [req.url.query for req in fake_oac.portraits] == [query.encode(), b""]
 
 
 def test_health_and_metrics(client: TestClient) -> None:

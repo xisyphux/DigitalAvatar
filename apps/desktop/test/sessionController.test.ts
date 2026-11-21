@@ -133,7 +133,14 @@ it("distinguishes capturing, muted, and missing microphone tracks in running dia
   expect(label({ ...state, microphoneLive: true })).toBe("正在采集");
 });
 
-it("pairs the portrait overlay with each peer before receiving tracks and clears it when that peer is replaced", async () => {
+it.each([
+  { description: "explicitly absent", nextOverlay: null, expectedOverlay: null },
+  {
+    description: "legacy",
+    nextOverlay: { crop: { x: 0, y: 0, width: 1, height: 1 }, face: { x: 0.25, y: 0, width: 0.5, height: 1 } },
+    expectedOverlay: undefined,
+  },
+])("pairs scene geometry with the peer before tracks and falls back when $description after reconnect", async ({ nextOverlay, expectedOverlay }) => {
   vi.useFakeTimers();
   const session = controller();
   const secondOffer = deferred<Response>();
@@ -166,8 +173,9 @@ it("pairs the portrait overlay with each peer before receiving tracks and clears
     addTrack(item: MediaStreamTrack) { this.tracks.push(item); }
   });
   vi.stubGlobal("WebSocket", class { close() {} });
-  const crop = { x: 0, y: 0.25, width: 0.5, height: 0.5 };
+  const crop = { x: 0, y: 0, width: 1, height: 1 };
   const face = { x: 0.25, y: 0, width: 0.5, height: 1 };
+  const source = { x: 0.167, y: 0, width: 0.666, height: 1 };
   vi.stubGlobal("createImageBitmap", async () => ({ width: 400, height: 600, close() {} }));
   vi.stubGlobal("document", { createElement: () => ({
     getContext: () => ({ fillRect() {}, drawImage() {} }),
@@ -182,7 +190,7 @@ it("pairs the portrait overlay with each peer before receiving tracks and clears
     const path = new URL(url).pathname;
     if (path === offerUrl) {
       offers.push(JSON.parse(String(init?.body)).webrtc_id);
-      return offers.length === 1 ? Response.json({ ...answer, portrait_overlay: { crop, face } }) : secondOffer.promise;
+      return offers.length === 1 ? Response.json({ ...answer, portrait_overlay: { crop, face, source } }) : secondOffer.promise;
     }
     if (path === "/v1/sessions") return Response.json({
       session_id: "sess_fixture",
@@ -200,9 +208,10 @@ it("pairs the portrait overlay with each peer before receiving tracks and clears
   vi.stubGlobal("fetch", fetch);
   try {
     await session.start(settings, new Blob(["source"]), { x: 0.5, y: 0.5, size: 0.5 });
-    expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + "?layout=overlay&framing=manual",
+    const faceRegion = encodeURIComponent([0.25, 1 / 3, 0.5, 1 / 3].join(","));
+    expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + "?layout=scene&face_region=" + faceRegion,
       expect.objectContaining({ method: "PUT" }));
-    expect(rectanglesAtAnswer).toEqual([{ crop: { x: 0.25, y: expect.closeTo(250 / 600), width: 0.25, height: 1 / 6 }, face }]);
+    expect(rectanglesAtAnswer).toEqual([{ crop, face, source }]);
     expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
 
     connections[0]!.connectionState = "failed";
@@ -213,9 +222,9 @@ it("pairs the portrait overlay with each peer before receiving tracks and clears
     connections[0]!.ontrack?.({ track });
     expect(session.getSnapshot().remoteStream).toBeNull();
 
-    secondOffer.resolve(Response.json({ ...answer, portrait_overlay: null }));
+    secondOffer.resolve(Response.json({ ...answer, portrait_overlay: nextOverlay }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(rectanglesAtAnswer[1]).toBeNull();
+    expect(rectanglesAtAnswer).toEqual([{ crop, face, source }, expectedOverlay]);
     expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
   } finally {
     await session.stop();

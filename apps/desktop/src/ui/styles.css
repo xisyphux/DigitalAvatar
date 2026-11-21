@@ -98,16 +98,20 @@ button:disabled {
   position: absolute;
   display: block;
 }
-.album-face-layer {
+.album-scene-layer {
   position: absolute;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
   transition: opacity 80ms linear;
 }
-.album-face-layer[data-visible="true"] {
+.album-scene-layer[data-visible="true"] {
   opacity: 1;
 }
-.album-face-layer video {
+.album-scene-video {
+  position: absolute;
+}
+.album-scene-video video {
   object-fit: fill;
 }
 .album-animation-status {

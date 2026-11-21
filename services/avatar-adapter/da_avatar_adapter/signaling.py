@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 PORTRAIT_CONTENT_TYPES = frozenset({"image/jpeg", "image/png"})
 MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
 PortraitFraming = Literal["auto", "manual"]
-PortraitLayout = Literal["full", "overlay"]
+PortraitLayout = Literal["full", "overlay", "scene"]
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,7 @@ class AvatarPortrait:
     data: bytes
     framing: PortraitFraming = "auto"
     layout: PortraitLayout = "full"
+    face_region: _NormalizedRect | None = None
 
 
 class _NormalizedRect(BaseModel):
@@ -44,6 +45,11 @@ class _NormalizedRect(BaseModel):
         return self
 
 
+def parse_face_region(value: str) -> _NormalizedRect:
+    x, y, width, height = (float(part) for part in value.split(","))
+    return _NormalizedRect(x=x, y=y, width=width, height=height)
+
+
 class _PortraitOverlay(BaseModel):
     model_config = ConfigDict(extra="forbid")
     crop: _NormalizedRect
@@ -53,6 +59,21 @@ class _PortraitOverlay(BaseModel):
 class _PortraitOverlayResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     portrait_overlay: _PortraitOverlay | None
+
+
+class _PortraitScene(_PortraitOverlay):
+    source: _NormalizedRect
+
+    @model_validator(mode="after")
+    def check_full_crop(self) -> Self:
+        if (self.crop.x, self.crop.y, self.crop.width, self.crop.height) != (0, 0, 1, 1):
+            raise ValueError("portrait scene crop must cover the whole image")
+        return self
+
+
+class _PortraitSceneResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    portrait_overlay: _PortraitScene | None
 
 
 class AvatarEngineError(Exception):
@@ -117,8 +138,11 @@ class OacSignalingClient:
         params: dict[str, str] = {}
         if portrait.framing == "manual":
             params["framing"] = portrait.framing
-        if portrait.layout == "overlay":
+        if portrait.layout != "full":
             params["layout"] = portrait.layout
+        if portrait.layout == "scene" and portrait.face_region is not None:
+            region = portrait.face_region
+            params["face_region"] = f"{region.x},{region.y},{region.width},{region.height}"
         try:
             response = await self._client.put(
                 path, headers={**self._portrait_auth, "Content-Type": portrait.content_type},
@@ -139,9 +163,10 @@ class OacSignalingClient:
         forwarded = False
         try:
             overlay = None
-            if response.status_code == 200 and portrait.layout == "overlay":
+            if response.status_code == 200 and portrait.layout != "full":
+                response_model = _PortraitSceneResponse if portrait.layout == "scene" else _PortraitOverlayResponse
                 try:
-                    overlay = _PortraitOverlayResponse.model_validate_json(response.content, strict=True)
+                    overlay = response_model.model_validate_json(response.content, strict=True)
                 except ValidationError as exc:
                     raise AvatarEngineError("INVALID_PORTRAIT_OVERLAY_RESPONSE") from exc
             elif response.status_code != 204:

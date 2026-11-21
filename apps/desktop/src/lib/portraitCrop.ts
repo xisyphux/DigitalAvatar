@@ -17,6 +17,8 @@ export interface PortraitOverlay {
   readonly crop: NormalizedRect;
   /** The face's rectangle within the video patch. */
   readonly face: NormalizedRect;
+  /** The unpadded photo's rectangle in the square scene video. Omitted on older servers. */
+  readonly source?: NormalizedRect;
 }
 
 export const MIN_PORTRAIT_CROP_SIZE = 0.05;
@@ -51,18 +53,14 @@ export function parsePortraitOverlay(value: unknown): PortraitOverlay | null | u
   const record = value as Record<string, unknown>;
   const crop = parseNormalizedRect(record.crop);
   const face = parseNormalizedRect(record.face);
-  return crop && face ? { crop, face } : undefined;
+  if (!crop || !face) return undefined;
+  if (record.source === undefined) return { crop, face };
+  const source = parseNormalizedRect(record.source);
+  return source ? { crop, face, source } : undefined;
 }
 
-/** Map from the uploaded image into the original photo. The face stays relative to the patch. */
-export function mapPortraitOverlay(upload: NormalizedRect, { crop, face }: PortraitOverlay): PortraitOverlay {
-  return {
-    crop: {
-      x: upload.x + crop.x * upload.width,
-      y: upload.y + crop.y * upload.height,
-      width: crop.width * upload.width,
-      height: crop.height * upload.height,
-    },
-    face,
-  };
+/** Only a full-photo scene with known video padding can be placed over the original. */
+export function isPortraitScene(overlay: PortraitOverlay): boolean {
+  const { crop, source } = overlay;
+  return source !== undefined && crop.x === 0 && crop.y === 0 && crop.width === 1 && crop.height === 1;
 }

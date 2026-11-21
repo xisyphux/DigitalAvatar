@@ -72,7 +72,7 @@ export function PortraitCropEditor({ photo, disabled, storageError, onSave, onCl
         </div>
       }
     >
-      <p className="album-help">把要动的人脸和周围头部放进方框。方框用于定位人脸，通话仍显示完整照片。</p>
+      <p className="album-help">把要动的人脸放进方框。方框提示人脸位置，通话会处理并显示整张照片。</p>
       {loadError && <p className="form-error" role="alert">无法预览这张照片</p>}
       {storageError && <p className="form-error" role="alert">{storageError}</p>}
       {bitmap && region && (

@@ -6,7 +6,7 @@ import type { Shell } from "./desktopBridge.js";
 import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
 import { EMPTY_LATENCY, latencyReducer, type LatencyState } from "./latency.js";
 import type { OacMessage } from "./oacChannel.js";
-import { mapPortraitOverlay, type NormalizedRect, type PortraitCrop, type PortraitOverlay } from "./portraitCrop.js";
+import { isPortraitScene, type PortraitCrop, type PortraitOverlay } from "./portraitCrop.js";
 import type { Settings } from "./settings.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
@@ -49,7 +49,7 @@ export interface SessionState {
   rttMs: number | null;
   fusionSummary: string | null;
   remoteStream: MediaStream | null;
-  /** Undefined until the current peer responds, or on older servers. Null means no face was located. */
+  /** Undefined until the current peer provides scene metadata. Null means no face was located. */
   portraitOverlay: PortraitOverlay | null | undefined;
   cameraStream: MediaStream | null;
   perception: PerceptionStatus;
@@ -124,7 +124,7 @@ export class SessionController {
   private session: CreateSessionResponse | null = null;
   private channel: ControlChannel | null = null;
   private peer: AvatarPeer | null = null;
-  private portraitUploadRegion: NormalizedRect | null = null;
+  private portraitScene = false;
   private perception: MediaPipePerception | null = null;
   private perceptionLoad: Promise<MediaPipePerception> | null = null;
   /** Video element perception was (or is being) started for; prevents double starts. */
@@ -206,9 +206,9 @@ export class SessionController {
       this.session = session;
       if (prepared) {
         await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared.jpeg,
-          undefined, portraitCrop ? "manual" : undefined, "overlay");
+          undefined, undefined, "scene", prepared.faceRegion);
         if (generation !== this.generation) return;
-        this.portraitUploadRegion = prepared.uploadRegion;
+        this.portraitScene = true;
       }
       this.update({ sessionId: session.session_id, phase: "running", startedAtMs: Date.now() });
       this.note(`会话已创建：${session.session_id}`);
@@ -247,7 +247,7 @@ export class SessionController {
 
     this.peer?.dispose();
     this.peer = null;
-    this.portraitUploadRegion = null;
+    this.portraitScene = false;
     this.update({ remoteStream: null, portraitOverlay: undefined });
     this.channel?.close();
     this.channel = null;
@@ -537,10 +537,10 @@ export class SessionController {
     });
     this.peer = peer;
     peer.on("remoteStream", (remoteStream) => this.update({ remoteStream }));
-    const uploadRegion = this.portraitUploadRegion;
-    if (uploadRegion) {
+    if (this.portraitScene) {
       peer.on("portraitOverlay", (overlay) => {
-        if (this.peer === peer) this.update({ portraitOverlay: overlay && mapPortraitOverlay(uploadRegion, overlay) });
+        if (this.peer !== peer) return;
+        this.update({ portraitOverlay: overlay && !isPortraitScene(overlay) ? undefined : overlay });
       });
     }
     peer.on("dataChannelOpen", (dataChannelOpen) => this.update({ dataChannelOpen }));

@@ -71,6 +71,17 @@ export async function createSession(
   return result.value;
 }
 
+async function rejectsSceneLayout(response: Response): Promise<boolean> {
+  const body: unknown = await response.clone().json().catch(() => null);
+  if (!body || typeof body !== "object" || !("detail" in body) || !Array.isArray(body.detail)) return false;
+  return body.detail.some((issue: unknown) => {
+    if (!issue || typeof issue !== "object") return false;
+    const { type, loc, input } = issue as Record<string, unknown>;
+    return type === "literal_error" && input === "scene" && Array.isArray(loc)
+      && loc.length === 2 && loc[0] === "query" && loc[1] === "layout";
+  });
+}
+
 /** Upload the explicitly selected portrait before WebRTC signaling. */
 export async function setSessionPortrait(
   baseUrl: string,
@@ -79,18 +90,28 @@ export async function setSessionPortrait(
   portrait: Blob,
   fetchImpl: FetchLike = fetch,
   framing?: "manual",
-  layout?: "overlay",
+  layout?: "overlay" | "scene",
+  faceRegion?: NormalizedRect,
 ): Promise<void> {
   const params = new URLSearchParams();
   if (layout) params.set("layout", layout);
-  if (framing) params.set("framing", framing);
-  const query = params.size ? `?${params}` : "";
-  const res = await fetchImpl(`${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait${query}`, {
+  if (layout === "scene") {
+    if (faceRegion) {
+      const { x, y, width, height } = faceRegion;
+      params.set("face_region", [x, y, width, height].join(","));
+    }
+  } else if (framing) {
+    params.set("framing", framing);
+  }
+  const url = `${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait`;
+  const upload = (query: string) => fetchImpl(url + query, {
     method: "PUT",
     headers: { "Content-Type": portrait.type, Authorization: `Bearer ${sessionToken}` },
     body: portrait,
     signal: AbortSignal.timeout(15_000),
   });
+  let res = await upload(params.size ? `?${params}` : "");
+  if (layout === "scene" && res.status === 422 && await rejectsSceneLayout(res)) res = await upload("");
   if (res.status === 404) {
     const err = await failure(res, "上传角色照片");
     if (err.code === "Not Found") throw new ApiError("服务器尚未接入照片角色，请升级服务端", 404, err.code);
@@ -101,26 +122,27 @@ export async function setSessionPortrait(
 
 const MAX_PORTRAIT_BYTES = 5 * 1024 * 1024;
 
-/** Encode a local crop and retain its rectangle in the orientation-corrected original photo. */
+/** Encode the whole upright photo and optionally indicate which region to search for a face. */
 export async function prepareSessionPortrait(
   photo: Blob,
   crop?: PortraitCrop,
-): Promise<{ jpeg: Blob; uploadRegion: NormalizedRect }> {
-  const bitmap = await createImageBitmap(photo).catch(() => {
+): Promise<{ jpeg: Blob; faceRegion?: NormalizedRect }> {
+  const bitmap = await createImageBitmap(photo, { imageOrientation: "from-image" }).catch(() => {
     throw new Error("无法读取角色照片，请换一张照片再试");
   });
   try {
-    const region = portraitRegion(bitmap.width, bitmap.height, crop);
+    const { width, height } = bitmap;
+    const region = crop ? portraitRegion(width, height, crop) : undefined;
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("无法准备角色照片");
     const encode = (maxSide: number) => new Promise<Blob>((resolve, reject) => {
-      const scale = Math.min(1, maxSide / Math.max(region.width, region.height));
-      canvas.width = Math.max(1, Math.round(region.width * scale));
-      canvas.height = Math.max(1, Math.round(region.height * scale));
+      const scale = Math.min(1, maxSide / Math.max(width, height));
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(bitmap, region.x, region.y, region.width, region.height, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
       canvas.toBlob((blob) => {
         if (blob) resolve(blob);
         else reject(new Error("无法压缩角色照片"));
@@ -128,15 +150,17 @@ export async function prepareSessionPortrait(
     });
     let jpeg = await encode(2048);
     if (jpeg.size > MAX_PORTRAIT_BYTES) jpeg = await encode(1024);
-    if (jpeg.size > MAX_PORTRAIT_BYTES) throw new Error("角色照片压缩后仍超过 5 MiB，请缩小取景范围或换一张照片");
+    if (jpeg.size > MAX_PORTRAIT_BYTES) throw new Error("角色照片压缩后仍超过 5 MiB，请换一张照片");
     return {
       jpeg,
-      uploadRegion: {
-        x: region.x / bitmap.width,
-        y: region.y / bitmap.height,
-        width: region.width / bitmap.width,
-        height: region.height / bitmap.height,
-      },
+      ...(region && {
+        faceRegion: {
+          x: region.x / width,
+          y: region.y / height,
+          width: region.width / width,
+          height: region.height / height,
+        },
+      }),
     };
   } finally {
     bitmap.close();

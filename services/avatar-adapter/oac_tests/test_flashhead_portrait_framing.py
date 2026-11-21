@@ -202,3 +202,126 @@ def test_overlay_manual_square_stays_in_place_even_for_offset_face(monkeypatch):
     assert overlay["crop"] == {"x": 0, "y": 0, "width": 1, "height": 1}
     assert overlay["face"] == pytest.approx({"x": 470 / 512, "y": 60 / 512,
                                              "width": 42 / 512, "height": 64 / 512})
+
+
+def test_scene_letterboxes_complete_original_and_keeps_face_source_coordinates(monkeypatch):
+    image = Image.new("RGB", (800, 400), "blue")
+    image.paste("red", (0, 0, 50, 50))
+    image.paste("yellow", (750, 350, 800, 400))
+    selected = (240, 100, 320, 180)
+    monkeypatch.setattr(framing, "_scene_faces", lambda _image, _region: ([selected], None))
+    monkeypatch.setattr(framing, "_confirm_scene_face", lambda _image, face: ((face, 50), False))
+
+    result = framing.frame_session_portrait_scene(image, None)
+
+    assert result is not None
+    canvas, metadata = result
+    assert canvas.size == (512, 512)
+    assert canvas.getpixel((0, 128)) == (255, 0, 0)
+    assert canvas.getpixel((511, 383)) == (255, 255, 0)
+    assert metadata["crop"] == {"x": 0, "y": 0, "width": 1, "height": 1}
+    assert metadata["face"] == pytest.approx({"x": 0.3, "y": 0.25, "width": 0.1, "height": 0.2})
+    assert metadata["source"] == {"x": 0, "y": 0.25, "width": 1, "height": 0.5}
+
+
+def test_scene_rejects_face_too_small_after_full_image_scaling(monkeypatch):
+    image = Image.new("RGB", (1024, 576), "blue")
+    selected = (250, 132, 310, 190)
+    monkeypatch.setattr(framing, "_scene_faces", lambda _image, _region: ([selected], None))
+    monkeypatch.setattr(framing, "_confirm_scene_face", lambda _image, face: ((face, 38), False))
+
+    assert framing.frame_session_portrait_scene(image, None) is None
+
+
+@pytest.mark.parametrize("distant_face", [False, True])
+def test_scene_hint_maps_to_source_and_checks_for_other_faces(monkeypatch, distant_face):
+    image = Image.new("RGB", (800, 400), "blue")
+    selected = (430, 90, 490, 170)
+    scans = []
+
+    def detect(photo, *, check_close_windows):
+        assert check_close_windows
+        scans.append(photo.size)
+        if photo.size == (200, 250):
+            return [(30, 40, 90, 120)]
+        return [selected, (100, 100, 150, 170)] if distant_face else [selected]
+
+    monkeypatch.setattr(framing, "_detect_faces", detect)
+
+    boxes, hinted = framing._scene_faces(image, (0.5, 0.125, 0.25, 0.625))
+
+    assert scans == [(200, 250), (800, 400)]
+    assert boxes == ([selected, (100, 100, 150, 170)] if distant_face else [selected])
+    assert hinted == [selected]
+
+
+@pytest.mark.parametrize("third_verified", [False, True])
+def test_scene_independently_verifies_coarse_faces_before_checking_uniqueness(monkeypatch, third_verified):
+    image = Image.new("RGB", (800, 400), "blue")
+    real = (120, 90, 240, 190)
+    false = (320, 180, 460, 330)
+    third = (540, 100, 690, 210)
+    checked = []
+
+    def confirm(_image, face):
+        checked.append(face)
+        return ((face, 50), False) if face == real or (face == third and third_verified) else (None, False)
+
+    monkeypatch.setattr(framing, "_scene_faces", lambda _image, _region: ([real, false, third], None))
+    monkeypatch.setattr(framing, "_confirm_scene_face", confirm)
+
+    result = framing.frame_session_portrait_scene(image, None)
+
+    assert (result is None) == third_verified
+    assert checked == [real, false, third]
+
+
+def test_scene_hint_never_selects_a_verified_face_outside_the_hint(monkeypatch):
+    image = Image.new("RGB", (800, 400), "blue")
+    hinted = (500, 100, 620, 220)
+    outside = (120, 100, 240, 220)
+    monkeypatch.setattr(framing, "_scene_faces", lambda _image, _region: ([hinted, outside], [hinted]))
+    monkeypatch.setattr(framing, "_confirm_scene_face",
+                        lambda _image, face: ((face, 55), False) if face == outside else (None, False))
+
+    assert framing.frame_session_portrait_scene(image, (0.6, 0.2, 0.3, 0.4)) is None
+
+
+def test_scene_rejects_multiple_mesh_faces_even_if_another_candidate_confirms(monkeypatch):
+    image = Image.new("RGB", (800, 400), "blue")
+    confirmed = (130, 120, 240, 240)
+    ambiguous = (540, 120, 640, 235)
+    monkeypatch.setattr(framing, "_scene_faces", lambda _image, _region: ([confirmed, ambiguous], None))
+    monkeypatch.setattr(framing, "_confirm_scene_face",
+                        lambda _image, face: ((face, 55), False) if face == confirmed else (None, True))
+
+    assert framing.frame_session_portrait_scene(image, None) is None
+
+
+@pytest.mark.parametrize("mesh_case", ["one", "none", "two", "wrong_box", "bad_geometry"])
+def test_scene_face_requires_matching_independent_landmarks(monkeypatch, mesh_case):
+    image = Image.new("RGB", (800, 400), "blue")
+    selected = (240, 100, 320, 180)
+    crop, _ = framing._crop_for_face(image.size, selected)
+    assert crop is not None
+    left, top, right, _ = crop
+    side = right - left
+    landmarks = [(0.5, 0.5)] * 468
+    points = {33: (260, 126), 263: (300, 126), 1: (280, 144), 13: (280, 156),
+              10: (280, 100), 152: (280, 180), 234: (242, 138), 454: (318, 138)}
+    if mesh_case == "wrong_box":
+        points = {key: (x + 80, y) for key, (x, y) in points.items()}
+    if mesh_case == "bad_geometry":
+        points[13] = (280, 110)
+    for index, (x, y) in points.items():
+        landmarks[index] = ((x - left) / side, (y - top) / side)
+    meshes = [] if mesh_case == "none" else [landmarks] * (2 if mesh_case == "two" else 1)
+    monkeypatch.setattr(framing, "_mesh_landmarks", lambda _image: meshes)
+
+    result, multiple = framing._confirm_scene_face(image, selected)
+
+    assert multiple is (mesh_case == "two")
+    if mesh_case == "one":
+        assert result is not None and result[1] == pytest.approx(40)
+    else:
+        assert result is None

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { prepareSessionPortrait, setSessionPortrait } from "../src/lib/api.js";
-import { mapPortraitOverlay, parsePortraitOverlay, portraitRegion } from "../src/lib/portraitCrop.js";
+import { prepareSessionPortrait } from "../src/lib/api.js";
+import { isPortraitScene, parsePortraitOverlay, portraitRegion } from "../src/lib/portraitCrop.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -13,9 +13,10 @@ function mockEncoder(width: number, height: number, outputs: Blob[]) {
   const toBlob = vi.fn((callback: BlobCallback, _type: string, _quality: number) => {
     callback(outputs.shift() ?? null);
   });
-  vi.stubGlobal("createImageBitmap", vi.fn(async () => bitmap));
+  const decode = vi.fn(async () => bitmap);
+  vi.stubGlobal("createImageBitmap", decode);
   vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => context, toBlob }) });
-  return { bitmap, drawImage: context.drawImage, toBlob };
+  return { bitmap, decode, drawImage: context.drawImage, toBlob };
 }
 
 describe("portrait region", () => {
@@ -28,56 +29,48 @@ describe("portrait region", () => {
     expect(() => portraitRegion(900, 1500, { x: 2, y: 0, size: 1 })).toThrow(/重新设置/);
   });
 
-  it("encodes and uploads only the saved region using the same portrait endpoint", async () => {
-    const { bitmap, drawImage, toBlob } = mockEncoder(4000, 3000, [uploadJpeg]);
-    const { jpeg } = await prepareSessionPortrait(sourcePhoto, { x: 0.75, y: 0.25, size: 0.8 });
-    expect(drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 1200, 150, 2400, 2400, 0, 0, 2048, 2048);
+  it("encodes the upright full photo with a saved region as an integer-pixel face hint", async () => {
+    const { bitmap, decode, drawImage, toBlob } = mockEncoder(403, 607, [uploadJpeg]);
+    const prepared = await prepareSessionPortrait(sourcePhoto, { x: 0.75, y: 0.25, size: 0.543 });
+    expect(prepared).toEqual({ jpeg: uploadJpeg, faceRegion: { x: 138 / 403, y: 97 / 607, width: 219 / 403, height: 219 / 607 } });
+    expect(decode).toHaveBeenCalledExactlyOnceWith(sourcePhoto, { imageOrientation: "from-image" });
+    expect(drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 0, 0, 403, 607, 0, 0, 403, 607);
     expect(toBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Function), "image/jpeg", 0.88);
     expect(bitmap.close).toHaveBeenCalledOnce();
-
-    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
-    await setSessionPortrait("http://localhost:8100", "sess_1", "token", jpeg, fetch, "manual");
-    expect(fetch).toHaveBeenCalledExactlyOnceWith("http://localhost:8100/v1/sessions/sess_1/avatar/portrait?framing=manual", expect.objectContaining({
-      method: "PUT", body: uploadJpeg,
-    }));
   });
 
   it("uses the whole image without crop metadata and reduces the long edge only if the JPEG is too large", async () => {
     const oversized = new Blob([new Uint8Array(5 * 1024 * 1024 + 1)], { type: "image/jpeg" });
     const { bitmap, drawImage } = mockEncoder(4000, 2000, [oversized, uploadJpeg]);
-    await expect(prepareSessionPortrait(sourcePhoto)).resolves.toEqual({
-      jpeg: uploadJpeg,
-      uploadRegion: { x: 0, y: 0, width: 1, height: 1 },
-    });
+    await expect(prepareSessionPortrait(sourcePhoto)).resolves.toEqual({ jpeg: uploadJpeg });
     expect(drawImage.mock.calls).toEqual([
       [bitmap, 0, 0, 4000, 2000, 0, 0, 2048, 1024],
       [bitmap, 0, 0, 4000, 2000, 0, 0, 1024, 512],
     ]);
   });
 
-  it("maps the video crop into the integer region used to encode the original photo", async () => {
-    mockEncoder(403, 607, [uploadJpeg]);
-    const prepared = await prepareSessionPortrait(sourcePhoto, { x: 0.75, y: 0.25, size: 0.543 });
-    expect(prepared).toEqual({ jpeg: uploadJpeg, uploadRegion: { x: 138 / 403, y: 97 / 607, width: 219 / 403, height: 219 / 607 } });
-    const face = { x: 0.15, y: 0.2, width: 0.6, height: 0.45 };
-    const mapped = mapPortraitOverlay(prepared.uploadRegion, { crop: { x: 0.25, y: 0.5, width: 0.5, height: 0.5 }, face });
-    expect(mapped.crop.x).toBeCloseTo((138 + 0.25 * 219) / 403);
-    expect(mapped.crop.y).toBeCloseTo((97 + 0.5 * 219) / 607);
-    expect(mapped.crop.width).toBeCloseTo(0.5 * 219 / 403);
-    expect(mapped.crop.height).toBeCloseTo(0.5 * 219 / 607);
-    expect(mapped.face).toBe(face);
-  });
-
   it("accepts bounded normalized regions and rejects unusable metadata", () => {
     const crop = { x: 0, y: 0, width: 1, height: 1 };
     const face = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
     expect(parsePortraitOverlay({ crop, face })).toEqual({ crop, face });
+    expect(parsePortraitOverlay({ crop, face, source: face })).toEqual({ crop, face, source: face });
     expect(parsePortraitOverlay(null)).toBeNull();
     expect(parsePortraitOverlay(undefined)).toBeUndefined();
     expect(parsePortraitOverlay({ crop })).toBeUndefined();
+    expect(parsePortraitOverlay({ crop, face, source: null })).toBeUndefined();
     for (const invalid of [{ x: -0.1 }, { y: NaN }, { width: 0 }, { height: 0.8 }, { width: "0.5" }]) {
       expect(parsePortraitOverlay({ crop, face: { ...face, ...invalid } })).toBeUndefined();
       expect(parsePortraitOverlay({ face, crop: { ...face, ...invalid } })).toBeUndefined();
+      expect(parsePortraitOverlay({ crop, face, source: { ...face, ...invalid } })).toBeUndefined();
     }
+  });
+
+  it("requires full-image scene geometry and known source padding for compositing", () => {
+    const crop = { x: 0, y: 0, width: 1, height: 1 };
+    const face = { x: 0.15, y: 0.2, width: 0.6, height: 0.45 };
+    const source = { x: 0.125, y: 0, width: 0.75, height: 1 };
+    expect(isPortraitScene({ crop, face, source })).toBe(true);
+    expect(isPortraitScene({ crop, face })).toBe(false);
+    expect(isPortraitScene({ crop: { ...crop, height: 0.8 }, face, source })).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSession, deleteSession, detectPlatform, setSessionPortrait, ApiError } from "../src/lib/api.js";
+import { createSession, deleteSession, detectPlatform, setSessionPortrait, ApiError, type FetchLike } from "../src/lib/api.js";
 import { latencyReducer, EMPTY_LATENCY } from "../src/lib/latency.js";
 import {
   loadSettings,
@@ -51,16 +51,17 @@ describe("webrtc helpers", () => {
   });
 
   it("reads optional portrait metadata separately from the SDP answer", async () => {
-    const portrait_overlay = {
-      crop: { x: 0.2, y: 0.2, width: 0.5, height: 0.6 },
+    const portraitOverlay = {
+      crop: { x: 0, y: 0, width: 1, height: 1 },
       face: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+      source: { x: 0.2, y: 0, width: 0.6, height: 1 },
     };
     const receive = vi.fn();
     const description = { type: "answer", sdp: "answer-sdp" };
-    const fetchImpl = vi.fn(async () => json(200, { ...description, portrait_overlay }));
+    const fetchImpl = vi.fn(async () => json(200, { ...description, portrait_overlay: portraitOverlay }));
     await expect(postOffer("http://o/v1/avatar/offer", "stok", { sdp: "offer-sdp", webrtcId: "sess-x1" }, fetchImpl, receive))
       .resolves.toEqual(description);
-    expect(receive).toHaveBeenNthCalledWith(1, portrait_overlay);
+    expect(receive).toHaveBeenNthCalledWith(1, portraitOverlay);
 
     parseOfferAnswer(200, JSON.stringify({ ...description, portrait_overlay: null }), receive);
     expect(receive).toHaveBeenNthCalledWith(2, null);
@@ -122,15 +123,42 @@ describe("REST api", () => {
     await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, outdated)).rejects.toThrow(/升级服务端/);
   });
 
-  it("opts into portrait overlay separately from manual framing", async () => {
+  it("preserves legacy framing and opts into a full scene with an optional face region", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, "manual");
     await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "overlay");
     await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, "manual", "overlay");
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "scene");
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, "manual", "scene",
+      { x: 0.25, y: 0.125, width: 0.5, height: 0.75 });
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "http://o/v1/sessions/sess_1/avatar/portrait?framing=manual",
       "http://o/v1/sessions/sess_1/avatar/portrait?layout=overlay",
       "http://o/v1/sessions/sess_1/avatar/portrait?layout=overlay&framing=manual",
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=scene",
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=scene&face_region=0.25%2C0.125%2C0.5%2C0.75",
     ]);
+  });
+
+  it("allows an older server to use the full portrait when its layout enum rejects scene", async () => {
+    const fetchImpl = vi.fn<FetchLike>()
+      .mockResolvedValueOnce(json(422, { detail: [{
+        loc: ["query", "layout"], type: "literal_error", input: "scene", msg: "Input should be 'full' or 'overlay'",
+      }] }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
+    const url = "http://o/v1/sessions/sess_1/avatar/portrait";
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "scene",
+      { x: 0.25, y: 0.125, width: 0.5, height: 0.75 });
+    expect(fetchImpl).toHaveBeenNthCalledWith(1, url + "?layout=scene&face_region=0.25%2C0.125%2C0.5%2C0.75",
+      expect.objectContaining({ body: portrait }));
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, url, expect.objectContaining({ method: "PUT", body: portrait }));
+
+    fetchImpl.mockReset().mockResolvedValueOnce(json(422, { detail: "INVALID_PORTRAIT_FACE_REGION" }));
+    await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "scene"))
+      .rejects.toMatchObject({ status: 422, code: "INVALID_PORTRAIT_FACE_REGION" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
   it("labels the platform", () => {

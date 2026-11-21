@@ -14,6 +14,7 @@ from da_avatar_adapter.signaling import (
     AvatarPortrait,
     PortraitFraming,
     PortraitLayout,
+    parse_face_region,
 )
 from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Query, Request, WebSocket
@@ -127,7 +128,8 @@ class Api:
         @router.put("/v1/sessions/{session_id}/avatar/portrait", status_code=204)
         async def set_avatar_portrait(
             session_id: str, request: Request, framing: PortraitFraming = "auto",
-            layout: PortraitLayout = "full", authorization: str | None = Header(default=None),
+            layout: PortraitLayout = "full", face_region: str | None = None,
+            authorization: str | None = Header(default=None),
         ) -> None:
             self._session_claims(authorization, session_id)
             session = self.manager.get(session_id)
@@ -136,6 +138,16 @@ class Api:
             content_type = request.headers.get("content-type", "").lower()
             if content_type not in PORTRAIT_CONTENT_TYPES:
                 raise HTTPException(status_code=415, detail="INVALID_AVATAR_PORTRAIT")
+            if layout == "scene" and framing == "manual":
+                raise HTTPException(status_code=422, detail="INVALID_AVATAR_PORTRAIT")
+            region = None
+            if face_region is not None:
+                if layout != "scene":
+                    raise HTTPException(status_code=422, detail="INVALID_PORTRAIT_FACE_REGION")
+                try:
+                    region = parse_face_region(face_region)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail="INVALID_PORTRAIT_FACE_REGION") from exc
             async with session.avatar_lock:
                 if session.avatar_offer_started:
                     raise HTTPException(status_code=409, detail="AVATAR_OFFER_ALREADY_STARTED")
@@ -149,7 +161,8 @@ class Api:
                     raise HTTPException(status_code=422, detail="INVALID_AVATAR_PORTRAIT")
                 if self.manager.get(session_id) is not session:
                     raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
-                session.avatar_portrait = AvatarPortrait(content_type, bytes(body), framing=framing, layout=layout)
+                session.avatar_portrait = AvatarPortrait(content_type, bytes(body), framing=framing, layout=layout,
+                                                        face_region=region)
                 session.touch()
 
         @router.post("/v1/sessions/{session_id}/avatar/offer")

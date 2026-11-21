@@ -1,4 +1,4 @@
-"""Automatic head-and-shoulders framing for uploaded FlashHead portraits."""
+"""Framing and verification for uploaded FlashHead portraits."""
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ from typing import TypedDict
 
 import numpy as np
 from loguru import logger
-from PIL import Image
+from PIL import Image, ImageOps
 
 FaceBox = tuple[float, float, float, float]  # left, top, right, bottom in source pixels
 CropBox = tuple[int, int, int, int]
+FaceRegion = tuple[float, float, float, float]  # normalized x, y, width, height
 _MIN_FACE_PIXELS = 24
 _MIN_CENTERED_FACE_FRACTION = 0.32
 _CROP_TO_FACE_RATIO = 2.6
@@ -20,6 +21,10 @@ _FULL_IMAGE_CONFIDENCE = 0.55
 _WINDOW_CONFIDENCE = 0.65
 _WINDOW_FRACTION = 0.60
 _DUPLICATE_IOU = 0.4
+_MODEL_SIDE = 512
+_MIN_SOURCE_EYE_SPAN = 16
+_MIN_MODEL_EYE_SPAN = 24
+_MAX_SCENE_FACE_CANDIDATES = 4
 
 
 class OverlayRectangle(TypedDict):
@@ -32,6 +37,10 @@ class OverlayRectangle(TypedDict):
 class PortraitOverlay(TypedDict):
     crop: OverlayRectangle
     face: OverlayRectangle
+
+
+class PortraitScene(PortraitOverlay):
+    source: OverlayRectangle
 
 
 def _center_square(width: int, height: int) -> CropBox:
@@ -82,30 +91,36 @@ def _same_face(first: FaceBox, second: FaceBox) -> bool:
     return union > 0 and overlap / union >= _DUPLICATE_IOU
 
 
-def _detect_faces(image: Image.Image) -> list[FaceBox]:
+def _detect_faces(image: Image.Image, *, check_close_windows: bool = False) -> list[FaceBox]:
     # The FlashHead runtime pins MediaPipe 0.10.21, whose full-range detector includes its own model.
     # Lazy import keeps portrait detection off the LiteAvatar and OAC startup paths.
     from mediapipe.python.solutions.face_detection import FaceDetection
 
     with FaceDetection(model_selection=1, min_detection_confidence=_FULL_IMAGE_CONFIDENCE) as detector:
         faces = _faces_in_window(detector, image, (0, 0, image.width, image.height), _FULL_IMAGE_CONFIDENCE)
-        if len(faces) > 1 or (faces and _crop_for_face(image.size, faces[0])[1] == "already_framed"):
+        if len(faces) > _MAX_SCENE_FACE_CANDIDATES:
+            return faces
+        if not check_close_windows and (len(faces) > 1 or (faces
+                and _crop_for_face(image.size, faces[0])[1] == "already_framed")):
             return faces
         for window in _search_windows(*image.size):
             candidates = _faces_in_window(detector, image, window, _WINDOW_CONFIDENCE)
-            if len(candidates) > 1:
+            if not check_close_windows and len(candidates) > 1:
                 return candidates
-            if not candidates:
-                continue
-            candidate = candidates[0]
-            if not faces:
-                faces.append(candidate)
-            elif not _same_face(candidate, faces[0]):
-                return [faces[0], candidate]
-            elif (_crop_for_face(image.size, faces[0])[1] in {"invalid_box", "face_too_small"}
-                  and _crop_for_face(image.size, candidate)[1] in {"reframed", "already_framed"}):
-                # A closer view can measure both sides of the same face more accurately.
-                faces[0] = candidate
+            existing = len(faces)
+            matched = set()
+            for candidate in candidates:
+                index = next((i for i in range(existing) if i not in matched and _same_face(candidate, faces[i])), None)
+                if index is None:
+                    faces.append(candidate)
+                    continue
+                matched.add(index)
+                if (_crop_for_face(image.size, faces[index])[1] in {"invalid_box", "face_too_small"}
+                        and _crop_for_face(image.size, candidate)[1] in {"reframed", "already_framed"}):
+                    # A closer view can measure both sides of the same face more accurately.
+                    faces[index] = candidate
+            if len(faces) > (_MAX_SCENE_FACE_CANDIDATES if check_close_windows else 1):
+                return faces
         return faces
 
 
@@ -204,3 +219,145 @@ def frame_session_portrait_overlay(image: Image.Image, manual: bool) -> tuple[Im
     }
     logger.info("FlashHead portrait overlay status=ready input={}x{} output={}x{} faces=1", width, height, side, side)
     return image.crop(crop), mapping
+
+
+def _scene_faces(image: Image.Image, region: FaceRegion | None) -> tuple[list[FaceBox], list[FaceBox] | None]:
+    if region is None:
+        return _detect_faces(image, check_close_windows=True), None
+
+    x, y, width, height = region
+    left, top = math.floor(x * image.width), math.floor(y * image.height)
+    right = min(image.width, math.ceil((x + width) * image.width))
+    bottom = min(image.height, math.ceil((y + height) * image.height))
+    if min(right - left, bottom - top) < _MIN_FACE_PIXELS:
+        return [], []
+    if (left, top, right, bottom) == (0, 0, *image.size):
+        faces = _detect_faces(image, check_close_windows=True)
+        return faces, faces
+    matches = _detect_faces(image.crop((left, top, right, bottom)), check_close_windows=True)
+    hinted = [(x1 + left, y1 + top, x2 + left, y2 + top) for x1, y1, x2, y2 in matches]
+    if not hinted or len(hinted) > _MAX_SCENE_FACE_CANDIDATES:
+        return hinted, hinted
+
+    # A hint helps locate the face, but the full-frame model cannot select one person in a group.
+    full = _detect_faces(image, check_close_windows=True)
+    if len(full) > _MAX_SCENE_FACE_CANDIDATES:
+        return full, hinted
+    candidates = hinted.copy()
+    for face in full:
+        if not any(_same_face(face, selected) for selected in hinted):
+            candidates.append(face)
+    return candidates, hinted
+
+
+def _mesh_landmarks(image: Image.Image) -> list[list[tuple[float, float]]]:
+    from mediapipe.python.solutions.face_mesh import FaceMesh
+
+    pixels = np.asarray(image.resize((384, 384), Image.Resampling.LANCZOS))
+    with FaceMesh(static_image_mode=True, max_num_faces=2, refine_landmarks=False,
+                  min_detection_confidence=0.7, min_tracking_confidence=0.7) as mesh:
+        detected = mesh.process(pixels).multi_face_landmarks or []
+    return [[(point.x, point.y) for point in face.landmark] for face in detected]
+
+
+def _confirm_scene_face(
+    image: Image.Image, face: FaceBox,
+) -> tuple[tuple[FaceBox, float] | None, bool]:
+    crop, status = _crop_for_face(image.size, face)
+    if crop is None:
+        if status != "already_framed":
+            return None, False
+        crop = _center_square(*image.size)
+    left, top, right, _ = crop
+    side = right - left
+    landmarks = _mesh_landmarks(image.crop(crop))
+    if len(landmarks) != 1:
+        return None, len(landmarks) > 1
+
+    points = np.asarray(landmarks[0])
+    eye_left, eye_right = points[33], points[263]
+    eye_axis = eye_right - eye_left
+    eye_span = float(np.linalg.norm(eye_axis))
+    if not math.isfinite(eye_span) or eye_span * side < _MIN_SOURCE_EYE_SPAN or eye_axis[0] <= 0:
+        return None, False
+    eye_center = (eye_left + eye_right) / 2
+    down = np.array([-eye_axis[1], eye_axis[0]]) / eye_span
+    nose, lips = points[1], points[13]
+    along = eye_axis / eye_span
+    nose_x = float((nose - eye_center) @ along / eye_span)
+    lips_x = float((lips - eye_center) @ along / eye_span)
+    nose_y = float((nose - eye_center) @ down / eye_span)
+    lips_y = float((lips - eye_center) @ down / eye_span)
+    if not (abs(nose_x) <= 0.65 and abs(lips_x) <= 0.65
+            and 0.14 <= nose_y <= 0.8 and nose_y + 0.12 <= lips_y <= 1.35):
+        return None, False
+
+    # Compare an independently estimated face oval against the detector before trusting the hint.
+    oval = points[[10, 152, 234, 454]] * side
+    if not np.isfinite(oval).all():
+        return None, False
+    min_x, min_y = oval.min(axis=0)
+    max_x, max_y = oval.max(axis=0)
+    verified = (max(0.0, min_x + left), max(0.0, min_y + top),
+                min(image.width, max_x + left), min(image.height, max_y + top))
+    if not _same_face(face, verified):
+        return None, False
+    return (verified, eye_span * side), False
+
+
+def frame_session_portrait_scene(
+    image: Image.Image, region: FaceRegion | None,
+) -> tuple[Image.Image, PortraitScene] | None:
+    """Verify a single usable face, then fit the complete photo into FlashHead's square input."""
+    try:
+        faces, hinted = _scene_faces(image, region)
+        confirmed: list[tuple[FaceBox, float]] = []
+        multiple = len(faces) > _MAX_SCENE_FACE_CANDIDATES
+        if not multiple:
+            for candidate in faces:
+                result, multiple = _confirm_scene_face(image, candidate)
+                if result is not None and not any(_same_face(result[0], other[0]) for other in confirmed):
+                    confirmed.append(result)
+                if multiple or len(confirmed) > 1:
+                    multiple = True
+                    break
+    except Exception as exc:
+        logger.info("FlashHead portrait scene status=detector_error/{} input={}x{}", type(exc).__name__, *image.size)
+        return None
+    if multiple or len(confirmed) != 1:
+        if multiple:
+            reason = "multiple_faces"
+        else:
+            reason = "face_not_confirmed" if faces else "no_face"
+        logger.info("FlashHead portrait scene status={} input={}x{} faces={}", reason, *image.size, len(faces))
+        return None
+
+    face, eye_span = confirmed[0]
+    image_width, image_height = image.size
+    x1, y1, x2, y2 = face
+    if region is not None and hinted is not None:
+        x, y, width, height = region
+        center_x, center_y = (x1 + x2) / (2 * image_width), (y1 + y2) / (2 * image_height)
+        if not (x <= center_x <= x + width and y <= center_y <= y + height
+                and any(_same_face(face, selected) for selected in hinted)):
+            logger.info("FlashHead portrait scene status=hint_not_confirmed input={}x{} faces=1", *image.size)
+            return None
+    if eye_span * _MODEL_SIDE / max(image.size) < _MIN_MODEL_EYE_SPAN:
+        logger.info("FlashHead portrait scene status=face_too_small input={}x{} faces=1", *image.size)
+        return None
+
+    contained = ImageOps.contain(image, (_MODEL_SIDE, _MODEL_SIDE), Image.Resampling.LANCZOS)
+    width, height = contained.size
+    left, top = (_MODEL_SIDE - width) // 2, (_MODEL_SIDE - height) // 2
+    pixels = np.pad(np.asarray(contained), ((top, _MODEL_SIDE - height - top),
+                    (left, _MODEL_SIDE - width - left), (0, 0)), mode="edge")
+    mapping: PortraitScene = {
+        "crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+        "face": {"x": x1 / image_width, "y": y1 / image_height,
+                 "width": (x2 - x1) / image_width, "height": (y2 - y1) / image_height},
+        "source": {"x": left / _MODEL_SIDE, "y": top / _MODEL_SIDE,
+                   "width": width / _MODEL_SIDE, "height": height / _MODEL_SIDE},
+    }
+    logger.info("FlashHead portrait scene status=ready input={}x{} content={}x{} faces=1 candidates={}",
+                image_width, image_height, width, height, len(faces))
+    return Image.fromarray(pixels), mapping

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 import secrets
 import threading
@@ -18,9 +19,10 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 if TYPE_CHECKING:
-    from da_bridge.flashhead_portrait_framing import PortraitOverlay
+    from da_bridge.flashhead_portrait_framing import FaceRegion, PortraitOverlay, PortraitScene
 
     OverlayFramer = Callable[[Image.Image, bool], tuple[Image.Image, PortraitOverlay] | None]
+    SceneFramer = Callable[[Image.Image, FaceRegion | None], tuple[Image.Image, PortraitScene] | None]
 
 MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
 _MAX_INPUT_SIDE = 4096
@@ -101,19 +103,34 @@ def _normalize_portrait(content: bytes, format_name: str,
     return _encode_portrait(frame_image(rgb) if frame_image is not None else rgb)
 
 
-def _normalize_overlay(content: bytes, format_name: str, manual: bool,
-                       frame_overlay: OverlayFramer) -> tuple[bytes | None, PortraitOverlay | None]:
-    result = frame_overlay(_decode_portrait(content, format_name, require_square=manual), manual)
+def _normalize_composite(content: bytes, format_name: str,
+                         frame: Callable[[Image.Image], tuple[Image.Image, PortraitOverlay] | None], *,
+                         require_square: bool = False) -> tuple[bytes | None, PortraitOverlay | None]:
+    result = frame(_decode_portrait(content, format_name, require_square=require_square))
     if result is None:
         return None, None
     cropped, overlay = result
     return _encode_portrait(cropped), overlay
 
 
+def _parse_face_region(value: str | None) -> FaceRegion | None:
+    if value is None:
+        return None
+    try:
+        x, y, width, height = map(float, value.split(","))
+    except ValueError as exc:
+        raise ValueError("face region must have four normalized coordinates") from exc
+    if (not all(math.isfinite(coordinate) and 0 <= coordinate <= 1 for coordinate in (x, y, width, height))
+            or width <= 0 or height <= 0 or x + width > 1 or y + height > 1):
+        raise ValueError("face region must fit within the normalized image")
+    return x, y, width, height
+
+
 def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[Portrait],
                          prepare: Callable[[bytes], Portrait],
                          frame_image: Callable[[Image.Image], Image.Image] | None = None,
-                         frame_overlay: OverlayFramer | None = None) -> None:
+                         frame_overlay: OverlayFramer | None = None,
+                         frame_scene: SceneFramer | None = None) -> None:
     if not token:
         raise ValueError("DA_INTERNAL_LLM_KEY is required for session portraits")
     authorization = f"Bearer {token}".encode()
@@ -133,10 +150,20 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
 
     @app.put(_PORTRAIT_PATH, status_code=204, include_in_schema=False)
     async def put_portrait(webrtc_id: str, request: Request, framing: Literal["auto", "manual"] = "auto",
-                           layout: Literal["full", "overlay"] = "full") -> Response:
+                           layout: Literal["full", "overlay", "scene"] = "full",
+                           face_region: str | None = None) -> Response:
         authorize(request, webrtc_id)
-        if layout == "overlay" and frame_overlay is None:
+        if (layout == "overlay" and frame_overlay is None) or (layout == "scene" and frame_scene is None):
             raise HTTPException(status_code=404)
+        manual = framing == "manual"
+        if layout == "scene" and manual:
+            raise HTTPException(status_code=422, detail="scene layout accepts a face region on the complete image")
+        if face_region is not None and layout != "scene":
+            raise HTTPException(status_code=422, detail="face region requires scene layout")
+        try:
+            region = _parse_face_region(face_region)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         mime_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         format_name = _FORMATS.get(mime_type)
         if format_name is None:
@@ -146,12 +173,15 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             if len(data) + len(chunk) > MAX_PORTRAIT_BYTES:
                 raise HTTPException(status_code=413, detail="portrait is larger than 5 MiB")
             data.extend(chunk)
-        manual = framing == "manual"
         overlay: PortraitOverlay | None = None
         try:
-            if layout == "overlay" and frame_overlay is not None:
-                normalized, overlay = await run_in_threadpool(_normalize_overlay, bytes(data), format_name,
-                                                              manual, frame_overlay)
+            if layout == "scene" and frame_scene is not None:
+                normalized, overlay = await run_in_threadpool(_normalize_composite, bytes(data), format_name,
+                                                              lambda image: frame_scene(image, region))
+            elif layout == "overlay" and frame_overlay is not None:
+                normalized, overlay = await run_in_threadpool(_normalize_composite, bytes(data), format_name,
+                                                              lambda image: frame_overlay(image, manual),
+                                                              require_square=manual)
             else:
                 normalized = await run_in_threadpool(_normalize_portrait, bytes(data), format_name,
                                                      None if manual else frame_image, require_square=manual)
@@ -168,7 +198,7 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             raise HTTPException(status_code=502, detail="could not prepare portrait") from exc
         if not store.put(webrtc_id, prepared):
             raise HTTPException(status_code=409, detail="portrait registration is busy")
-        if layout == "overlay":
+        if layout in {"overlay", "scene"}:
             return JSONResponse({"portrait_overlay": overlay})
         return Response(status_code=204)
 

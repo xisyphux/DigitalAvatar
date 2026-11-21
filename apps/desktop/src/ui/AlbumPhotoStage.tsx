@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AV_SPEECH_RMS } from "../lib/avSync.js";
 import type { PortraitOverlay } from "../lib/portraitCrop.js";
-import { fitAlbumPhoto, portraitFaceMask } from "../lib/portraitLayout.js";
+import { fitAlbumPhoto, portraitSceneMask } from "../lib/portraitLayout.js";
 import { MediaView } from "./MediaView.js";
 
 const SPEECH_HOLD_MS = 240;
@@ -73,7 +73,7 @@ export function AlbumPhotoStage({ photo, stream, overlay, onVideoElement }: Prop
   const stage = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [photoSize, setPhotoSize] = useState<{ url: string; width: number; height: number } | null>(null);
-  const [stageSize, setStageSize] = useState({ width: 0, height: 0, dpr: 1 });
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const [readyStream, setReadyStream] = useState<MediaStream | null>(null);
   const handleVideo = useCallback((el: HTMLVideoElement | null) => {
@@ -90,15 +90,11 @@ export function AlbumPhotoStage({ photo, stream, overlay, onVideoElement }: Prop
   useLayoutEffect(() => {
     const el = stage.current;
     if (!el) return;
-    const measure = () => setStageSize({ width: el.clientWidth, height: el.clientHeight, dpr: window.devicePixelRatio });
+    const measure = () => setStageSize({ width: el.clientWidth, height: el.clientHeight });
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    window.addEventListener("resize", measure);
     measure();
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-    };
+    return () => observer.disconnect();
   }, []);
   useLayoutEffect(readPhotoSize, [readPhotoSize]);
 
@@ -118,23 +114,28 @@ export function AlbumPhotoStage({ photo, stream, overlay, onVideoElement }: Prop
     };
   }, [stream, video]);
 
-  const speaking = useAvatarSpeaking(overlay ? stream : null);
-  const bounds = photoSize?.url === photo.url ? fitAlbumPhoto(stageSize, photoSize, stageSize.dpr) : null;
-  const showFace = Boolean(bounds && overlay && stream && readyStream === stream && speaking);
+  const source = overlay?.source;
+  const speaking = useAvatarSpeaking(source ? stream : null);
+  const bounds = photoSize?.url === photo.url ? fitAlbumPhoto(stageSize, photoSize) : null;
+  const showScene = Boolean(bounds && source && stream && readyStream === stream && speaking);
   return (
     <div className="album-photo-stage" ref={stage}>
       <img ref={image} className="album-stage-photo" src={photo.url} alt={photo.name} draggable={false}
         onLoad={readPhotoSize} style={bounds ? {
           left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height,
         } : { visibility: "hidden" }} />
-      <div className="album-face-layer" data-visible={showFace} aria-hidden="true" style={bounds && overlay ? {
-        left: bounds.x + overlay.crop.x * bounds.width,
-        top: bounds.y + overlay.crop.y * bounds.height,
-        width: overlay.crop.width * bounds.width,
-        height: overlay.crop.height * bounds.height,
-        maskImage: portraitFaceMask(overlay.face),
+      <div className="album-scene-layer" data-visible={showScene} aria-hidden="true" style={bounds && source && overlay ? {
+        left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height,
+        maskImage: portraitSceneMask(overlay.face),
       } : undefined}>
-        <MediaView stream={stream} className="avatar" onVideoElement={handleVideo} />
+        <div className="album-scene-video" style={source ? {
+          left: `${-100 * source.x / source.width}%`,
+          top: `${-100 * source.y / source.height}%`,
+          width: `${100 / source.width}%`,
+          height: `${100 / source.height}%`,
+        } : undefined}>
+          <MediaView stream={stream} className="avatar" onVideoElement={handleVideo} />
+        </div>
       </div>
     </div>
   );
