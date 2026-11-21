@@ -76,10 +76,17 @@ export function Hud({ state, av }: { state: SessionState; av?: AvDiagnostics }) 
         </div>
       )}
       {playout && (
-        <div title="接收端抖动缓冲时延与视频关键帧/丢帧计数">
-          缓冲 音 {formatMs(playout.audioJitterBufferMs)} / 视 {formatMs(playout.videoJitterBufferMs)} · 关键帧{" "}
-          {playout.keyFramesDecoded ?? "—"} · 丢帧 {playout.framesDropped ?? "—"}
-        </div>
+        <>
+          <div title="接收端抖动缓冲时延与视频关键帧/丢帧计数">
+            缓冲 音 {formatMs(playout.audioJitterBufferMs)} / 视 {formatMs(playout.videoJitterBufferMs)} · 关键帧{" "}
+            {playout.keyFramesDecoded ?? "—"} · 丢帧 {playout.framesDropped ?? "—"}
+          </div>
+          <div title="WebRTC 接收端视频分辨率、帧率、累计解码帧和冻结次数">
+            视频 {playout.videoSize ? `${playout.videoSize.width}×${playout.videoSize.height}` : "—"}
+            {" · "}{playout.videoFps === null ? "—" : `${Math.round(playout.videoFps)} fps`}
+            {" · "}解码 {playout.framesDecoded ?? "—"} · 冻结 {playout.freezeCount ?? "—"}
+          </div>
+        </>
       )}
     </div>
   );

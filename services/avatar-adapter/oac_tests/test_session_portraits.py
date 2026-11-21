@@ -3,6 +3,7 @@ import threading
 
 import httpx
 import pytest
+from da_bridge import flashhead_portrait_framing as framing
 from da_bridge import session_portraits as portraits
 from da_bridge.session_portraits import PendingPortraits, mount_portrait_routes
 from fastapi import FastAPI
@@ -64,6 +65,54 @@ async def test_put_normalizes_and_is_one_use_for_the_exact_rtc_id():
 
 
 @pytest.mark.anyio
+async def test_uploaded_photo_is_oriented_before_framing_and_encoding():
+    app = FastAPI()
+    store = PendingPortraits()
+
+    def frame_image(image: Image.Image) -> Image.Image:
+        assert image.mode == "RGB" and image.size == (1000, 1400)
+        return image.crop((90, 30, 690, 630))
+
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: content, frame_image=frame_image)
+    jpeg = io.BytesIO()
+    exif = Image.Exif()
+    exif[274] = 6  # Rotate 90° clockwise for display.
+    Image.new("RGB", (1400, 1000), "orange").save(jpeg, format="JPEG", exif=exif)
+    headers = {**_AUTH, "Content-Type": "image/jpeg"}
+
+    async with _client(app) as client:
+        assert (await client.put(_ROUTE, headers=headers, content=jpeg.getvalue())).status_code == 204
+
+    result = store.take("rtc-a")
+    assert result is not None
+    with Image.open(io.BytesIO(result)) as normalized:
+        assert normalized.size == (600, 600)
+        assert not normalized.getexif()
+
+
+@pytest.mark.anyio
+async def test_manual_framing_preserves_the_square_without_detection():
+    app = FastAPI()
+    store = PendingPortraits()
+
+    def unexpected_detection(_image: Image.Image) -> Image.Image:
+        pytest.fail("manual framing must bypass automatic detection")
+
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: content,
+                         frame_image=unexpected_detection)
+    manual_route = f"{_ROUTE}?framing=manual"
+    async with _client(app) as client:
+        assert (await client.put(f"{_ROUTE}?framing=other", headers=_AUTH, content=_png())).status_code == 422
+        assert (await client.put(manual_route, headers=_AUTH, content=_png())).status_code == 422
+        assert (await client.put(manual_route, headers=_AUTH, content=_png((700, 700)))).status_code == 204
+
+    result = store.take("rtc-a")
+    assert result is not None
+    with Image.open(io.BytesIO(result)) as normalized:
+        assert normalized.size == (700, 700)
+
+
+@pytest.mark.anyio
 async def test_put_bounds_and_checks_image_before_model_preparation(monkeypatch):
     app = FastAPI()
     store = PendingPortraits()
@@ -119,3 +168,88 @@ def test_pending_photo_expires_and_frees_its_slot(monkeypatch):
     assert store.take("expired") is None
     assert store.put("current", b"new")
     assert store.take("current") == b"new"
+
+
+@pytest.mark.anyio
+async def test_overlay_response_maps_exif_corrected_image_to_encoded_square(monkeypatch):
+    app = FastAPI()
+    store = PendingPortraits()
+
+    def detect(image: Image.Image):
+        assert image.size == (300, 500)
+        return [(180, 115, 220, 155)]
+
+    monkeypatch.setattr(framing, "_detect_faces", detect)
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: content,
+                         frame_overlay=framing.frame_session_portrait_overlay)
+    jpeg = io.BytesIO()
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new("RGB", (500, 300), "orange").save(jpeg, format="JPEG", exif=exif)
+
+    async with _client(app) as client:
+        response = await client.put(f"{_ROUTE}?layout=overlay", content=jpeg.getvalue(),
+                                    headers={**_AUTH, "Content-Type": "image/jpeg"})
+
+    assert response.status_code == 200
+    overlay = response.json()["portrait_overlay"]
+    assert overlay["crop"] == pytest.approx({"x": 148 / 300, "y": 90 / 500,
+                                             "width": 104 / 300, "height": 104 / 500})
+    assert overlay["face"] == pytest.approx({"x": 32 / 104, "y": 25 / 104,
+                                             "width": 40 / 104, "height": 40 / 104})
+    result = store.take("rtc-a")
+    assert result is not None
+    with Image.open(io.BytesIO(result)) as normalized:
+        assert normalized.size == (104, 104)
+        assert not normalized.getexif()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("faces", [[], [(10, 10, 80, 90), (300, 300, 400, 400)], [(10, 10, 30, 30)]])
+async def test_overlay_without_usable_single_face_stages_audio_only(monkeypatch, faces):
+    app = FastAPI()
+    store = PendingPortraits(capacity=1)
+
+    def unexpected_gpu_prep(_payload: bytes):
+        pytest.fail("an unlocated face must never be sent to FlashHead photo preparation")
+
+    monkeypatch.setattr(framing, "_detect_faces", lambda _image: faces)
+    mount_portrait_routes(app, "test-key", store=store, prepare=unexpected_gpu_prep,
+                         frame_overlay=framing.frame_session_portrait_overlay)
+    route = f"{_ROUTE}?layout=overlay"
+    photo = _png((512, 512))
+
+    async with _client(app) as client:
+        response = await client.put(route, headers=_AUTH, content=photo)
+        assert response.status_code == 200
+        assert response.json() == {"portrait_overlay": None}
+        assert (await client.put(route, headers=_AUTH, content=photo)).status_code == 409
+        assert store.take("rtc-a") is None  # default rendering/audio path; releases the reservation
+        assert (await client.put(route, headers=_AUTH, content=photo)).status_code == 200
+        assert (await client.delete(_ROUTE, headers=_AUTH)).status_code == 204
+
+
+@pytest.mark.anyio
+async def test_overlay_manual_uses_entire_upload_while_full_remains_204(monkeypatch):
+    app = FastAPI()
+    store = PendingPortraits()
+    monkeypatch.setattr(framing, "_detect_faces", lambda _image: [(350, 70, 390, 110)])
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: content,
+                         frame_image=framing.frame_session_portrait,
+                         frame_overlay=framing.frame_session_portrait_overlay)
+    photo = _png((512, 512))
+
+    async with _client(app) as client:
+        manual_route = f"{_ROUTE}?framing=manual&layout=overlay"
+        assert (await client.put(manual_route, headers=_AUTH, content=_png())).status_code == 422
+        automatic = await client.put(_ROUTE, headers=_AUTH, content=photo)
+        assert automatic.status_code == 204 and not automatic.content
+        assert (await client.delete(_ROUTE, headers=_AUTH)).status_code == 204
+        manual = await client.put(manual_route, headers=_AUTH, content=photo)
+        assert manual.status_code == 200
+
+    assert manual.json()["portrait_overlay"]["crop"] == {"x": 0, "y": 0, "width": 1, "height": 1}
+    result = store.take("rtc-a")
+    assert result is not None
+    with Image.open(io.BytesIO(result)) as normalized:
+        assert normalized.size == (512, 512)

@@ -6,6 +6,7 @@ import type { Shell } from "./desktopBridge.js";
 import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
 import { EMPTY_LATENCY, latencyReducer, type LatencyState } from "./latency.js";
 import type { OacMessage } from "./oacChannel.js";
+import { mapPortraitOverlay, type NormalizedRect, type PortraitCrop, type PortraitOverlay } from "./portraitCrop.js";
 import type { Settings } from "./settings.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
@@ -48,6 +49,8 @@ export interface SessionState {
   rttMs: number | null;
   fusionSummary: string | null;
   remoteStream: MediaStream | null;
+  /** Undefined until the current peer responds, or on older servers. Null means no face was located. */
+  portraitOverlay: PortraitOverlay | null | undefined;
   cameraStream: MediaStream | null;
   perception: PerceptionStatus;
   framesSent: number;
@@ -76,6 +79,7 @@ const INITIAL_STATE: SessionState = {
   rttMs: null,
   fusionSummary: null,
   remoteStream: null,
+  portraitOverlay: undefined,
   cameraStream: null,
   perception: PERCEPTION_OFF,
   framesSent: 0,
@@ -120,6 +124,7 @@ export class SessionController {
   private session: CreateSessionResponse | null = null;
   private channel: ControlChannel | null = null;
   private peer: AvatarPeer | null = null;
+  private portraitUploadRegion: NormalizedRect | null = null;
   private perception: MediaPipePerception | null = null;
   private perceptionLoad: Promise<MediaPipePerception> | null = null;
   /** Video element perception was (or is being) started for; prevents double starts. */
@@ -129,9 +134,11 @@ export class SessionController {
   private cameraVideo: HTMLVideoElement | null = null;
   /** Serializes camera open/close so rapid mode switches cannot interleave getUserMedia calls. */
   private cameraQueue: Promise<void> = Promise.resolve();
-  /** Bumped on teardown so in-flight getUserMedia results are discarded. */
+  /** Bumped on teardown so in-flight camera capture results are discarded. */
   private mediaEpoch = 0;
   private micTrack: MediaStreamTrack | null = null;
+  /** One capture attempt until the microphone is turned off or the session is torn down. */
+  private micRequest: Promise<void> | null = null;
   private silentAudio: OwnedTrack | null = null;
   private placeholderVideo: OwnedTrack | null = null;
   private avatarAttempt = 0;
@@ -167,7 +174,7 @@ export class SessionController {
 
   // ------------------------------------------------------------------------------------------ lifecycle
 
-  async start(settings: Settings, portrait?: Blob): Promise<void> {
+  async start(settings: Settings, portrait?: Blob, portraitCrop?: PortraitCrop): Promise<void> {
     if (this.state.phase === "starting" || this.state.phase === "running" || this.state.phase === "ending") return;
     const generation = ++this.generation;
     this.settings = settings;
@@ -180,17 +187,17 @@ export class SessionController {
       transcript: this.state.transcript,
     });
     try {
-      const prepared = portrait ? await prepareSessionPortrait(portrait) : undefined;
+      const prepared = portrait ? await prepareSessionPortrait(portrait, portraitCrop) : undefined;
       if (generation !== this.generation) return;
       await this.reconcileCamera();
       if (generation !== this.generation) return;
-      if (consent.microphone) await this.enableMicrophone();
+      await this.enableMicrophone();
       if (generation !== this.generation) return;
 
       const session = await createSession(settings.baseUrl, settings.clientToken, {
         platform: detectPlatform(navigator.userAgent, this.options.shell),
         appVersion: this.options.appVersion,
-        consent,
+        consent: this.state.consent,
       });
       if (generation !== this.generation) {
         void deleteSession(settings.baseUrl, session.session_id, session.session_token).catch(() => undefined);
@@ -198,8 +205,10 @@ export class SessionController {
       }
       this.session = session;
       if (prepared) {
-        await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared);
+        await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared.jpeg,
+          undefined, portraitCrop ? "manual" : undefined, "overlay");
         if (generation !== this.generation) return;
+        this.portraitUploadRegion = prepared.uploadRegion;
       }
       this.update({ sessionId: session.session_id, phase: "running", startedAtMs: Date.now() });
       this.note(`会话已创建：${session.session_id}`);
@@ -238,6 +247,8 @@ export class SessionController {
 
     this.peer?.dispose();
     this.peer = null;
+    this.portraitUploadRegion = null;
+    this.update({ remoteStream: null, portraitOverlay: undefined });
     this.channel?.close();
     this.channel = null;
 
@@ -260,7 +271,6 @@ export class SessionController {
       control: "closed",
       avatar: "closed",
       dataChannelOpen: false,
-      remoteStream: null,
       startedAtMs: null,
     });
   }
@@ -342,31 +352,45 @@ export class SessionController {
     this.update({ cameraStream: null, perception: PERCEPTION_OFF });
   }
 
-  private async enableMicrophone(): Promise<MediaStreamTrack | null> {
-    if (this.micTrack) return this.micTrack;
-    const epoch = this.mediaEpoch;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
-      const track = stream.getAudioTracks()[0] ?? null;
-      // Muted or session ended while the permission prompt was open.
-      if (epoch !== this.mediaEpoch || !this.state.consent.microphone || this.micTrack) {
-        track?.stop();
-        return this.micTrack;
+  private enableMicrophone(): Promise<void> {
+    if (!this.state.consent.microphone) return Promise.resolve();
+    if (this.micRequest) return this.micRequest;
+    // Register the attempt before requesting capture so toggling off can invalidate it.
+    const request: Promise<void> = Promise.resolve().then(async () => {
+      if (this.micRequest !== request) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false,
+        });
+        const current = this.micRequest === request;
+        const track = current ? stream.getAudioTracks().find((audio) => audio.readyState === "live") ?? null : null;
+        for (const other of stream.getTracks()) {
+          if (other !== track) other.stop();
+        }
+        if (!current) return;
+        this.micTrack = track;
+        track?.addEventListener("ended", () => {
+          if (this.micTrack !== track) return;
+          this.micTrack = null;
+          this.update({ microphoneLive: false });
+        }, { once: true });
+        this.update({ microphoneLive: track !== null });
+      } catch (err) {
+        if (this.micRequest === request) {
+          this.note(`无法打开麦克风：${err instanceof Error ? err.message : String(err)}`);
+        }
       }
-      this.micTrack = track;
-      this.update({ microphoneLive: track !== null });
-    } catch (err) {
-      this.note(`无法打开麦克风：${err instanceof Error ? err.message : String(err)}`);
-    }
-    return this.micTrack;
+    });
+    this.micRequest = request;
+    return request;
   }
 
   private stopMicrophone(): void {
-    this.micTrack?.stop();
+    this.micRequest = null;
+    const track = this.micTrack;
     this.micTrack = null;
+    track?.stop();
     if (this.state.microphoneLive) this.update({ microphoneLive: false });
   }
 
@@ -448,14 +472,17 @@ export class SessionController {
     const consent = { ...current, ...patch };
     if (consent.camera_upload === current.camera_upload && consent.microphone === current.microphone) return;
     this.update({ consent });
-    if (this.state.phase !== "running") return;
-    this.sendConsent();
-    if (consent.microphone !== current.microphone) {
+    const microphoneChanged = consent.microphone !== current.microphone;
+    if (microphoneChanged && !consent.microphone) this.stopMicrophone();
+    if (this.state.phase !== "starting" && this.state.phase !== "running") return;
+    const generation = this.generation;
+    if (this.state.phase === "running") this.sendConsent();
+    if (microphoneChanged) {
       if (consent.microphone) await this.enableMicrophone();
-      else this.stopMicrophone();
+      if (generation !== this.generation) return;
       await this.peer?.replaceAudioTrack(this.audioTrackForAvatar());
     }
-    if (consent.camera_upload !== current.camera_upload && this.session?.avatar.send_camera_video) {
+    if (generation === this.generation && consent.camera_upload !== current.camera_upload && this.session?.avatar.send_camera_video) {
       await this.peer?.replaceVideoTrack(this.videoTrackForAvatar());
     }
   }
@@ -510,6 +537,12 @@ export class SessionController {
     });
     this.peer = peer;
     peer.on("remoteStream", (remoteStream) => this.update({ remoteStream }));
+    const uploadRegion = this.portraitUploadRegion;
+    if (uploadRegion) {
+      peer.on("portraitOverlay", (overlay) => {
+        if (this.peer === peer) this.update({ portraitOverlay: overlay && mapPortraitOverlay(uploadRegion, overlay) });
+      });
+    }
     peer.on("dataChannelOpen", (dataChannelOpen) => this.update({ dataChannelOpen }));
     peer.on("message", (message) => this.handleOacMessage(message));
     peer.on("state", (avatar) => {
@@ -517,7 +550,7 @@ export class SessionController {
       if (avatar === "failed" || avatar === "disconnected") this.scheduleAvatarReconnect(peer);
       if (avatar === "connected") this.avatarAttempt = 0;
     });
-    this.update({ avatar: "signaling" });
+    this.update({ avatar: "signaling", remoteStream: null, portraitOverlay: undefined });
     const webrtcId = makeWebrtcId(session.avatar.webrtc_id, this.avatarAttempt);
     try {
       await peer.connect(webrtcId, this.audioTrackForAvatar(), this.videoTrackForAvatar());
@@ -533,7 +566,7 @@ export class SessionController {
         if (generation === this.generation) this.update({ phase: "error", sessionId: null, error: message });
         return;
       }
-      this.update({ avatar: "failed" });
+      this.update({ avatar: "failed", remoteStream: null, portraitOverlay: undefined });
       this.scheduleAvatarReconnect(peer);
     }
   }

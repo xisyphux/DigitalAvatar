@@ -1,4 +1,5 @@
 import { newId } from "./ids.js";
+import { validPortraitCrop, type PortraitCrop } from "./portraitCrop.js";
 
 export const MIN_INTERVAL_MINUTES = 1;
 export const MAX_INTERVAL_MINUTES = 120;
@@ -19,6 +20,7 @@ export interface AlbumPhotoRecord {
   readonly name: string;
   readonly blob: Blob;
   readonly interactive: boolean;
+  readonly portraitCrop?: PortraitCrop;
   readonly order: number;
 }
 
@@ -95,6 +97,16 @@ export function setAlbumPhotoInteractive(album: AlbumSnapshot, id: string, inter
   if (!album.photos.some((photo) => photo.id === id && photo.interactive !== interactive)) return album;
   const photos = album.photos.map((photo) => photo.id === id ? { ...photo, interactive } : photo);
   return { ...album, photos };
+}
+
+export function setAlbumPortraitCrop(album: AlbumSnapshot, id: string, crop?: PortraitCrop): AlbumSnapshot {
+  if (crop && !validPortraitCrop(crop)) throw new Error("通话取景已失效，请重新设置");
+  const photo = album.photos.find((item) => item.id === id);
+  if (!photo || (!crop && !photo.portraitCrop)) return album;
+  const updated = { ...photo };
+  if (crop) updated.portraitCrop = crop;
+  else delete updated.portraitCrop;
+  return { ...album, photos: album.photos.map((item) => item === photo ? updated : item) };
 }
 
 function validInterval(minutes: number): boolean {

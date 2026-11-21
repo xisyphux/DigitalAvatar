@@ -11,6 +11,7 @@ import {
   parseOacMessage,
   type OacMessage,
 } from "./oacChannel.js";
+import { parsePortraitOverlay, type PortraitOverlay } from "./portraitCrop.js";
 
 // ---------------------------------------------------------------------------------------------- pure helpers
 
@@ -55,11 +56,13 @@ const PORTRAIT_ERRORS: Record<string, string> = {
   AVATAR_PORTRAIT_BUSY: "照片角色正在准备，请稍后再试",
 };
 
+type PortraitOverlayListener = (overlay: PortraitOverlay | null | undefined) => void;
+
 /**
  * Interprets the orchestrator's offer proxy response: OAC/fastrtc answers `{sdp, type: "answer"}`;
  * failures are `{"detail": ...}` (orchestrator) or `{"status": "failed", "meta": {"error": ...}}` (fastrtc).
  */
-export function parseOfferAnswer(status: number, body: string): RTCSessionDescriptionInit {
+export function parseOfferAnswer(status: number, body: string, onPortraitOverlay?: PortraitOverlayListener): RTCSessionDescriptionInit {
   let data: unknown = null;
   try {
     data = JSON.parse(body);
@@ -83,6 +86,7 @@ export function parseOfferAnswer(status: number, body: string): RTCSessionDescri
     throw new AvatarSignalingError(`数字人拒绝连接：${String(meta?.error ?? "unknown")}`, status);
   }
   if (typeof record.sdp !== "string" || !record.sdp) throw new AvatarSignalingError("数字人信令缺少 SDP 应答", status);
+  onPortraitOverlay?.(parsePortraitOverlay(record.portrait_overlay));
   return { type: "answer", sdp: record.sdp };
 }
 
@@ -91,13 +95,14 @@ export async function postOffer(
   sessionToken: string,
   offer: { sdp: string; webrtcId: string },
   fetchImpl: FetchLike = fetch,
+  onPortraitOverlay?: PortraitOverlayListener,
 ): Promise<RTCSessionDescriptionInit> {
   const res = await fetchImpl(offerUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionToken}` },
     body: JSON.stringify({ type: "offer", sdp: offer.sdp, webrtc_id: offer.webrtcId }),
   });
-  return parseOfferAnswer(res.status, await res.text());
+  return parseOfferAnswer(res.status, await res.text(), onPortraitOverlay);
 }
 
 type GatheringTarget = Pick<RTCPeerConnection, "iceGatheringState" | "addEventListener" | "removeEventListener">;
@@ -185,6 +190,7 @@ export function createSilentAudioTrack(): OwnedTrack {
 
 export interface AvatarPeerEvents {
   remoteStream: MediaStream;
+  portraitOverlay: PortraitOverlay | null | undefined;
   message: OacMessage;
   dataChannelOpen: boolean;
   state: RTCPeerConnectionState;
@@ -261,7 +267,10 @@ export class AvatarPeer {
     if (this.pc !== pc) throw new Error("avatar connection closed during signaling");
     const sdp = pc.localDescription?.sdp;
     if (!sdp) throw new Error("本地 SDP 生成失败");
-    const answer = await postOffer(this.options.offerUrl, this.options.sessionToken, { sdp, webrtcId }, this.options.fetchImpl);
+    const answer = await postOffer(this.options.offerUrl, this.options.sessionToken, { sdp, webrtcId }, this.options.fetchImpl,
+      (overlay) => {
+        if (this.pc === pc) this.emitter.emit("portraitOverlay", overlay);
+      });
     if (this.pc !== pc) throw new Error("avatar connection closed during signaling");
     await pc.setRemoteDescription(answer);
   }

@@ -94,4 +94,17 @@ describe("summarizeInbound", () => {
     expect(second.view.videoJitterBufferMs).toBeNull();
     expect(second.view.playoutDiffMs).toBe(250);
   });
+
+  it("reports video decoding and preserves zero counts and rates", () => {
+    const { view } = summarizeInbound(null, [{
+      type: "inbound-rtp", kind: "video", frameWidth: 512, frameHeight: 512,
+      framesPerSecond: 0, framesDecoded: 195, freezeCount: 0,
+    }]);
+
+    expect(view.videoSize).toEqual({ width: 512, height: 512 });
+    expect(view.videoFps).toBe(0);
+    expect(view.framesDecoded).toBe(195);
+    expect(view.freezeCount).toBe(0);
+    expect(summarizeInbound(null, []).view.framesDecoded).toBeNull();
+  });
 });

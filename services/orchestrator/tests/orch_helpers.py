@@ -3,6 +3,7 @@ from __future__ import annotations
 import itertools
 import json
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -41,14 +42,18 @@ class FakeOac:
         self.fail_with: int | None = None
         self.portraits: list[httpx.Request] = []
         self.reject_portrait: int | None = None
+        self.portrait_responses: deque[httpx.Response] = deque()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/openavatarchat/initconfig":
             return httpx.Response(200, json={})
         if request.url.path.startswith("/internal/v1/portraits/"):
             self.portraits.append(request)
-            if request.method == "PUT" and self.reject_portrait is not None:
-                return httpx.Response(self.reject_portrait)
+            if request.method == "PUT":
+                if self.portrait_responses:
+                    return self.portrait_responses.popleft()
+                if self.reject_portrait is not None:
+                    return httpx.Response(self.reject_portrait)
             return httpx.Response(204)
         body = json.loads(request.content)
         self.requests.append(body)

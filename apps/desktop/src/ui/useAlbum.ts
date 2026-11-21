@@ -10,11 +10,13 @@ import {
   selectAlbumPhoto,
   setAlbumInterval,
   setAlbumPhotoInteractive,
+  setAlbumPortraitCrop,
   updateAlbum,
   type AlbumPhotoRecord,
   type AlbumSnapshot,
   type AlbumUpdate,
 } from "../lib/album.js";
+import type { PortraitCrop } from "../lib/portraitCrop.js";
 
 export interface AlbumPhoto extends Omit<AlbumPhotoRecord, "order"> {
   readonly url: string;
@@ -95,11 +97,13 @@ export function useAlbum({ paused }: { paused: boolean }) {
           setAlbum(saved);
           setError(null);
         }
+        return true;
       } catch (cause) {
         if (mounted.current) setError(storageError("更新本地相册失败", cause));
+        return false;
       }
     });
-    jobs.current = result;
+    jobs.current = result.then(() => undefined);
     return result;
   }, []);
 
@@ -115,9 +119,9 @@ export function useAlbum({ paused }: { paused: boolean }) {
     });
   }), [album.currentPhotoId, album.intervalMinutes, album.photos.length, album.rotationEnabled, change, paused]);
 
-  const photos = album.photos.flatMap<AlbumPhoto>(({ id, name, blob, interactive }) => {
+  const photos = album.photos.flatMap<AlbumPhoto>(({ id, name, blob, interactive, portraitCrop }) => {
     const url = urls.get(id);
-    return url ? [{ id, name, blob, interactive, url }] : [];
+    return url ? [{ id, name, blob, interactive, portraitCrop, url }] : [];
   });
 
   return {
@@ -135,6 +139,7 @@ export function useAlbum({ paused }: { paused: boolean }) {
     selectPhoto: (id: string) => change((latest) => selectAlbumPhoto(latest, id)),
     setInteractive: (id: string, interactive: boolean) =>
       change((latest) => setAlbumPhotoInteractive(latest, id, interactive)),
+    setPortraitCrop: (id: string, crop?: PortraitCrop) => change((latest) => setAlbumPortraitCrop(latest, id, crop)),
     setIntervalMinutes: (minutes: number) => change((latest) => setAlbumInterval(latest, minutes)),
     setRotationEnabled: (rotationEnabled: boolean) => change((latest) =>
       latest.rotationEnabled === rotationEnabled ? latest : { ...latest, rotationEnabled }),

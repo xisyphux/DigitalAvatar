@@ -4,6 +4,7 @@ import {
   type CreateSessionRequest,
   type CreateSessionResponse,
 } from "@da/protocol";
+import { portraitRegion, type NormalizedRect, type PortraitCrop } from "./portraitCrop.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -77,8 +78,14 @@ export async function setSessionPortrait(
   sessionToken: string,
   portrait: Blob,
   fetchImpl: FetchLike = fetch,
+  framing?: "manual",
+  layout?: "overlay",
 ): Promise<void> {
-  const res = await fetchImpl(`${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait`, {
+  const params = new URLSearchParams();
+  if (layout) params.set("layout", layout);
+  if (framing) params.set("framing", framing);
+  const query = params.size ? `?${params}` : "";
+  const res = await fetchImpl(`${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait${query}`, {
     method: "PUT",
     headers: { "Content-Type": portrait.type, Authorization: `Bearer ${sessionToken}` },
     body: portrait,
@@ -92,27 +99,45 @@ export async function setSessionPortrait(
   if (!res.ok) throw await failure(res, "上传角色照片");
 }
 
-/** Resize a local album image for the server and strip the source file's metadata. */
-export async function prepareSessionPortrait(photo: Blob): Promise<Blob> {
+const MAX_PORTRAIT_BYTES = 5 * 1024 * 1024;
+
+/** Encode a local crop and retain its rectangle in the orientation-corrected original photo. */
+export async function prepareSessionPortrait(
+  photo: Blob,
+  crop?: PortraitCrop,
+): Promise<{ jpeg: Blob; uploadRegion: NormalizedRect }> {
   const bitmap = await createImageBitmap(photo).catch(() => {
     throw new Error("无法读取角色照片，请换一张照片再试");
   });
   try {
-    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+    const region = portraitRegion(bitmap.width, bitmap.height, crop);
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("无法准备角色照片");
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return await new Promise<Blob>((resolve, reject) => {
+    const encode = (maxSide: number) => new Promise<Blob>((resolve, reject) => {
+      const scale = Math.min(1, maxSide / Math.max(region.width, region.height));
+      canvas.width = Math.max(1, Math.round(region.width * scale));
+      canvas.height = Math.max(1, Math.round(region.height * scale));
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, region.x, region.y, region.width, region.height, 0, 0, canvas.width, canvas.height);
       canvas.toBlob((blob) => {
         if (blob) resolve(blob);
         else reject(new Error("无法压缩角色照片"));
       }, "image/jpeg", 0.88);
     });
+    let jpeg = await encode(2048);
+    if (jpeg.size > MAX_PORTRAIT_BYTES) jpeg = await encode(1024);
+    if (jpeg.size > MAX_PORTRAIT_BYTES) throw new Error("角色照片压缩后仍超过 5 MiB，请缩小取景范围或换一张照片");
+    return {
+      jpeg,
+      uploadRegion: {
+        x: region.x / bitmap.width,
+        y: region.y / bitmap.height,
+        width: region.width / bitmap.width,
+        height: region.height / bitmap.height,
+      },
+    };
   } finally {
     bitmap.close();
   }

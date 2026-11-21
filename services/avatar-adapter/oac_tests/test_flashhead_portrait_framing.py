@@ -1,0 +1,204 @@
+import sys
+from types import ModuleType, SimpleNamespace
+
+import numpy as np
+import pytest
+from da_bridge import flashhead_portrait_framing as framing
+from PIL import Image
+
+
+def test_small_off_center_face_gets_head_and_shoulders_crop(monkeypatch):
+    image = Image.new("RGB", (1024, 720), "blue")
+    face = (750, 112, 800, 172)
+    image.paste("red", face)
+    monkeypatch.setattr(framing, "_detect_faces", lambda _image: [face])
+
+    framed = framing.frame_session_portrait(image)
+
+    assert framed.size == (156, 156)
+    y, x = np.nonzero(np.asarray(framed)[:, :, 0])
+    assert (len(np.unique(x)), len(np.unique(y))) == (50, 60)
+    assert x.mean() / framed.width == pytest.approx(0.5, abs=0.01)
+    assert y.mean() / framed.height == pytest.approx(0.43, abs=0.01)
+
+
+def test_crop_near_photo_edge_shifts_square_without_stretching():
+    crop, status = framing._crop_for_face((1024, 720), (950, 650, 1010, 710))
+
+    assert crop == (868, 564, 1024, 720)
+    assert status == "reframed"
+
+
+@pytest.mark.parametrize("faces", [
+    [],
+    [(100, 100, 190, 190), (330, 300, 430, 400)],
+    [(128, 144, 384, 400)],  # clear close face already covered by the center crop
+    [(400, 70, 417, 87)],    # insufficient source detail
+    [(float("nan"), 20, 80, 80)],
+])
+def test_keeps_original_composition_when_framing_is_unneeded_or_uncertain(monkeypatch, faces):
+    image = Image.new("RGB", (512, 512), "blue")
+    monkeypatch.setattr(framing, "_detect_faces", lambda _image: faces)
+
+    assert framing.frame_session_portrait(image) is image
+
+
+def test_detector_failure_keeps_original_composition(monkeypatch):
+    image = Image.new("RGB", (512, 512), "blue")
+
+    def failed_detection(_image):
+        raise RuntimeError("detector unavailable")
+
+    monkeypatch.setattr(framing, "_detect_faces", failed_detection)
+
+    assert framing.frame_session_portrait(image) is image
+
+
+def _detection(window, face, confidence=0.9):
+    x, y, right, bottom = window
+    left, top, face_right, face_bottom = face
+    box = SimpleNamespace(xmin=(left - x) / (right - x), ymin=(top - y) / (bottom - y),
+                          width=(face_right - left) / (right - x), height=(face_bottom - top) / (bottom - y))
+    return SimpleNamespace(location_data=SimpleNamespace(relative_bounding_box=box), score=[confidence])
+
+
+def _mock_detector(monkeypatch, scans):
+    calls = []
+    initialized = []
+
+    class FakeDetector:
+        def __init__(self, **config):
+            initialized.append(config)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return None
+
+        def process(self, pixels):
+            scan = len(calls)
+            calls.append(pixels.shape[:2])
+            return SimpleNamespace(detections=scans.get(scan, []))
+
+    module = ModuleType("mediapipe.python.solutions.face_detection")
+    module.FaceDetection = FakeDetector
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return initialized, calls
+
+
+def test_center_square_detection_maps_back_and_merges_window_hit(monkeypatch):
+    image = Image.new("RGB", (1024, 576), "blue")
+    face = (730, 124, 772, 166)
+    image.paste("red", face)
+    initialized, calls = _mock_detector(monkeypatch, {
+        1: [_detection((224, 0, 800, 576), face)],
+        4: [_detection((409, 0, 1024, 346), (729, 123, 773, 167))],
+    })
+
+    framed = framing.frame_session_portrait(image)
+
+    assert framed.size == (110, 110)
+    assert len(initialized) == 1
+    assert calls == [(576, 1024), (576, 576), (346, 615), (346, 615), (346, 615), (346, 615)]
+    assert np.count_nonzero(np.asarray(framed)[:, :, 0]) == 42 * 42
+
+
+def test_detects_off_center_face_from_overlapping_window(monkeypatch):
+    image = Image.new("RGB", (1024, 576), "blue")
+    face = (884, 90, 912, 118)
+    _mock_detector(monkeypatch, {4: [_detection((409, 0, 1024, 346), face)]})
+
+    assert framing.frame_session_portrait(image).size == (73, 73)
+
+
+@pytest.mark.parametrize("second_visible", [False, True])
+def test_window_can_upgrade_tiny_duplicate_without_hiding_another_face(monkeypatch, second_visible):
+    image = Image.new("RGB", (1024, 576), "blue")
+    scans = {
+        0: [_detection((0, 0, 1024, 576), (790, 120, 813, 143))],
+        4: [_detection((409, 0, 1024, 346), (789, 119, 815, 145))],
+    }
+    if second_visible:
+        scans[5] = [_detection((409, 230, 1024, 576), (870, 420, 910, 460))]
+    _mock_detector(monkeypatch, scans)
+
+    framed = framing.frame_session_portrait(image)
+
+    if second_visible:
+        assert framed is image
+    else:
+        assert framed.size == (68, 68)
+
+
+def test_second_face_visible_only_in_a_window_keeps_original(monkeypatch):
+    image = Image.new("RGB", (1024, 576), "blue")
+    first = (140, 150, 193, 207)
+    second = (884, 90, 912, 118)
+    _mock_detector(monkeypatch, {
+        0: [_detection((0, 0, 1024, 576), first)],
+        4: [_detection((409, 0, 1024, 346), second)],
+    })
+
+    assert framing.frame_session_portrait(image) is image
+
+
+def test_window_detections_require_higher_confidence(monkeypatch):
+    image = Image.new("RGB", (1024, 576), "blue")
+    _mock_detector(monkeypatch, {4: [_detection((409, 0, 1024, 346), (884, 90, 912, 118), 0.62)]})
+
+    assert framing.frame_session_portrait(image) is image
+
+
+def test_close_portrait_needs_only_a_full_image_scan(monkeypatch):
+    image = Image.new("RGB", (512, 512), "blue")
+    _, calls = _mock_detector(monkeypatch, {0: [_detection((0, 0, 512, 512), (128, 144, 384, 400))]})
+
+    assert framing.frame_session_portrait(image) is image
+    assert calls == [(512, 512)]
+
+
+def test_overlay_maps_exact_square_to_non_square_source(monkeypatch):
+    image = Image.new("RGB", (1024, 576), "blue")
+    face = (730, 124, 772, 166)
+    image.paste("red", face)
+    monkeypatch.setattr(framing, "_detect_faces", lambda _image: [face])
+
+    result = framing.frame_session_portrait_overlay(image, False)
+
+    assert result is not None
+    patch, overlay = result
+    assert patch.size == (110, 110)
+    assert overlay["crop"] == pytest.approx({"x": 696 / 1024, "y": 98 / 576,
+                                             "width": 110 / 1024, "height": 110 / 576})
+    assert overlay["face"] == pytest.approx({"x": 34 / 110, "y": 26 / 110,
+                                             "width": 42 / 110, "height": 42 / 110})
+    assert np.count_nonzero(np.asarray(patch)[:, :, 0]) == 42 * 42
+
+
+def test_overlay_close_face_uses_the_model_center_square(monkeypatch):
+    image = Image.new("RGB", (800, 540), "blue")
+    monkeypatch.setattr(framing, "_detect_faces", lambda _image: [(280, 130, 520, 370)])
+
+    result = framing.frame_session_portrait_overlay(image, False)
+
+    assert result is not None
+    patch, overlay = result
+    assert patch.size == (540, 540)
+    assert overlay["crop"] == pytest.approx({"x": 130 / 800, "y": 0, "width": 540 / 800, "height": 1})
+    assert overlay["face"] == pytest.approx({"x": 150 / 540, "y": 130 / 540,
+                                             "width": 240 / 540, "height": 240 / 540})
+
+
+def test_overlay_manual_square_stays_in_place_even_for_offset_face(monkeypatch):
+    image = Image.new("RGB", (512, 512), "blue")
+    monkeypatch.setattr(framing, "_detect_faces", lambda _image: [(470, 60, 524, 124)])
+
+    result = framing.frame_session_portrait_overlay(image, True)
+
+    assert result is not None
+    patch, overlay = result
+    assert patch.size == (512, 512)
+    assert overlay["crop"] == {"x": 0, "y": 0, "width": 1, "height": 1}
+    assert overlay["face"] == pytest.approx({"x": 470 / 512, "y": 60 / 512,
+                                             "width": 42 / 512, "height": 64 / 512})

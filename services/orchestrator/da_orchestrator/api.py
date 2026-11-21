@@ -8,7 +8,13 @@ import re
 from typing import Any
 
 from da_avatar_adapter import AvatarEngineError, OacSignalingClient, SignalingRequest
-from da_avatar_adapter.signaling import MAX_PORTRAIT_BYTES, PORTRAIT_CONTENT_TYPES, AvatarPortrait
+from da_avatar_adapter.signaling import (
+    MAX_PORTRAIT_BYTES,
+    PORTRAIT_CONTENT_TYPES,
+    AvatarPortrait,
+    PortraitFraming,
+    PortraitLayout,
+)
 from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Query, Request, WebSocket
 from fastapi.responses import PlainTextResponse
@@ -119,8 +125,10 @@ class Api:
                 raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
 
         @router.put("/v1/sessions/{session_id}/avatar/portrait", status_code=204)
-        async def set_avatar_portrait(session_id: str, request: Request,
-                                      authorization: str | None = Header(default=None)) -> None:
+        async def set_avatar_portrait(
+            session_id: str, request: Request, framing: PortraitFraming = "auto",
+            layout: PortraitLayout = "full", authorization: str | None = Header(default=None),
+        ) -> None:
             self._session_claims(authorization, session_id)
             session = self.manager.get(session_id)
             if session is None:
@@ -141,7 +149,7 @@ class Api:
                     raise HTTPException(status_code=422, detail="INVALID_AVATAR_PORTRAIT")
                 if self.manager.get(session_id) is not session:
                     raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
-                session.avatar_portrait = AvatarPortrait(content_type, bytes(body))
+                session.avatar_portrait = AvatarPortrait(content_type, bytes(body), framing=framing, layout=layout)
                 session.touch()
 
         @router.post("/v1/sessions/{session_id}/avatar/offer")

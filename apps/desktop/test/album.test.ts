@@ -10,6 +10,7 @@ import {
   selectAlbumPhoto,
   setAlbumInterval,
   setAlbumPhotoInteractive,
+  setAlbumPortraitCrop,
 } from "../src/lib/album.js";
 
 const image = (id: string, blob = new Blob([id])) => ({ id, name: `${id}.jpg`, blob });
@@ -43,6 +44,21 @@ describe("album selection", () => {
     expect(album.currentPhotoId).toBe("a");
     expect(advanceAlbum(album).photos.map((photo) => photo.interactive)).toEqual([false, true, false]);
     expect(setAlbumPhotoInteractive(album, "b", true)).toBe(album);
+  });
+
+  it("allows legacy records to save and clear a crop while preserving the album photo", () => {
+    const original = threePhotos();
+    const legacy = original.photos[0];
+    expect(legacy).not.toHaveProperty("portraitCrop");
+    const crop = { x: 0.2, y: 0.6, size: 0.4 };
+    const album = setAlbumPortraitCrop(original, "a", crop);
+
+    expect(album.photos[0]?.portraitCrop).toEqual(crop);
+    expect(album.photos[0]?.blob).toBe(legacy?.blob);
+    expect(album.photos[1]).toBe(original.photos[1]);
+    expect(album.currentPhotoId).toBe(original.currentPhotoId);
+    expect(setAlbumPortraitCrop(album, "a").photos[0]).toEqual(legacy);
+    expect(() => setAlbumPortraitCrop(original, "a", { ...crop, size: 0 })).toThrow(/重新设置/);
   });
 });
 

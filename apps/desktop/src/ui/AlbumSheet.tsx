@@ -1,7 +1,8 @@
 import { ImagePlus, Trash2 } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { ALBUM_ACCEPT, MAX_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES } from "../lib/album.js";
 import { Group, Row, Sheet, Toggle } from "./Sheet.js";
+import { PortraitCropEditor } from "./PortraitCropEditor.js";
 import type { useAlbum } from "./useAlbum.js";
 
 interface Props {
@@ -13,7 +14,25 @@ interface Props {
 
 export function AlbumSheet({ album, locked, onStartDefault, onClose }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const [editing, setEditing] = useState<string | null>(null);
   const disabled = locked || album.loading;
+  const editingPhoto = album.photos.find((photo) => photo.id === editing);
+  if (editingPhoto) {
+    return (
+      <PortraitCropEditor
+        key={editingPhoto.id}
+        photo={editingPhoto}
+        disabled={disabled}
+        storageError={album.error}
+        onSave={async (crop) => {
+          const saved = await album.setPortraitCrop(editingPhoto.id, crop);
+          if (saved) setEditing(null);
+          return saved;
+        }}
+        onClose={() => setEditing(null)}
+      />
+    );
+  }
   return (
     <Sheet
       title="相册"
@@ -89,6 +108,17 @@ export function AlbumSheet({ album, locked, onStartDefault, onClose }: Props) {
                 <Trash2 size={14} aria-hidden="true" />
               </button>
             </div>
+            {photo.interactive && (
+              <button
+                type="button"
+                className="album-button album-crop-button"
+                aria-label={`${photo.name}的通话取景`}
+                disabled={disabled}
+                onClick={() => setEditing(photo.id)}
+              >
+                {photo.portraitCrop ? "通话取景 · 手动" : "通话取景"}
+              </button>
+            )}
           </li>
         ))}
       </ul>

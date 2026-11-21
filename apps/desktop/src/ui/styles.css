@@ -89,12 +89,39 @@ button:disabled {
 .media video.mirrored {
   transform: scaleX(-1);
 }
-.album-stage-photo {
+.album-photo-stage {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
+  overflow: hidden;
+}
+.album-stage-photo {
+  position: absolute;
+  display: block;
+}
+.album-face-layer {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 80ms linear;
+}
+.album-face-layer[data-visible="true"] {
+  opacity: 1;
+}
+.album-face-layer video {
+  object-fit: fill;
+}
+.album-animation-status {
+  position: absolute;
+  top: calc(var(--topbar-h) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #eee;
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
 }
 .stage-placeholder {
   position: absolute;
@@ -107,9 +134,9 @@ button:disabled {
   color: rgba(255, 255, 255, 0.45);
   pointer-events: none;
 }
-.album-stage-photo + .stage-placeholder {
-  background: rgba(0, 0, 0, 0.45);
+.album-photo-stage + .stage-placeholder {
   color: #fff;
+  text-shadow: 0 0 8px #000, 0 1px 3px #000;
 }
 .stage-placeholder p {
   margin: 0;
@@ -767,6 +794,29 @@ button:disabled {
   flex: none;
   padding: 10px 16px 16px;
   border-top: 1px solid var(--separator);
+}
+.album-crop-button {
+  width: calc(100% - 12px);
+  min-height: 30px;
+  margin: 0 6px 6px;
+  font-size: 12px;
+}
+.portrait-crop-preview {
+  display: block;
+  width: min(100%, 280px);
+  height: auto;
+  margin: 14px auto 0;
+  border-radius: 10px;
+  background: var(--cell);
+}
+.portrait-crop-preview ~ .group-wrap input[type="range"] {
+  min-width: 0;
+  flex: 1;
+  accent-color: var(--yellow);
+}
+.portrait-crop-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 /* transcript */

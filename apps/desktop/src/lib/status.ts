@@ -91,6 +91,9 @@ export interface DiagnosticsRow {
 type DiagnosticsInput = Pick<
   SessionState,
   | "control"
+  | "phase"
+  | "consent"
+  | "microphoneLive"
   | "avatar"
   | "dataChannelOpen"
   | "rttMs"
@@ -104,9 +107,14 @@ type DiagnosticsInput = Pick<
 export function diagnosticsRows(state: DiagnosticsInput): DiagnosticsRow[] {
   const turn = state.latency.current ?? state.latency.recent[0] ?? null;
   const firstTokens = state.latency.recent.flatMap((t) => (t.firstTokenMs === null ? [] : [t.firstTokenMs]));
+  const microphone = !state.consent.microphone ? "已关闭"
+    : state.microphoneLive ? "正在采集"
+    : state.phase === "running" ? "未采集到麦克风"
+    : state.phase === "starting" ? "等待采集" : "未启动";
   return [
     { label: "控制通道", value: CONTROL_LABEL[state.control] },
     { label: "数字人", value: `${AVATAR_LABEL[state.avatar]}${state.dataChannelOpen ? " · 文本通道就绪" : ""}` },
+    { label: "麦克风", value: microphone },
     { label: "RTT", value: formatMs(state.rttMs) },
     {
       label: "最近回合",

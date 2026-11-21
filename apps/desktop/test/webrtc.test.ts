@@ -49,6 +49,24 @@ describe("webrtc helpers", () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer stok");
     expect(JSON.parse(String(init?.body))).toEqual({ type: "offer", sdp: "offer-sdp", webrtc_id: "sess-x1" });
   });
+
+  it("reads optional portrait metadata separately from the SDP answer", async () => {
+    const portrait_overlay = {
+      crop: { x: 0.2, y: 0.2, width: 0.5, height: 0.6 },
+      face: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+    };
+    const receive = vi.fn();
+    const description = { type: "answer", sdp: "answer-sdp" };
+    const fetchImpl = vi.fn(async () => json(200, { ...description, portrait_overlay }));
+    await expect(postOffer("http://o/v1/avatar/offer", "stok", { sdp: "offer-sdp", webrtcId: "sess-x1" }, fetchImpl, receive))
+      .resolves.toEqual(description);
+    expect(receive).toHaveBeenNthCalledWith(1, portrait_overlay);
+
+    parseOfferAnswer(200, JSON.stringify({ ...description, portrait_overlay: null }), receive);
+    expect(receive).toHaveBeenNthCalledWith(2, null);
+    parseOfferAnswer(200, JSON.stringify(description), receive);
+    expect(receive).toHaveBeenNthCalledWith(3, undefined);
+  });
 });
 
 describe("REST api", () => {
@@ -102,6 +120,17 @@ describe("REST api", () => {
     }));
     const outdated = vi.fn(async () => json(404, { detail: "Not Found" }));
     await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, outdated)).rejects.toThrow(/升级服务端/);
+  });
+
+  it("opts into portrait overlay separately from manual framing", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+    const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "overlay");
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, "manual", "overlay");
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=overlay",
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=overlay&framing=manual",
+    ]);
   });
 
   it("labels the platform", () => {

@@ -107,6 +107,7 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
     def on_setup_app(self, app, ui, parent_block=None):
         if app is not None and getattr(self.handler_config, "session_portraits", False):
             from da_bridge.avatar_handler_flashhead import HandlerAvatarFlashHeadInterruptible
+            from da_bridge.flashhead_portrait_framing import frame_session_portrait, frame_session_portrait_overlay
 
             engine = self.engine()
             registries = engine.handler_manager.get_enabled_handler_registries()
@@ -115,7 +116,8 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                            and entry.handler_config.session_portraits), None)
             if avatar is not None:
                 mount_portrait_routes(app, os.environ.get("DA_INTERNAL_LLM_KEY", ""),
-                                     store=avatar.pending_portraits, prepare=avatar.prepare_session_portrait)
+                                     store=avatar.pending_portraits, prepare=avatar.prepare_session_portrait,
+                                     frame_image=frame_session_portrait, frame_overlay=frame_session_portrait_overlay)
         return super().on_setup_app(app, ui, parent_block)
 
     def setup_rtc_ui(self, ui, parent_block, fastapi, avatar_config):

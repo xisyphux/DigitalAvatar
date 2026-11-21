@@ -103,13 +103,23 @@
 | `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话；超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
-| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，原始请求体 ≤5 MiB。返回 204，照片随会话关闭或过期释放 |
+| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。默认 `framing=auto`、`layout=full`。`framing=manual` 接收客户端选定的方形画面，`layout=overlay` 请求局部渲染信息，两项可叠加。返回 204，照片随会话关闭或过期释放 |
 | `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
 | `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
 | `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
 | `POST /llm/v1/chat/completions` | `Bearer <DA_INTERNAL_LLM_KEY>` + `X-DA-Session-Id` | 仅供 OAC 桥接处理器调用的 OpenAI 兼容接口 |
 
 照片角色使用现有 WebRTC 媒体通道。编排器在每个新 offer 前，为 **已鉴权的 `webrtc_id`** 调用 FlashHead 内部 `PUT /internal/v1/portraits/{webrtc_id}`。OAC 验证内部令牌，成功的媒体会话一次性领取准备好的角色。信令失败时编排器请求删除暂存角色，未领取的角色也会自动过期。重连时用相同会话照片和新的 WebRTC ID。服务端只为当前会话在内存保存照片。
+
+选择 `layout=overlay` 后，OAC 在内部注册成功时返回 HTTP 200 和下列形状的 JSON。编排器校验矩形后，把 `portrait_overlay` 加到同一 WebRTC 连接的成功 SDP 应答中。重连使用新 offer 对应的元数据。
+
+```json
+{"portrait_overlay":{"crop":{"x":0.25,"y":0.1,"width":0.5,"height":0.75},"face":{"x":0.25,"y":0.2,"width":0.5,"height":0.48}}}
+```
+
+`crop` 表示实际渲染方片在已校正 EXIF 朝向的上传照片中的位置，`face` 表示脸在该方片内的位置。横坐标和宽度分别除以参考图宽，纵坐标和高度分别除以参考图高。原图为长方形时，正方形裁片的归一化宽高可以不同。手动方片的 `crop` 覆盖整张上传图，客户端使用本地记录的取景位置贴回原图。
+
+OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC 仍可返回 HTTP 204，此时 SDP 应答没有该字段。新版客户端遇到两种情况均展示原图并播放会话音频。非法矩形或缺少元数据的 HTTP 200 返回 502，并尝试清理本次暂存角色。默认 `layout=full` 沿用原有完整视频显示。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 

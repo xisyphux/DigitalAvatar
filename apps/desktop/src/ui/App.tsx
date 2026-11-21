@@ -13,6 +13,7 @@ import {
   vaultTokenStore,
   type Settings,
 } from "../lib/settings.js";
+import { AlbumPhotoStage } from "./AlbumPhotoStage.js";
 import { AlbumSheet } from "./AlbumSheet.js";
 import { CameraControls } from "./CameraControls.js";
 import { ConsentAlert } from "./ConsentAlert.js";
@@ -91,7 +92,7 @@ export function App() {
   const locked = active || state.phase === "ending";
   const album = useAlbum({ paused: locked || sheet === "album" || pendingPortrait !== null });
   const photo = album.currentPhoto;
-  const stagePhoto = locked ? (!state.remoteStream ? conversationPortrait : null) : photo;
+  const stagePhoto = locked ? conversationPortrait : photo;
   const photoAction = !locked && photo ? (photo.interactive ? "与这张照片对话" : "选择可对话角色") : undefined;
   const now = useNow(state.startedAtMs !== null);
   const [avatarVideo, setAvatarVideo] = useState<HTMLVideoElement | null>(null);
@@ -178,7 +179,7 @@ export function App() {
     setDismissedError(null);
     setSettings(next);
     setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url } : null);
-    void controller.start(next, portrait?.blob);
+    void controller.start(next, portrait?.blob, portrait?.portraitCrop);
     void saveSettings(store, tokens, next)
       .then((saved) => setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null))
       .catch((err: unknown) => setTokenNote(`保存设置失败：${message(err)}`));
@@ -249,9 +250,18 @@ export function App() {
   return (
     <div className="app" data-platform={uiPlatform(desktop)} data-phase={state.phase}>
       <main className="stage">
-        <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
-        {stagePhoto && <img className="album-stage-photo" src={stagePhoto.url} alt={stagePhoto.name} draggable={false} />}
+        {stagePhoto ? (
+          <AlbumPhotoStage photo={stagePhoto} stream={locked ? state.remoteStream : null}
+            overlay={locked ? state.portraitOverlay : undefined} onVideoElement={setAvatarVideo} />
+        ) : (
+          <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
+        )}
         {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
+        {running && conversationPortrait && state.remoteStream && state.portraitOverlay == null && (
+          <div className="album-animation-status" role="status">
+            {state.portraitOverlay === null ? "未定位到单张人脸，当前仅语音" : "服务器未提供人脸动画位置，当前仅语音"}
+          </div>
+        )}
       </main>
 
       <TopBar
@@ -334,7 +344,11 @@ export function App() {
       {pendingPortrait && (
         <ConsentAlert
           title="与这张照片对话？"
-          description={`确认后，照片“${pendingPortrait.photo.name}”将发送到 ${pendingPortrait.settings.baseUrl}，用于生成本次会话的数字人。`}
+          description={
+            pendingPortrait.photo.portraitCrop
+              ? `确认后，只将照片“${pendingPortrait.photo.name}”取景框内的画面发送到 ${pendingPortrait.settings.baseUrl}，用于定位人脸和生成面部动画。通话画面保留完整照片。`
+              : `确认后，照片“${pendingPortrait.photo.name}”将发送到 ${pendingPortrait.settings.baseUrl}，用于定位人脸和生成面部动画。通话画面保留完整照片。`
+          }
           allowLabel="与这张照片对话"
           denyLabel="取消"
           onAllow={() => {

@@ -135,6 +135,8 @@ export interface PlayoutStats {
   /** Video minus audio `estimatedPlayoutTimestamp` (receiver's own sync estimate), ms. */
   playoutDiffMs: number | null;
   videoFps: number | null;
+  videoSize: { width: number; height: number } | null;
+  framesDecoded: number | null;
   keyFramesDecoded: number | null;
   framesDropped: number | null;
   freezeCount: number | null;
@@ -145,6 +147,9 @@ const COUNTERS = [
   "jitterBufferEmittedCount",
   "estimatedPlayoutTimestamp",
   "framesPerSecond",
+  "frameWidth",
+  "frameHeight",
+  "framesDecoded",
   "keyFramesDecoded",
   "framesDropped",
   "freezeCount",
@@ -188,6 +193,8 @@ export function summarizeInbound(
       videoJitterBufferMs: recentJitterMs(prev?.video, video),
       playoutDiffMs: audioPlayout !== undefined && videoPlayout !== undefined ? videoPlayout - audioPlayout : null,
       videoFps: video.framesPerSecond ?? null,
+      videoSize: video.frameWidth && video.frameHeight ? { width: video.frameWidth, height: video.frameHeight } : null,
+      framesDecoded: video.framesDecoded ?? null,
       keyFramesDecoded: video.keyFramesDecoded ?? null,
       framesDropped: video.framesDropped ?? null,
       freezeCount: video.freezeCount ?? null,

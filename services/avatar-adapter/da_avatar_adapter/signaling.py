@@ -11,19 +11,48 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 PORTRAIT_CONTENT_TYPES = frozenset({"image/jpeg", "image/png"})
 MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
+PortraitFraming = Literal["auto", "manual"]
+PortraitLayout = Literal["full", "overlay"]
 
 
 @dataclass(frozen=True)
 class AvatarPortrait:
     content_type: str
     data: bytes
+    framing: PortraitFraming = "auto"
+    layout: PortraitLayout = "full"
+
+
+class _NormalizedRect(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    x: float = Field(ge=0, lt=1)
+    y: float = Field(ge=0, lt=1)
+    width: float = Field(gt=0, le=1)
+    height: float = Field(gt=0, le=1)
+
+    @model_validator(mode="after")
+    def check_bounds(self) -> Self:
+        if self.x + self.width > 1 or self.y + self.height > 1:
+            raise ValueError("portrait rectangle exceeds image bounds")
+        return self
+
+
+class _PortraitOverlay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    crop: _NormalizedRect
+    face: _NormalizedRect
+
+
+class _PortraitOverlayResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    portrait_overlay: _PortraitOverlay | None
 
 
 class AvatarEngineError(Exception):
@@ -85,10 +114,15 @@ class OacSignalingClient:
     ) -> dict[str, Any]:
         """Stage the portrait for this exact peer before forwarding the offer."""
         path = f"/internal/v1/portraits/{webrtc_id}"
+        params: dict[str, str] = {}
+        if portrait.framing == "manual":
+            params["framing"] = portrait.framing
+        if portrait.layout == "overlay":
+            params["layout"] = portrait.layout
         try:
             response = await self._client.put(
                 path, headers={**self._portrait_auth, "Content-Type": portrait.content_type},
-                content=portrait.data,
+                content=portrait.data, params=params or None,
             )
         except httpx.HTTPError as exc:
             # Each unconsumed stage has its own TTL, including when the PUT response is lost.
@@ -99,12 +133,27 @@ class OacSignalingClient:
             raise AvatarEngineError("INVALID_AVATAR_PORTRAIT", status_code=422)
         if response.status_code in (409, 429):
             raise AvatarEngineError("AVATAR_PORTRAIT_BUSY", status_code=409)
-        if response.status_code != 204:
+        if not response.is_success:
             raise AvatarEngineError("PORTRAIT_ENGINE_UNREACHABLE")
 
         forwarded = False
         try:
+            overlay = None
+            if response.status_code == 200 and portrait.layout == "overlay":
+                try:
+                    overlay = _PortraitOverlayResponse.model_validate_json(response.content, strict=True)
+                except ValidationError as exc:
+                    raise AvatarEngineError("INVALID_PORTRAIT_OVERLAY_RESPONSE") from exc
+            elif response.status_code != 204:
+                raise AvatarEngineError("PORTRAIT_ENGINE_UNREACHABLE")
+
             result = await self.forward(webrtc_id, request)
+            result.pop("portrait_overlay", None)
+            if overlay is not None:
+                sdp = result.get("sdp")
+                if result.get("type") != "answer" or not isinstance(sdp, str) or not sdp:
+                    raise AvatarEngineError("avatar engine returned invalid SDP answer")
+                result.update(overlay.model_dump())
             forwarded = True
             return result
         finally:

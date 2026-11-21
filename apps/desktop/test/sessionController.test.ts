@@ -1,0 +1,225 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PortraitOverlay } from "../src/lib/portraitCrop.js";
+import { SessionController } from "../src/lib/sessionController.js";
+import { diagnosticsRows } from "../src/lib/status.js";
+import { LIMITS } from "./fakes.js";
+
+const settings = { baseUrl: "http://localhost:8100", clientToken: "test-token", rememberToken: false };
+
+function controller() {
+  return new SessionController({ appVersion: "test", shell: "web", camera: false });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function microphone() {
+  const stop = vi.fn();
+  const track = Object.assign(new EventTarget(), { readyState: "live", stop });
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
+  return { stream, stop };
+}
+
+function stubCapture(getUserMedia: () => Promise<MediaStream>) {
+  const capture = vi.fn(getUserMedia);
+  vi.stubGlobal("navigator", { userAgent: "test", mediaDevices: { getUserMedia: capture } });
+  return capture;
+}
+
+function stubCreateSession(response: () => Promise<Response>) {
+  const fetch = vi.fn((_url: string, _init?: RequestInit) => response());
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+// End startup before WebSocket/WebRTC setup. The tests exercise capture and the session POST.
+const refused = () => Response.json({ detail: "fixture" }, { status: 503 });
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("microphone consent during startup", () => {
+  it("discards a late capture after mute and sends the current consent to the server", async () => {
+    const session = controller();
+    const pending = deferred<MediaStream>();
+    const capture = stubCapture(() => pending.promise);
+    const fetch = stubCreateSession(async () => refused());
+    const mic = microphone();
+
+    const startup = session.start(settings);
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+    await session.setConsent({ microphone: false });
+    pending.resolve(mic.stream);
+    await startup;
+
+    expect(mic.stop).toHaveBeenCalledOnce();
+    expect(session.getSnapshot().microphoneLive).toBe(false);
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).consent.microphone).toBe(false);
+  });
+
+  it("stops an acquired track immediately when muted while the session POST is pending", async () => {
+    const session = controller();
+    const mic = microphone();
+    stubCapture(async () => mic.stream);
+    const pending = deferred<Response>();
+    const fetch = stubCreateSession(() => pending.promise);
+
+    const startup = session.start(settings);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    expect(session.getSnapshot().microphoneLive).toBe(true);
+    await session.setConsent({ microphone: false });
+
+    expect(mic.stop).toHaveBeenCalledOnce();
+    expect(session.getSnapshot().microphoneLive).toBe(false);
+    pending.resolve(refused());
+    await startup;
+  });
+
+  it("captures the microphone when unmuted while the session POST is pending", async () => {
+    const session = controller();
+    await session.setConsent({ microphone: false });
+    const mic = microphone();
+    const capture = stubCapture(async () => mic.stream);
+    const pending = deferred<Response>();
+    const fetch = stubCreateSession(() => pending.promise);
+
+    const startup = session.start(settings);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    await session.setConsent({ microphone: true });
+
+    expect(capture).toHaveBeenCalledOnce();
+    expect(session.getSnapshot().microphoneLive).toBe(true);
+    pending.resolve(refused());
+    await startup;
+  });
+
+  it("does not reuse an older capture after muting and unmuting", async () => {
+    const session = controller();
+    const oldCapture = deferred<MediaStream>();
+    const newCapture = deferred<MediaStream>();
+    const capture = stubCapture(() => newCapture.promise).mockImplementationOnce(() => oldCapture.promise);
+    const pending = deferred<Response>();
+    stubCreateSession(() => pending.promise);
+    const oldMic = microphone();
+    const newMic = microphone();
+
+    const startup = session.start(settings);
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+    await session.setConsent({ microphone: false });
+    const unmute = session.setConsent({ microphone: true });
+    oldCapture.resolve(oldMic.stream);
+    await vi.waitFor(() => expect(oldMic.stop).toHaveBeenCalledOnce());
+    expect(session.getSnapshot().microphoneLive).toBe(false);
+    newCapture.resolve(newMic.stream);
+    await unmute;
+
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(session.getSnapshot().microphoneLive).toBe(true);
+    expect(newMic.stop).not.toHaveBeenCalled();
+    pending.resolve(refused());
+    await startup;
+    expect(newMic.stop).toHaveBeenCalledOnce();
+  });
+});
+
+it("distinguishes capturing, muted, and missing microphone tracks in running diagnostics", () => {
+  const state = { ...controller().getSnapshot(), phase: "running" } as const;
+  const label = (input: typeof state) => diagnosticsRows(input).find((row) => row.label === "麦克风")?.value;
+
+  expect(label(state)).toBe("未采集到麦克风");
+  expect(label({ ...state, consent: { ...state.consent, microphone: false } })).toBe("已关闭");
+  expect(label({ ...state, microphoneLive: true })).toBe("正在采集");
+});
+
+it("pairs the portrait overlay with each peer before receiving tracks and clears it when that peer is replaced", async () => {
+  vi.useFakeTimers();
+  const session = controller();
+  const secondOffer = deferred<Response>();
+  const rectanglesAtAnswer: Array<PortraitOverlay | null | undefined> = [];
+  const connections: FakePeer[] = [];
+  const track = { kind: "video", stop: vi.fn() } as unknown as MediaStreamTrack;
+  class FakePeer {
+    connectionState = "new";
+    iceGatheringState = "complete";
+    localDescription = { sdp: "offer-sdp" };
+    ontrack?: (event: Pick<RTCTrackEvent, "track">) => void;
+    onconnectionstatechange?: () => void;
+    constructor() { connections.push(this); }
+    addTrack() {}
+    createDataChannel() { return { close() {} }; }
+    async createOffer() { return this.localDescription; }
+    async setLocalDescription() {}
+    async setRemoteDescription(answer: RTCSessionDescriptionInit) {
+      expect(answer).toEqual({ type: "answer", sdp: "answer-sdp" });
+      rectanglesAtAnswer.push(session.getSnapshot().portraitOverlay);
+      this.ontrack?.({ track });
+    }
+    close() {}
+  }
+  stubCapture(async () => microphone().stream);
+  vi.stubGlobal("RTCPeerConnection", FakePeer);
+  vi.stubGlobal("MediaStream", class {
+    constructor(private readonly tracks: MediaStreamTrack[] = []) {}
+    getTracks() { return this.tracks; }
+    addTrack(item: MediaStreamTrack) { this.tracks.push(item); }
+  });
+  vi.stubGlobal("WebSocket", class { close() {} });
+  const crop = { x: 0, y: 0.25, width: 0.5, height: 0.5 };
+  const face = { x: 0.25, y: 0, width: 0.5, height: 1 };
+  vi.stubGlobal("createImageBitmap", async () => ({ width: 400, height: 600, close() {} }));
+  vi.stubGlobal("document", { createElement: () => ({
+    getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toBlob: (callback: BlobCallback) => callback(new Blob(["jpeg"], { type: "image/jpeg" })),
+    captureStream: () => ({ getVideoTracks: () => [track] }),
+  }) });
+  const portraitUrl = "/v1/sessions/sess_fixture/avatar/portrait";
+  const offerUrl = "/v1/sessions/sess_fixture/avatar/offer";
+  const answer = { type: "answer", sdp: "answer-sdp" };
+  const offers: string[] = [];
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === offerUrl) {
+      offers.push(JSON.parse(String(init?.body)).webrtc_id);
+      return offers.length === 1 ? Response.json({ ...answer, portrait_overlay: { crop, face } }) : secondOffer.promise;
+    }
+    if (path === "/v1/sessions") return Response.json({
+      session_id: "sess_fixture",
+      session_token: "session-token",
+      expires_at_ms: 1,
+      ws_url: "ws://localhost:8100/v1/ws",
+      avatar: {
+        kind: "openavatarchat-rtc", offer_url: settings.baseUrl + offerUrl, webrtc_id: "sess_fixture",
+        ice_servers: [], send_camera_video: false,
+      },
+      limits: LIMITS,
+    }, { status: 201 });
+    return new Response(null, { status: 204 });
+  });
+  vi.stubGlobal("fetch", fetch);
+  try {
+    await session.start(settings, new Blob(["source"]), { x: 0.5, y: 0.5, size: 0.5 });
+    expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + "?layout=overlay&framing=manual",
+      expect.objectContaining({ method: "PUT" }));
+    expect(rectanglesAtAnswer).toEqual([{ crop: { x: 0.25, y: expect.closeTo(250 / 600), width: 0.25, height: 1 / 6 }, face }]);
+    expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
+
+    connections[0]!.connectionState = "failed";
+    connections[0]!.onconnectionstatechange?.();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(offers).toEqual(["sess_fixture", expect.stringMatching(/^sess_fixture-[a-z0-9]+$/i)]);
+    expect(session.getSnapshot()).toMatchObject({ remoteStream: null, portraitOverlay: undefined });
+    connections[0]!.ontrack?.({ track });
+    expect(session.getSnapshot().remoteStream).toBeNull();
+
+    secondOffer.resolve(Response.json({ ...answer, portrait_overlay: null }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rectanglesAtAnswer[1]).toBeNull();
+    expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
+  } finally {
+    await session.stop();
+    vi.useRealTimers();
+  }
+  expect(session.getSnapshot()).toMatchObject({ remoteStream: null, portraitOverlay: undefined });
+});
