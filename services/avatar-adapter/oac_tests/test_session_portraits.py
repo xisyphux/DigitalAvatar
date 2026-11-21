@@ -158,7 +158,8 @@ async def test_painting_stages_cpu_context_with_explicit_renderer_echo(has_face)
     portrait = object()
     mapping = ({"crop": {"x": 0, "y": 0, "width": 1, "height": 1},
                 "face": {"x": .25, "y": .15, "width": .5, "height": .33},
-                "source": {"x": 0, "y": 0, "width": 1, "height": 1}} if has_face else None)
+                "source": {"x": 0, "y": 0, "width": 1, "height": 1},
+                "regions": [{"x": .4, "y": .35, "width": .19, "height": .1}]} if has_face else None)
 
     def paint(image, region):
         assert image.mode == "RGB" and image.size == (331, 501)

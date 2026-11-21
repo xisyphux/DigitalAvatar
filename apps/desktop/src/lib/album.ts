@@ -101,7 +101,7 @@ export function setAlbumPhotoInteractive(album: AlbumSnapshot, id: string, inter
 }
 
 export function setAlbumPaintingMode(album: AlbumSnapshot, id: string, paintingMode: boolean): AlbumSnapshot {
-  if (!album.photos.some((photo) => photo.id === id && (photo.paintingMode === true) !== paintingMode)) return album;
+  if (!album.photos.some((photo) => photo.id === id && photo.paintingMode !== paintingMode)) return album;
   const photos = album.photos.map((photo) => photo.id === id ? { ...photo, paintingMode } : photo);
   return { ...album, photos };
 }

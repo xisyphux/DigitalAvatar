@@ -546,8 +546,11 @@ export class SessionController {
       peer.on("portrait", ({ overlay, renderer }) => {
         if (this.peer !== peer) return;
         const matchesRenderer = renderer === scene.renderer;
+        let sceneOverlay = matchesRenderer ? overlay : undefined;
+        if (sceneOverlay && !isPortraitScene(sceneOverlay)) sceneOverlay = undefined;
+        if (renderer === "painting" && sceneOverlay && !sceneOverlay.regions) sceneOverlay = null;
         this.update({
-          portraitOverlay: !matchesRenderer || (overlay && !isPortraitScene(overlay)) ? undefined : overlay,
+          portraitOverlay: sceneOverlay,
           portraitRenderer: matchesRenderer ? renderer : undefined,
         });
       });

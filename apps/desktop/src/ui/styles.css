@@ -101,6 +101,8 @@ button:disabled {
 .album-scene-layer {
   position: absolute;
   overflow: hidden;
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
   opacity: 0;
   pointer-events: none;
   transition: opacity 80ms linear;
@@ -935,6 +937,30 @@ button:disabled {
   line-height: 1.45;
   color: rgba(255, 255, 255, 0.85);
   overflow-wrap: anywhere;
+}
+.portrait-renderer-options {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+  text-align: left;
+}
+.portrait-renderer-options legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--label-2);
+}
+.portrait-renderer-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.portrait-renderer-options input {
+  margin: 0;
+  accent-color: var(--yellow);
 }
 .alert-actions {
   display: grid;

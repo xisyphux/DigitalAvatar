@@ -79,6 +79,20 @@ class _PortraitSceneResponse(BaseModel):
     portrait_renderer: Literal["painting"] | None = None
 
 
+class _PaintingPortraitScene(_PortraitScene):
+    regions: list[_NormalizedRect] = Field(default_factory=list, min_length=1, max_length=3)
+
+
+class _PaintingSceneResponse(_PortraitSceneResponse):
+    portrait_overlay: _PaintingPortraitScene | None
+
+    @model_validator(mode="after")
+    def require_renderer_for_regions(self) -> Self:
+        if self.portrait_overlay and self.portrait_overlay.regions and self.portrait_renderer != "painting":
+            raise ValueError("portrait regions require painting renderer acknowledgment")
+        return self
+
+
 class AvatarEngineError(Exception):
     def __init__(self, message: str, *, status_code: int = 502) -> None:
         super().__init__(message)
@@ -169,7 +183,13 @@ class OacSignalingClient:
         try:
             overlay = None
             if response.status_code == 200 and portrait.layout != "full":
-                response_model = _PortraitSceneResponse if portrait.layout == "scene" else _PortraitOverlayResponse
+                response_model: type[_PortraitOverlayResponse | _PortraitSceneResponse]
+                if portrait.layout == "overlay":
+                    response_model = _PortraitOverlayResponse
+                elif portrait.renderer == "painting":
+                    response_model = _PaintingSceneResponse
+                else:
+                    response_model = _PortraitSceneResponse
                 try:
                     overlay = response_model.model_validate_json(response.content, strict=True)
                 except ValidationError as exc:
@@ -184,7 +204,7 @@ class OacSignalingClient:
                 sdp = result.get("sdp")
                 if result.get("type") != "answer" or not isinstance(sdp, str) or not sdp:
                     raise AvatarEngineError("avatar engine returned invalid SDP answer")
-                result.update(overlay.model_dump(exclude={"portrait_renderer"}))
+                result.update(overlay.model_dump(exclude={"portrait_renderer"}, exclude_unset=True))
                 if portrait.renderer == "painting" and isinstance(overlay, _PortraitSceneResponse):
                     if overlay.portrait_renderer == "painting":
                         result["portrait_renderer"] = overlay.portrait_renderer

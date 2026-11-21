@@ -19,6 +19,8 @@ export interface PortraitOverlay {
   readonly face: NormalizedRect;
   /** The unpadded photo's rectangle in the square scene video. Omitted on older servers. */
   readonly source?: NormalizedRect;
+  /** Animated patches in unpadded photo coordinates, for the painting renderer. */
+  readonly regions?: readonly NormalizedRect[];
 }
 
 export type PortraitRenderer = "painting";
@@ -56,9 +58,18 @@ export function parsePortraitOverlay(value: unknown): PortraitOverlay | null | u
   const crop = parseNormalizedRect(record.crop);
   const face = parseNormalizedRect(record.face);
   if (!crop || !face) return undefined;
-  if (record.source === undefined) return { crop, face };
+  if (record.source === undefined) return record.regions === undefined ? { crop, face } : undefined;
   const source = parseNormalizedRect(record.source);
-  return source ? { crop, face, source } : undefined;
+  if (!source) return undefined;
+  if (record.regions === undefined) return { crop, face, source };
+  if (!Array.isArray(record.regions) || record.regions.length < 1 || record.regions.length > 3) return undefined;
+  const regions: NormalizedRect[] = [];
+  for (const value of record.regions) {
+    const region = parseNormalizedRect(value);
+    if (!region) return undefined;
+    regions.push(region);
+  }
+  return { crop, face, source, regions };
 }
 
 /** Only a full-photo scene with known video padding can be placed over the original. */

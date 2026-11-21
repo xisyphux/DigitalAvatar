@@ -11,7 +11,13 @@ from loguru import logger
 from PIL import Image, ImageOps
 from scipy.signal import butter, sosfilt
 
-from da_bridge.flashhead_portrait_framing import FaceRegion, PortraitScene, scene_geometry, verify_scene_face
+from da_bridge.flashhead_portrait_framing import (
+    FaceRegion,
+    OverlayRectangle,
+    PortraitScene,
+    scene_geometry,
+    verify_scene_face,
+)
 
 _MAX_FRAME_SIDE = 768
 _FACE_OVAL = (10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379,
@@ -54,6 +60,22 @@ class _LocalPatch:
         cv2.fillPoly(mask, [polygon], 1)
         # Leave a small stationary boundary inside the outline before the visibly moving pixels.
         self._mask = cv2.erode(mask, np.ones((3, 3), np.uint8)).astype(bool)
+
+    def motion_region(self, width: int, height: int) -> OverlayRectangle | None:
+        if self._mask is None or self.left >= width or self.top >= height:
+            return None
+        # Discard encoder padding before normalizing to the image displayed by the desktop.
+        mask = self._mask[:height - self.top, :width - self.left]
+        rows = np.flatnonzero(mask.any(axis=1))
+        cols = np.flatnonzero(mask.any(axis=0))
+        if not rows.size or not cols.size:
+            return None
+        return {
+            "x": (self.left + int(cols[0])) / width,
+            "y": (self.top + int(rows[0])) / height,
+            "width": int(cols[-1] - cols[0] + 1) / width,
+            "height": int(rows[-1] - rows[0] + 1) / height,
+        }
 
     def project(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         relative = points - self.center
@@ -177,6 +199,14 @@ class PaintingPortrait:
             for patch in (self.mouth, *self.eyes):
                 patch.clip_to_face(landmarks[list(_FACE_OVAL)])
 
+    def motion_regions(self, width: int, height: int) -> list[OverlayRectangle]:
+        if self.mouth is None:
+            return []
+        return [
+            region for patch in (self.mouth, *self.eyes)
+            if (region := patch.motion_region(width, height)) is not None
+        ]
+
     def render(self, motion: np.ndarray, seconds: float) -> np.ndarray:
         if self.mouth is None:
             return self.pixels
@@ -208,9 +238,15 @@ def prepare_painting_portrait(
         except ValueError:
             logger.info("Painting portrait scene status=features_too_small input={}x{}", *image.size)
         else:
-            source = {"x": 0.0, "y": 0.0, "width": width / pixels.shape[1], "height": height / pixels.shape[0]}
-            logger.info("Painting portrait scene status=ready input={}x{} content={}x{}", *image.size, width, height)
-            return portrait, scene_geometry(image.size, face.box, source)
+            regions = portrait.motion_regions(width, height)
+            if regions:
+                source = {"x": 0.0, "y": 0.0, "width": width / pixels.shape[1], "height": height / pixels.shape[0]}
+                geometry = scene_geometry(image.size, face.box, source)
+                geometry["regions"] = regions
+                logger.info("Painting portrait scene status=ready input={}x{} content={}x{} regions={}",
+                            *image.size, width, height, len(regions))
+                return portrait, geometry
+            logger.info("Painting portrait scene status=no_motion_region input={}x{}", *image.size)
     # WebRTC keeps paired video and audio clocks when the client has no usable face mapping.
     return PaintingPortrait(np.zeros((64, 64, 3), dtype=np.uint8)), None
 

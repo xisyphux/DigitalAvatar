@@ -18,6 +18,8 @@ SCENE_SAMPLE = {
     "face": {"x": 0.375, "y": 0.125, "width": 0.25, "height": 0.25},
     "source": {"x": 0.25, "y": 0, "width": 0.5, "height": 1},
 }
+MOUTH_REGION = {"x": 0.42, "y": 0.28, "width": 0.12, "height": 0.08}
+PAINTING_SCENE_SAMPLE = {**SCENE_SAMPLE, "regions": [MOUTH_REGION]}
 
 
 def auth(token: str) -> dict[str, str]:
@@ -253,13 +255,22 @@ def test_painting_renderer_acknowledgment_applies_only_to_its_offer(client: Test
     assert client.put(f"{base}/portrait?{query}", content=JPEG_SAMPLE,
                       headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
 
-    accepted = {"portrait_overlay": SCENE_SAMPLE, "portrait_renderer": "painting"}
+    accepted = {"portrait_overlay": PAINTING_SCENE_SAMPLE, "portrait_renderer": "painting"}
+    updated_regions = [
+        MOUTH_REGION,
+        {"x": 0.415, "y": 0.17, "width": 0.05, "height": 0.05},
+        {"x": 0.525, "y": 0.17, "width": 0.05, "height": 0.05},
+    ]
+    updated = {"portrait_overlay": {**SCENE_SAMPLE, "regions": updated_regions}, "portrait_renderer": "painting"}
+    legacy = {"portrait_overlay": SCENE_SAMPLE, "portrait_renderer": "painting"}
     no_face = {"portrait_overlay": None, "portrait_renderer": "painting"}
     cases = [
         (httpx.Response(200, json=accepted), accepted),
+        (httpx.Response(200, json=legacy), legacy),
         (httpx.Response(200, json={"portrait_overlay": SCENE_SAMPLE}), {"portrait_overlay": None}),
         (httpx.Response(204), {}),
         (httpx.Response(200, json=no_face), no_face),
+        (httpx.Response(200, json=updated), updated),
     ]
     for index, (staged, expected) in enumerate(cases):
         peer = sid if index == 0 else f"{sid}-r{index}"
@@ -355,6 +366,32 @@ def test_invalid_painting_engine_acknowledgment_releases_stage(
     assert client.put(f"{base}/portrait?layout=scene&renderer=painting", content=JPEG_SAMPLE,
                       headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
     fake_oac.portrait_responses.append(httpx.Response(200, json=body))
+    reply = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=headers)
+    assert (reply.status_code, reply.json()["detail"]) == (502, "INVALID_PORTRAIT_OVERLAY_RESPONSE")
+    assert fake_oac.requests == []
+    assert [req.method for req in fake_oac.portraits] == ["PUT", "DELETE"]
+
+
+@pytest.mark.parametrize(("query", "metadata"), [
+    ("layout=scene", {"portrait_overlay": PAINTING_SCENE_SAMPLE, "portrait_renderer": "painting"}),
+    ("layout=scene&renderer=painting", {"portrait_overlay": PAINTING_SCENE_SAMPLE}),
+    *[("layout=scene&renderer=painting", {
+        "portrait_overlay": {**SCENE_SAMPLE, "regions": regions}, "portrait_renderer": "painting",
+    }) for regions in (
+        [], [MOUTH_REGION] * 4, None, MOUTH_REGION,
+        [{**MOUTH_REGION, "height": 0}], [{**MOUTH_REGION, "x": 0.95}],
+        [{**MOUTH_REGION, "width": "0.12"}],
+    )],
+])
+def test_invalid_painting_regions_are_not_forwarded_and_release_stage(
+    client: TestClient, fake_oac: FakeOac, query: str, metadata: dict[str, Any],
+) -> None:
+    session = create_session(client)
+    base = f"/v1/sessions/{session['session_id']}/avatar"
+    headers = auth(session["session_token"])
+    assert client.put(f"{base}/portrait?{query}", content=JPEG_SAMPLE,
+                      headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
+    fake_oac.portrait_responses.append(httpx.Response(200, json=metadata))
     reply = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=headers)
     assert (reply.status_code, reply.json()["detail"]) == (502, "INVALID_PORTRAIT_OVERLAY_RESPONSE")
     assert fake_oac.requests == []

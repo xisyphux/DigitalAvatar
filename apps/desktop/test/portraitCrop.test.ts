@@ -73,4 +73,16 @@ describe("portrait region", () => {
     expect(isPortraitScene({ crop, face })).toBe(false);
     expect(isPortraitScene({ crop: { ...crop, height: 0.8 }, face, source })).toBe(false);
   });
+
+  it("accepts bounded painting patches only with known source padding", () => {
+    const crop = { x: 0, y: 0, width: 1, height: 1 };
+    const face = { x: 0.3, y: 0.25, width: 0.4, height: 0.5 };
+    const region = { x: 0.4, y: 0.6, width: 0.1, height: 0.05 };
+    const scene = { crop, face, source: crop };
+    expect(parsePortraitOverlay({ ...scene, regions: [region] })).toEqual({ ...scene, regions: [region] });
+    expect(parsePortraitOverlay({ crop, face, regions: [region] })).toBeUndefined();
+    for (const invalid of [null, region, [], [region, region, region, region], [{ ...region, y: 0.99 }]]) {
+      expect(parsePortraitOverlay({ ...scene, regions: invalid })).toBeUndefined();
+    }
+  });
 });

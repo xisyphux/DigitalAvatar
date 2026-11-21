@@ -5,6 +5,7 @@ import { diagnosticsRows, formatElapsed, sessionStatus } from "../lib/status.js"
 interface Props {
   state: SessionState;
   now: number;
+  portraitRenderer?: string;
   diagnosticsOpen: boolean;
   onToggleDiagnostics(): void;
   onToggleMicrophone(): void;
@@ -16,6 +17,7 @@ interface Props {
 export function TopBar({
   state,
   now,
+  portraitRenderer,
   diagnosticsOpen,
   onToggleDiagnostics,
   onToggleMicrophone,
@@ -82,6 +84,12 @@ export function TopBar({
 
       {diagnosticsOpen && (
         <div className="popover" role="dialog" aria-label="连接诊断">
+          {portraitRenderer && (
+            <div className="popover-row">
+              <span>相册渲染</span>
+              <span>{portraitRenderer}</span>
+            </div>
+          )}
           {diagnosticsRows(state).map((row) => (
             <div key={row.label} className="popover-row">
               <span>{row.label}</span>

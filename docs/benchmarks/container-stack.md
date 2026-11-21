@@ -150,3 +150,5 @@ third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_be
 也用同图同音运行了官方 [Wav2Lip 研究版](https://github.com/Rudrabha/Wav2Lip#non-commercial-open-source-version)的 SD-NOGAN 权重（SHA-256 `7ab9249147fd8d7884983567883222b7a86b6f94282354887825dfee7d608999`）。它生成更明显的嘴形，但局部对照可见嘴部发粉、变软。选用音频波形加原画纹理形变作为每张照片可开启的画作模式。口型随语音频带变化，不能保证逐音素精确对齐。单张油画的测试也不代表所有画作。
 
 隔离 OAC 与 Linux Electron 的实际 WebRTC 测试启用了该画作模式。500×745 的原画自动等比贴边，接收到的 500×746 视频去掉底部 1 px 编码补边，抽查的腹部和背景像素与静音时一致。采样了第一段回复的 32 帧，打断后恢复原画，第二段回复重新出现动画。该通话使用模拟 LLM 和真实 Edge TTS。Mac 实机仍需复测。
+
+进一步用同一张画验证局部叠加。嘴部与两处眼睑的矩形共覆盖原画约 1.8%，客户端只在这些矩形内融合 WebRTC 视频。在 Ubuntu 的 Electron 端对比通话前与实际回复期间的 PNG 截图，额头、躯干、背景的采样区域逐像素相同，嘴部的 10 次采样分别显示不同画面。全图比例、打断后恢复原画及下一轮回复重新播放动画也通过验证。

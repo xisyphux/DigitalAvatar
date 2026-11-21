@@ -226,6 +226,7 @@ def test_scene_letterboxes_complete_original_and_keeps_face_source_coordinates(m
     assert metadata["crop"] == {"x": 0, "y": 0, "width": 1, "height": 1}
     assert metadata["face"] == pytest.approx({"x": 0.3, "y": 0.25, "width": 0.1, "height": 0.2})
     assert metadata["source"] == {"x": 0, "y": 0.25, "width": 1, "height": 0.5}
+    assert "regions" not in metadata
 
 
 def test_scene_rejects_face_too_small_after_full_image_scaling(monkeypatch):

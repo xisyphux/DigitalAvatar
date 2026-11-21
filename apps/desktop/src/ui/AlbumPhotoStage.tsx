@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AV_SPEECH_RMS } from "../lib/avSync.js";
-import type { PortraitOverlay } from "../lib/portraitCrop.js";
-import { fitAlbumPhoto, portraitSceneMask } from "../lib/portraitLayout.js";
+import type { PortraitOverlay, PortraitRenderer } from "../lib/portraitCrop.js";
+import { fitAlbumPhoto, paintingSceneMask, portraitSceneMask } from "../lib/portraitLayout.js";
 import { MediaView } from "./MediaView.js";
 
 const SPEECH_HOLD_MS = 240;
@@ -66,10 +66,11 @@ interface Props {
   photo: { name: string; url: string };
   stream: MediaStream | null;
   overlay: PortraitOverlay | null | undefined;
+  renderer?: PortraitRenderer;
   onVideoElement(el: HTMLVideoElement | null): void;
 }
 
-export function AlbumPhotoStage({ photo, stream, overlay, onVideoElement }: Props) {
+export function AlbumPhotoStage({ photo, stream, overlay, renderer, onVideoElement }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [photoSize, setPhotoSize] = useState<{ url: string; width: number; height: number } | null>(null);
@@ -115,18 +116,25 @@ export function AlbumPhotoStage({ photo, stream, overlay, onVideoElement }: Prop
   }, [stream, video]);
 
   const source = overlay?.source;
-  const speaking = useAvatarSpeaking(source ? stream : null);
+  const maskImage = useMemo(() => {
+    if (!overlay || !photoSize || photoSize.url !== photo.url) return undefined;
+    if (renderer === "painting") {
+      return overlay.regions && paintingSceneMask(overlay.regions, photoSize);
+    }
+    return portraitSceneMask(overlay.face);
+  }, [overlay, photoSize, photo.url, renderer]);
+  const speaking = useAvatarSpeaking(source && maskImage ? stream : null);
   const bounds = photoSize?.url === photo.url ? fitAlbumPhoto(stageSize, photoSize) : null;
-  const showScene = Boolean(bounds && source && stream && readyStream === stream && speaking);
+  const showScene = Boolean(bounds && source && maskImage && stream && readyStream === stream && speaking);
   return (
     <div className="album-photo-stage" ref={stage}>
       <img ref={image} className="album-stage-photo" src={photo.url} alt={photo.name} draggable={false}
         onLoad={readPhotoSize} style={bounds ? {
           left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height,
         } : { visibility: "hidden" }} />
-      <div className="album-scene-layer" data-visible={showScene} aria-hidden="true" style={bounds && source && overlay ? {
+      <div className="album-scene-layer" data-visible={showScene} aria-hidden="true" style={bounds && source && maskImage ? {
         left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height,
-        maskImage: portraitSceneMask(overlay.face),
+        maskImage,
       } : undefined}>
         <div className="album-scene-video" style={source ? {
           left: `${-100 * source.x / source.width}%`,

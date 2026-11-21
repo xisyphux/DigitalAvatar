@@ -55,12 +55,17 @@ function signedMs(ms: number | null): string {
   return `${ms > 0 ? "+" : ""}${Math.round(ms)} ms`;
 }
 
-export function Hud({ state, av }: { state: SessionState; av?: AvDiagnostics }) {
+export function Hud({ state, av, portraitRenderer }: {
+  state: SessionState;
+  av?: AvDiagnostics;
+  portraitRenderer?: "FlashHead Lite" | "画作口型" | "仅语音";
+}) {
   const turn = state.latency.current ?? state.latency.recent[0] ?? null;
   const firstTokens = state.latency.recent.flatMap((t) => (t.firstTokenMs === null ? [] : [t.firstTokenMs]));
   const playout = av?.playout ?? null;
   return (
     <div className="hud" aria-label="性能信息">
+      {portraitRenderer && <div>相册渲染 {portraitRenderer}</div>}
       <div>
         首 token {formatMs(turn?.firstTokenMs ?? null)} · 总计 {formatMs(turn?.totalMs ?? null)}
         {turn?.usedVision ? " · 视觉" : ""}

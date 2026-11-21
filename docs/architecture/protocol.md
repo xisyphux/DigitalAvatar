@@ -131,6 +131,8 @@
 
 `layout=scene&renderer=painting` 选择画作纹理驱动，角色图片和 `face_region` 格式与默认模式相同。画作视频保持上传图宽高比，长边最多 768 px。编码所需的偶数补边由 `source` 排除。`renderer=painting` 用于其它布局时返回 422 `INVALID_PORTRAIT_RENDERER`。只有 OAC 的内部注册应答为 HTTP 200 且明确返回 `"portrait_renderer":"painting"`，编排器才在对应的 SDP 应答中附上该字段。旧引擎若返回 200 但没有确认，编排器返回 `portrait_overlay:null`，客户端保留原图和会话音频。HTTP 204 保持两个字段均省略。Wav2Lip 仅用于离线非商业科研对照。
 
+画作模式成功协商后，`portrait_overlay.regions` 可包含 1–3 个需要显示动画的局部矩形。每个矩形采用现有 `x,y,width,height` 格式，相对于已校正 EXIF 朝向且未补边的整张上传图归一化。编排器仅接受在同一次已确认的画作应答中出现的区域。旧画作应答可省略 `regions`，客户端保留原图和会话音频。非法区域和其它模式附带区域返回 502，并清理暂存角色。
+
 OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC 仍可返回 HTTP 204，此时 SDP 应答没有该字段。新版客户端遇到两种情况均展示原图并播放会话音频。非法矩形或缺少元数据的 HTTP 200 返回 502，并尝试清理本次暂存角色。默认 `layout=full` 沿用原有完整视频显示。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。

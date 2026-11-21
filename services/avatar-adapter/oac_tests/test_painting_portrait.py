@@ -65,8 +65,30 @@ def test_geometry_preserves_exact_odd_image_except_bottom_edge(monkeypatch):
     assert mapping["crop"] == {"x": 0, "y": 0, "width": 1, "height": 1}
     assert mapping["source"] == {"x": 0, "y": 0, "width": 1, "height": 221 / 222}
     assert mapping["face"]["x"] == pytest.approx(70 / 240)
+    assert len(mapping["regions"]) == 3
     np.testing.assert_array_equal(portrait.pixels[:-1, :, ::-1], np.asarray(image))
     np.testing.assert_array_equal(portrait.pixels[-1], portrait.pixels[-2])
+
+    covered = np.zeros(portrait.pixels.shape[:2], dtype=bool)
+    for region in mapping["regions"]:
+        x, y, width, height = (region[key] for key in ("x", "y", "width", "height"))
+        assert 0 <= x < x + width <= 1 and 0 <= y < y + height <= 1
+        covered[round(y * 221):round((y + height) * 221), round(x * 240):round((x + width) * 240)] = True
+    frame = portrait.render(np.array((.88, .2, .1)), 1.74)
+    assert not covered[115:125].any()
+    assert not covered[-1].any()
+    np.testing.assert_array_equal(frame[~covered], portrait.pixels[~covered])
+
+
+def test_motion_region_is_the_minimal_bbox_for_mask_inside_unpadded_image():
+    patch = painting._LocalPatch(_pixels(24, 24), np.array((19, 19)), np.array((1, 0)), 5, 5)
+    patch._mask = np.zeros(patch.x.shape, dtype=bool)
+    patch._mask[3:5, 1:4] = True
+    patch._mask[-1, -1] = True  # right-bottom encoder padding outside the displayed 23×23 content
+
+    assert patch.motion_region(23, 23) == {
+        "x": 15 / 23, "y": 17 / 23, "width": 3 / 23, "height": 2 / 23,
+    }
 
 
 def test_source_dimensions_capped_at_768_with_no_upscaling(monkeypatch):
@@ -85,6 +107,26 @@ def test_missing_trusted_face_uses_static_cpu_frames(monkeypatch):
     portrait, mapping = painting.prepare_painting_portrait(Image.new("RGB", (600, 800)), None)
 
     assert mapping is None
+    assert portrait.render(np.ones(3), 1.74) is portrait.pixels
+
+
+def test_inactive_region_is_skipped_and_missing_all_geometry_falls_back_to_static(monkeypatch):
+    image = Image.fromarray(_pixels())
+    monkeypatch.setattr(painting, "verify_scene_face",
+                        lambda *_args, **_kwargs: SceneFace((70, 50, 170, 190), 46, _landmarks()))
+    mask_face = painting._LocalPatch.clip_to_face
+
+    def skip_eyes(patch, oval):
+        if isinstance(patch, painting._MouthPatch):
+            mask_face(patch, oval)
+
+    monkeypatch.setattr(painting._LocalPatch, "clip_to_face", skip_eyes)
+    _, geometry = painting.prepare_painting_portrait(image, None)
+    assert geometry is not None and len(geometry["regions"]) == 1
+
+    monkeypatch.setattr(painting._LocalPatch, "clip_to_face", lambda *_args: None)
+    portrait, geometry = painting.prepare_painting_portrait(image, None)
+    assert geometry is None
     assert portrait.render(np.ones(3), 1.74) is portrait.pixels
 
 

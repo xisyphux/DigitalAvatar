@@ -65,7 +65,9 @@ describe("album selection", () => {
   it("lets an existing photo opt into painting mode without changing other album settings", () => {
     const original = setAlbumPortraitCrop(setAlbumPhotoInteractive(threePhotos(), "b", true), "b", { x: 0.25, y: 0.5, size: 0.6 });
     expect(original.photos[1]).not.toHaveProperty("paintingMode");
-    expect(setAlbumPaintingMode(original, "b", false)).toBe(original);
+    const explicitFlashHead = setAlbumPaintingMode(original, "b", false);
+    expect(explicitFlashHead.photos[1]?.paintingMode).toBe(false);
+    expect(setAlbumPaintingMode(explicitFlashHead, "b", false)).toBe(explicitFlashHead);
     const enabled = setAlbumPaintingMode(original, "b", true);
     expect(enabled.photos[1]).toEqual({ ...original.photos[1], paintingMode: true });
     expect(enabled.photos[0]).toBe(original.photos[0]);

@@ -34,9 +34,15 @@ const tokens = desktop ? vaultTokenStore(desktop.token) : localTokenStore(store)
 
 type SheetId = "settings" | "transcript" | "album";
 
+const portraitModes = [
+  { value: "flashhead", label: "FlashHead 写实" },
+  { value: "painting", label: "画作口型（保留笔触）" },
+] as const;
+
 interface PortraitConsent {
   photo: AlbumPhoto;
   settings: Settings;
+  renderer: typeof portraitModes[number]["value"];
 }
 
 function mediapipeModels() {
@@ -82,6 +88,7 @@ export function App() {
   const [formError, setFormError] = useState<string | null>(null);
   const [tokenNote, setTokenNote] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [portraitPreferenceFailed, setPortraitPreferenceFailed] = useState(false);
   const [fullscreen, setFullscreen] = useState(() => document.fullscreenElement !== null);
   const [fullscreenError, setFullscreenError] = useState<string | null>(null);
   // Frame-upload consent lives in memory only: asked again on every launch.
@@ -177,6 +184,7 @@ export function App() {
     setSheet(null);
     setFormError(null);
     setDismissedError(null);
+    setPortraitPreferenceFailed(false);
     setSettings(next);
     setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, paintingMode: portrait.paintingMode } : null);
     void controller.start(next, portrait?.blob, portrait?.portraitCrop, portrait?.paintingMode === true ? "painting" : undefined);
@@ -197,7 +205,7 @@ export function App() {
     }
     const next = settingsForStart();
     if (!next) return;
-    if (photo) setPendingPortrait({ photo, settings: next });
+    if (photo) setPendingPortrait({ photo, settings: next, renderer: photo.paintingMode === true ? "painting" : "flashhead" });
     else startConversation(next);
   };
 
@@ -244,6 +252,12 @@ export function App() {
   const detectionKey = detection ? `${detection}:${state.perception.detectedAtMs ?? 0}` : null;
   const gesture = useTransient(detection, detectionKey, 2200);
   const errorText = state.error && state.error !== dismissedError ? state.error : null;
+  const negotiatedRenderer = running && conversationPortrait && state.remoteStream
+    ? state.portraitOverlay == null ? "仅语音" : state.portraitRenderer === "painting" ? "画作口型" : "FlashHead Lite"
+    : undefined;
+  const paintingFallback = state.portraitRenderer === "painting"
+    ? "服务器未提供可用的画作动画，当前仅语音"
+    : "服务器未启用画作口型，当前仅语音";
   const hudVisible = preferences.hud && active;
   const avDiagnostics = useAvSync(hudVisible, avatarVideo, state.remoteStream, avatarStats);
 
@@ -252,15 +266,16 @@ export function App() {
       <main className="stage">
         {stagePhoto ? (
           <AlbumPhotoStage photo={stagePhoto} stream={locked ? state.remoteStream : null}
+            renderer={locked ? state.portraitRenderer : undefined}
             overlay={locked ? state.portraitOverlay : undefined} onVideoElement={setAvatarVideo} />
         ) : (
           <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
         )}
         {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
-        {running && conversationPortrait && state.remoteStream && state.portraitOverlay == null && (
+        {negotiatedRenderer === "仅语音" && conversationPortrait && (
           <div className="album-animation-status" role="status">
-            {conversationPortrait.paintingMode === true && state.portraitRenderer !== "painting"
-              ? "服务器未启用画作口型，当前仅语音"
+            {conversationPortrait.paintingMode === true
+              ? paintingFallback
               : state.portraitOverlay === null ? "未定位到可渲染的单张人脸，当前仅语音" : "服务器未提供整图动画，当前仅语音"}
           </div>
         )}
@@ -269,6 +284,7 @@ export function App() {
       <TopBar
         state={state}
         now={now}
+        portraitRenderer={negotiatedRenderer}
         diagnosticsOpen={diagnosticsOpen}
         onToggleDiagnostics={() => setDiagnosticsOpen((open) => !open)}
         onToggleMicrophone={() => void controller.setConsent({ microphone: !state.consent.microphone })}
@@ -277,9 +293,12 @@ export function App() {
         onOpenSettings={() => setSheet("settings")}
       />
 
-      {hudVisible && <Hud state={state} av={avDiagnostics} />}
+      {hudVisible && <Hud state={state} av={avDiagnostics} portraitRenderer={negotiatedRenderer} />}
       {errorText && <Toast message={errorText} onDismiss={() => setDismissedError(state.error)} />}
-      {!errorText && fullscreenError && <Toast message={fullscreenError} onDismiss={() => setFullscreenError(null)} />}
+      {!errorText && portraitPreferenceFailed && (
+        <Toast message="渲染方式保存失败，本次通话仍按所选方式连接。" onDismiss={() => setPortraitPreferenceFailed(false)} />
+      )}
+      {!errorText && !portraitPreferenceFailed && fullscreenError && <Toast message={fullscreenError} onDismiss={() => setFullscreenError(null)} />}
       {gesture && detectionKey && <GestureTag key={detectionKey} label={gesture} />}
       {visibleCaption && <CaptionView caption={visibleCaption} />}
 
@@ -353,11 +372,32 @@ export function App() {
           allowLabel="与这张照片对话"
           denyLabel="取消"
           onAllow={() => {
+            const { photo, settings, renderer } = pendingPortrait;
+            const paintingMode = renderer === "painting";
             setPendingPortrait(null);
-            startConversation(pendingPortrait.settings, pendingPortrait.photo);
+            startConversation(settings, { ...photo, paintingMode });
+            void album.setPaintingMode(photo.id, paintingMode).then((saved) => {
+              if (!saved) setPortraitPreferenceFailed(true);
+            });
           }}
           onDeny={() => setPendingPortrait(null)}
-        />
+        >
+          <fieldset className="portrait-renderer-options">
+            <legend>渲染方式</legend>
+            {portraitModes.map(({ value, label }) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="portrait-renderer"
+                  value={value}
+                  checked={pendingPortrait.renderer === value}
+                  onChange={() => setPendingPortrait({ ...pendingPortrait, renderer: value })}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+        </ConsentAlert>
       )}
     </div>
   );

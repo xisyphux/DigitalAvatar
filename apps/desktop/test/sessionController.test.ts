@@ -138,6 +138,10 @@ const validScene = {
   face: { x: 0.25, y: 0, width: 0.5, height: 1 },
   source: { x: 0.167, y: 0, width: 0.666, height: 1 },
 };
+const paintingScene = {
+  ...validScene,
+  regions: [{ x: 0.4, y: 0.6, width: 0.2, height: 0.1 }],
+};
 
 it.each([
   { description: "explicitly absent", nextOverlay: null, expectedOverlay: null },
@@ -157,6 +161,13 @@ it.each([
     renderer: "painting" as const,
     nextRenderer: "painting" as const,
     nextOverlay: null,
+    expectedOverlay: null,
+  },
+  {
+    description: "older painting ACK has no animation patches",
+    renderer: "painting" as const,
+    nextRenderer: "painting" as const,
+    nextOverlay: validScene,
     expectedOverlay: null,
   },
 ])("pairs scene geometry with the peer before tracks and falls back when $description after reconnect", async ({
@@ -206,12 +217,13 @@ it.each([
   const offerUrl = "/v1/sessions/sess_fixture/avatar/offer";
   const answer = { type: "answer", sdp: "answer-sdp" };
   const offers: string[] = [];
+  const firstOverlay = renderer === "painting" ? paintingScene : validScene;
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
     if (path === offerUrl) {
       offers.push(JSON.parse(String(init?.body)).webrtc_id);
       return offers.length === 1
-        ? Response.json({ ...answer, portrait_overlay: validScene, portrait_renderer: renderer }) : secondOffer.promise;
+        ? Response.json({ ...answer, portrait_overlay: firstOverlay, portrait_renderer: renderer }) : secondOffer.promise;
     }
     if (path === "/v1/sessions") return Response.json({
       session_id: "sess_fixture",
@@ -233,7 +245,7 @@ it.each([
     const rendererQuery = renderer ? "&renderer=painting" : "";
     expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + "?layout=scene" + rendererQuery + "&face_region=" + faceRegion,
       expect.objectContaining({ method: "PUT" }));
-    expect(rectanglesAtAnswer).toEqual([validScene]);
+    expect(rectanglesAtAnswer).toEqual([firstOverlay]);
     expect(renderersAtAnswer).toEqual([renderer]);
     expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
 
@@ -247,7 +259,7 @@ it.each([
 
     secondOffer.resolve(Response.json({ ...answer, portrait_overlay: nextOverlay, portrait_renderer: nextRenderer }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(rectanglesAtAnswer).toEqual([validScene, expectedOverlay]);
+    expect(rectanglesAtAnswer).toEqual([firstOverlay, expectedOverlay]);
     expect(renderersAtAnswer).toEqual([renderer, nextRenderer]);
     expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
   } finally {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from itertools import product
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import numpy as np
 from loguru import logger
@@ -42,6 +42,7 @@ class PortraitOverlay(TypedDict):
 
 class PortraitScene(PortraitOverlay):
     source: OverlayRectangle
+    regions: NotRequired[list[OverlayRectangle]]
 
 
 @dataclass(frozen=True)
