@@ -150,6 +150,38 @@ async def test_model_failure_leaves_no_pending_portrait():
     assert store.take("rtc-a") is None
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("has_face", (False, True))
+async def test_painting_stages_cpu_context_with_explicit_renderer_echo(has_face):
+    app = FastAPI()
+    store = PendingPortraits()
+    portrait = object()
+    mapping = ({"crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+                "face": {"x": .25, "y": .15, "width": .5, "height": .33},
+                "source": {"x": 0, "y": 0, "width": 1, "height": 1}} if has_face else None)
+
+    def paint(image, region):
+        assert image.mode == "RGB" and image.size == (331, 501)
+        assert region == (.25, .1, .5, .5)
+        return portrait, mapping
+
+    def gpu_prepare(_bytes):
+        pytest.fail("painting must bypass GPU portrait preparation")
+
+    mount_portrait_routes(app, "test-key", store=store, prepare=gpu_prepare, prepare_painting=paint)
+    route = f"{_ROUTE}?layout=scene&renderer=painting&face_region=.25,.1,.5,.5"
+    async with _client(app) as client:
+        params = {"headers": _AUTH, "content": _png((331, 501))}
+        assert (await client.put(f"{_ROUTE}?renderer=painting", **params)).status_code == 422
+        assert (await client.put(f"{_ROUTE}?layout=scene&renderer=other", **params)).status_code == 422
+        response = await client.put(route, **params)
+        assert response.status_code == 200
+        assert response.json() == {"portrait_overlay": mapping, "portrait_renderer": "painting"}
+        assert store.take("other-rtc") is None
+        assert store.take("rtc-a") is portrait
+        assert store.take("rtc-a") is None
+
+
 def test_pending_photo_expires_and_frees_its_slot(monkeypatch):
     expired = threading.Event()
     timer = threading.Timer

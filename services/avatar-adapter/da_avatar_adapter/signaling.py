@@ -20,6 +20,7 @@ PORTRAIT_CONTENT_TYPES = frozenset({"image/jpeg", "image/png"})
 MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
 PortraitFraming = Literal["auto", "manual"]
 PortraitLayout = Literal["full", "overlay", "scene"]
+PortraitRenderer = Literal["flashhead", "painting"]
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class AvatarPortrait:
     framing: PortraitFraming = "auto"
     layout: PortraitLayout = "full"
     face_region: _NormalizedRect | None = None
+    renderer: PortraitRenderer = "flashhead"
 
 
 class _NormalizedRect(BaseModel):
@@ -74,6 +76,7 @@ class _PortraitScene(_PortraitOverlay):
 class _PortraitSceneResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     portrait_overlay: _PortraitScene | None
+    portrait_renderer: Literal["painting"] | None = None
 
 
 class AvatarEngineError(Exception):
@@ -143,6 +146,8 @@ class OacSignalingClient:
         if portrait.layout == "scene" and portrait.face_region is not None:
             region = portrait.face_region
             params["face_region"] = f"{region.x},{region.y},{region.width},{region.height}"
+        if portrait.renderer == "painting":
+            params["renderer"] = portrait.renderer
         try:
             response = await self._client.put(
                 path, headers={**self._portrait_auth, "Content-Type": portrait.content_type},
@@ -174,11 +179,18 @@ class OacSignalingClient:
 
             result = await self.forward(webrtc_id, request)
             result.pop("portrait_overlay", None)
+            result.pop("portrait_renderer", None)
             if overlay is not None:
                 sdp = result.get("sdp")
                 if result.get("type") != "answer" or not isinstance(sdp, str) or not sdp:
                     raise AvatarEngineError("avatar engine returned invalid SDP answer")
-                result.update(overlay.model_dump())
+                result.update(overlay.model_dump(exclude={"portrait_renderer"}))
+                if portrait.renderer == "painting" and isinstance(overlay, _PortraitSceneResponse):
+                    if overlay.portrait_renderer == "painting":
+                        result["portrait_renderer"] = overlay.portrait_renderer
+                    else:
+                        # A scene-capable old engine may have ignored the renderer parameter.
+                        result["portrait_overlay"] = None
             forwarded = True
             return result
         finally:

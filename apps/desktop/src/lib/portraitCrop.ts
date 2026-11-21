@@ -21,6 +21,8 @@ export interface PortraitOverlay {
   readonly source?: NormalizedRect;
 }
 
+export type PortraitRenderer = "painting";
+
 export const MIN_PORTRAIT_CROP_SIZE = 0.05;
 export const DEFAULT_PORTRAIT_CROP: PortraitCrop = { x: 0.5, y: 0.5, size: 1 };
 

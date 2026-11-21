@@ -103,7 +103,7 @@
 | `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话；超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
-| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。默认 `framing=auto`、`layout=full`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`。返回 204，照片随会话关闭或过期释放 |
+| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。默认 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。返回 204，照片随会话关闭或过期释放 |
 | `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
 | `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
 | `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
@@ -127,7 +127,9 @@
 {"portrait_overlay":{"crop":{"x":0,"y":0,"width":1,"height":1},"face":{"x":0.375,"y":0.125,"width":0.25,"height":0.25},"source":{"x":0.25,"y":0,"width":0.5,"height":1}}}
 ```
 
-`scene` 的 `crop` 固定覆盖整张图，`face` 相对于上传整图。`source` 表示等比缩放后的整张照片在正方形视频帧中的内容窗，客户端通过它裁掉填充边并按原有宽高比显示渲染视频。
+`scene` 的 `crop` 固定覆盖整张图，`face` 相对于上传整图。`source` 表示等比缩放后的整张照片在视频帧中的内容窗，客户端通过它裁掉填充边并按原有宽高比显示渲染视频。FlashHead 使用方形视频帧。
+
+`layout=scene&renderer=painting` 选择画作纹理驱动，角色图片和 `face_region` 格式与默认模式相同。画作视频保持上传图宽高比，长边最多 768 px。编码所需的偶数补边由 `source` 排除。`renderer=painting` 用于其它布局时返回 422 `INVALID_PORTRAIT_RENDERER`。只有 OAC 的内部注册应答为 HTTP 200 且明确返回 `"portrait_renderer":"painting"`，编排器才在对应的 SDP 应答中附上该字段。旧引擎若返回 200 但没有确认，编排器返回 `portrait_overlay:null`，客户端保留原图和会话音频。HTTP 204 保持两个字段均省略。Wav2Lip 仅用于离线非商业科研对照。
 
 OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC 仍可返回 HTTP 204，此时 SDP 应答没有该字段。新版客户端遇到两种情况均展示原图并播放会话音频。非法矩形或缺少元数据的 HTTP 200 返回 502，并尝试清理本次暂存角色。默认 `layout=full` 沿用原有完整视频显示。
 

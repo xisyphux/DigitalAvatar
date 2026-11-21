@@ -58,15 +58,15 @@ describe("webrtc helpers", () => {
     };
     const receive = vi.fn();
     const description = { type: "answer", sdp: "answer-sdp" };
-    const fetchImpl = vi.fn(async () => json(200, { ...description, portrait_overlay: portraitOverlay }));
+    const fetchImpl = vi.fn(async () => json(200, { ...description, portrait_overlay: portraitOverlay, portrait_renderer: "painting" }));
     await expect(postOffer("http://o/v1/avatar/offer", "stok", { sdp: "offer-sdp", webrtcId: "sess-x1" }, fetchImpl, receive))
       .resolves.toEqual(description);
-    expect(receive).toHaveBeenNthCalledWith(1, portraitOverlay);
+    expect(receive).toHaveBeenNthCalledWith(1, { overlay: portraitOverlay, renderer: "painting" });
 
     parseOfferAnswer(200, JSON.stringify({ ...description, portrait_overlay: null }), receive);
-    expect(receive).toHaveBeenNthCalledWith(2, null);
-    parseOfferAnswer(200, JSON.stringify(description), receive);
-    expect(receive).toHaveBeenNthCalledWith(3, undefined);
+    expect(receive).toHaveBeenNthCalledWith(2, { overlay: null, renderer: undefined });
+    parseOfferAnswer(200, JSON.stringify({ ...description, portrait_renderer: "unknown" }), receive);
+    expect(receive).toHaveBeenNthCalledWith(3, { overlay: undefined, renderer: undefined });
   });
 });
 
@@ -126,18 +126,19 @@ describe("REST api", () => {
   it("preserves legacy framing and opts into a full scene with an optional face region", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
     const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
-    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, "manual");
-    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "overlay");
-    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, "manual", "overlay");
-    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "scene");
-    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, "manual", "scene",
-      { x: 0.25, y: 0.125, width: 0.5, height: 0.75 });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { framing: "manual" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "overlay" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "overlay", framing: "manual" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "scene" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, {
+      layout: "scene", renderer: "painting", faceRegion: { x: 0.25, y: 0.125, width: 0.5, height: 0.75 },
+    });
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
       "http://o/v1/sessions/sess_1/avatar/portrait?framing=manual",
       "http://o/v1/sessions/sess_1/avatar/portrait?layout=overlay",
       "http://o/v1/sessions/sess_1/avatar/portrait?layout=overlay&framing=manual",
       "http://o/v1/sessions/sess_1/avatar/portrait?layout=scene",
-      "http://o/v1/sessions/sess_1/avatar/portrait?layout=scene&face_region=0.25%2C0.125%2C0.5%2C0.75",
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=scene&renderer=painting&face_region=0.25%2C0.125%2C0.5%2C0.75",
     ]);
   });
 
@@ -149,14 +150,15 @@ describe("REST api", () => {
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
     const url = "http://o/v1/sessions/sess_1/avatar/portrait";
-    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "scene",
-      { x: 0.25, y: 0.125, width: 0.5, height: 0.75 });
-    expect(fetchImpl).toHaveBeenNthCalledWith(1, url + "?layout=scene&face_region=0.25%2C0.125%2C0.5%2C0.75",
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, {
+      layout: "scene", renderer: "painting", faceRegion: { x: 0.25, y: 0.125, width: 0.5, height: 0.75 },
+    });
+    expect(fetchImpl).toHaveBeenNthCalledWith(1, url + "?layout=scene&renderer=painting&face_region=0.25%2C0.125%2C0.5%2C0.75",
       expect.objectContaining({ body: portrait }));
     expect(fetchImpl).toHaveBeenNthCalledWith(2, url, expect.objectContaining({ method: "PUT", body: portrait }));
 
     fetchImpl.mockReset().mockResolvedValueOnce(json(422, { detail: "INVALID_PORTRAIT_FACE_REGION" }));
-    await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, undefined, "scene"))
+    await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "scene" }))
       .rejects.toMatchObject({ status: 422, code: "INVALID_PORTRAIT_FACE_REGION" });
     expect(fetchImpl).toHaveBeenCalledOnce();
   });

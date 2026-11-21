@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from itertools import product
 from typing import TypedDict
 
@@ -41,6 +42,23 @@ class PortraitOverlay(TypedDict):
 
 class PortraitScene(PortraitOverlay):
     source: OverlayRectangle
+
+
+@dataclass(frozen=True)
+class SceneFace:
+    box: FaceBox
+    eye_span: float
+    landmarks: np.ndarray
+
+
+def scene_geometry(size: tuple[int, int], face: FaceBox, source: OverlayRectangle) -> PortraitScene:
+    width, height = size
+    x1, y1, x2, y2 = face
+    return {
+        "crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+        "face": {"x": x1 / width, "y": y1 / height, "width": (x2 - x1) / width, "height": (y2 - y1) / height},
+        "source": source,
+    }
 
 
 def _center_square(width: int, height: int) -> CropBox:
@@ -262,7 +280,7 @@ def _mesh_landmarks(image: Image.Image) -> list[list[tuple[float, float]]]:
 
 def _confirm_scene_face(
     image: Image.Image, face: FaceBox,
-) -> tuple[tuple[FaceBox, float] | None, bool]:
+) -> tuple[SceneFace | None, bool]:
     crop, status = _crop_for_face(image.size, face)
     if crop is None:
         if status != "already_framed":
@@ -302,62 +320,66 @@ def _confirm_scene_face(
                 min(image.width, max_x + left), min(image.height, max_y + top))
     if not _same_face(face, verified):
         return None, False
-    return (verified, eye_span * side), False
+    return SceneFace(verified, eye_span * side, points * side + np.array((left, top))), False
 
 
-def frame_session_portrait_scene(
-    image: Image.Image, region: FaceRegion | None,
-) -> tuple[Image.Image, PortraitScene] | None:
-    """Verify a single usable face, then fit the complete photo into FlashHead's square input."""
+def verify_scene_face(
+    image: Image.Image, region: FaceRegion | None, *, output_side: int, renderer: str,
+) -> SceneFace | None:
+    """Find one independently verified face in the source image, constrained by an optional hint."""
     try:
         faces, hinted = _scene_faces(image, region)
-        confirmed: list[tuple[FaceBox, float]] = []
+        confirmed: list[SceneFace] = []
         multiple = len(faces) > _MAX_SCENE_FACE_CANDIDATES
         if not multiple:
             for candidate in faces:
                 result, multiple = _confirm_scene_face(image, candidate)
-                if result is not None and not any(_same_face(result[0], other[0]) for other in confirmed):
+                if result is not None and not any(_same_face(result.box, other.box) for other in confirmed):
                     confirmed.append(result)
                 if multiple or len(confirmed) > 1:
                     multiple = True
                     break
     except Exception as exc:
-        logger.info("FlashHead portrait scene status=detector_error/{} input={}x{}", type(exc).__name__, *image.size)
+        logger.info("{} portrait scene status=detector_error/{} input={}x{}",
+                    renderer, type(exc).__name__, *image.size)
         return None
     if multiple or len(confirmed) != 1:
         if multiple:
             reason = "multiple_faces"
         else:
             reason = "face_not_confirmed" if faces else "no_face"
-        logger.info("FlashHead portrait scene status={} input={}x{} faces={}", reason, *image.size, len(faces))
+        logger.info("{} portrait scene status={} input={}x{} faces={}", renderer, reason, *image.size, len(faces))
         return None
 
-    face, eye_span = confirmed[0]
+    face = confirmed[0]
     image_width, image_height = image.size
-    x1, y1, x2, y2 = face
+    x1, y1, x2, y2 = face.box
     if region is not None and hinted is not None:
         x, y, width, height = region
         center_x, center_y = (x1 + x2) / (2 * image_width), (y1 + y2) / (2 * image_height)
         if not (x <= center_x <= x + width and y <= center_y <= y + height
-                and any(_same_face(face, selected) for selected in hinted)):
-            logger.info("FlashHead portrait scene status=hint_not_confirmed input={}x{} faces=1", *image.size)
+                and any(_same_face(face.box, selected) for selected in hinted)):
+            logger.info("{} portrait scene status=hint_not_confirmed input={}x{} faces=1", renderer, *image.size)
             return None
-    if eye_span * _MODEL_SIDE / max(image.size) < _MIN_MODEL_EYE_SPAN:
-        logger.info("FlashHead portrait scene status=face_too_small input={}x{} faces=1", *image.size)
+    if face.eye_span * output_side / max(image.size) < _MIN_MODEL_EYE_SPAN:
+        logger.info("{} portrait scene status=face_too_small input={}x{} faces=1", renderer, *image.size)
         return None
+    return face
 
+
+def frame_session_portrait_scene(
+    image: Image.Image, region: FaceRegion | None,
+) -> tuple[Image.Image, PortraitScene] | None:
+    """Fit a verified scene into FlashHead's square input."""
+    face = verify_scene_face(image, region, output_side=_MODEL_SIDE, renderer="FlashHead")
+    if face is None:
+        return None
     contained = ImageOps.contain(image, (_MODEL_SIDE, _MODEL_SIDE), Image.Resampling.LANCZOS)
     width, height = contained.size
     left, top = (_MODEL_SIDE - width) // 2, (_MODEL_SIDE - height) // 2
     pixels = np.pad(np.asarray(contained), ((top, _MODEL_SIDE - height - top),
                     (left, _MODEL_SIDE - width - left), (0, 0)), mode="edge")
-    mapping: PortraitScene = {
-        "crop": {"x": 0, "y": 0, "width": 1, "height": 1},
-        "face": {"x": x1 / image_width, "y": y1 / image_height,
-                 "width": (x2 - x1) / image_width, "height": (y2 - y1) / image_height},
-        "source": {"x": left / _MODEL_SIDE, "y": top / _MODEL_SIDE,
-                   "width": width / _MODEL_SIDE, "height": height / _MODEL_SIDE},
-    }
-    logger.info("FlashHead portrait scene status=ready input={}x{} content={}x{} faces=1 candidates={}",
-                image_width, image_height, width, height, len(faces))
+    mapping = scene_geometry(image.size, face.box, {"x": left / _MODEL_SIDE, "y": top / _MODEL_SIDE,
+                                                    "width": width / _MODEL_SIDE, "height": height / _MODEL_SIDE})
+    logger.info("FlashHead portrait scene status=ready input={}x{} content={}x{} faces=1", *image.size, width, height)
     return Image.fromarray(pixels), mapping

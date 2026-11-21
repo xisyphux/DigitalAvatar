@@ -112,6 +112,7 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                 frame_session_portrait_overlay,
                 frame_session_portrait_scene,
             )
+            from da_bridge.painting_portrait import prepare_painting_portrait
 
             engine = self.engine()
             registries = engine.handler_manager.get_enabled_handler_registries()
@@ -122,7 +123,8 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                 mount_portrait_routes(app, os.environ.get("DA_INTERNAL_LLM_KEY", ""),
                                      store=avatar.pending_portraits, prepare=avatar.prepare_session_portrait,
                                      frame_image=frame_session_portrait, frame_overlay=frame_session_portrait_overlay,
-                                     frame_scene=frame_session_portrait_scene)
+                                     frame_scene=frame_session_portrait_scene,
+                                     prepare_painting=prepare_painting_portrait)
         return super().on_setup_app(app, ui, parent_block)
 
     def setup_rtc_ui(self, ui, parent_block, fastapi, avatar_config):

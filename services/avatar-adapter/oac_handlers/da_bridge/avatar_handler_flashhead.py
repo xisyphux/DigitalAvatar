@@ -23,6 +23,8 @@ from handlers.avatar.flashhead.flashhead_config import FlashHeadConfig
 from handlers.avatar.flashhead.flashhead_processor import FlashHeadProcessor, FrameQueueItem
 from pydantic import Field
 
+from da_bridge.painting_portrait import PaintingPortrait
+from da_bridge.painting_processor import PaintingProcessor
 from da_bridge.session_portraits import PendingPortraits
 
 if TYPE_CHECKING:
@@ -55,7 +57,7 @@ class FlashHeadSessionPortraitConfig(FlashHeadConfig):
 class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
     def __init__(self) -> None:
         super().__init__()
-        self.pending_portraits: PendingPortraits[FlashHeadPipeline] = PendingPortraits()
+        self.pending_portraits: PendingPortraits[FlashHeadPipeline | PaintingPortrait] = PendingPortraits()
         # Session processors share GPU model weights. Include one-time preparation and the tail of a
         # previous context's inference in the same lock, including during a client reconnect.
         self._inference_lock = threading.Lock()
@@ -94,19 +96,26 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
         portrait = (self.pending_portraits.take(session_id)
                     if isinstance(handler_config, FlashHeadSessionPortraitConfig) and handler_config.session_portraits
                     else None)
-        with self._inference_lock:
-            if portrait is None:
+        if portrait is None:
+            with self._inference_lock:
                 context = cast(upstream.FlashHeadContext, super().create_context(session_context, handler_config))
+        else:
+            config = cast(FlashHeadSessionPortraitConfig, handler_config)
+            if isinstance(portrait, PaintingPortrait):
+                processor = PaintingProcessor(portrait, fps=config.fps, sample_rate=config.algo_audio_sample_rate,
+                                              output_audio_sample_rate=config.output_audio_sample_rate)
             else:
-                processor = FlashHeadProcessor(pipeline=portrait, infer_params=deepcopy(self.infer_params),
-                                               output_audio_sample_rate=handler_config.output_audio_sample_rate,
-                                               idle_noise_amplitude=handler_config.idle_noise_amplitude)
-                context = upstream.FlashHeadContext(session_id, processor)
-                context.config = handler_config
-                context.output_data_definitions = self.output_data_definitions
-                processor.set_callbacks(context._build_callbacks())
-        context.processor._inference_lock = self._inference_lock
-        context.processor._output_queue = _AudioClockQueue(context.processor._original_audio_per_frame)
+                with self._inference_lock:
+                    processor = FlashHeadProcessor(pipeline=portrait, infer_params=deepcopy(self.infer_params),
+                                                   output_audio_sample_rate=config.output_audio_sample_rate,
+                                                   idle_noise_amplitude=config.idle_noise_amplitude)
+            context = upstream.FlashHeadContext(session_id, processor)
+            context.config = config
+            context.output_data_definitions = self.output_data_definitions
+            processor.set_callbacks(context._build_callbacks())
+        if not isinstance(context.processor, PaintingProcessor):
+            context.processor._inference_lock = self._inference_lock
+            context.processor._output_queue = _AudioClockQueue(context.processor._original_audio_per_frame)
         context.da_cancelled_tts = set()
         # interrupt() also takes this lock while clearing the active TTS key.
         context._stream_key_lock = threading.RLock()

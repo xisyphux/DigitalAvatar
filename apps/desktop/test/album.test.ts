@@ -9,6 +9,7 @@ import {
   scheduleAlbumRotation,
   selectAlbumPhoto,
   setAlbumInterval,
+  setAlbumPaintingMode,
   setAlbumPhotoInteractive,
   setAlbumPortraitCrop,
 } from "../src/lib/album.js";
@@ -59,6 +60,19 @@ describe("album selection", () => {
     expect(album.currentPhotoId).toBe(original.currentPhotoId);
     expect(setAlbumPortraitCrop(album, "a").photos[0]).toEqual(legacy);
     expect(() => setAlbumPortraitCrop(original, "a", { ...crop, size: 0 })).toThrow(/重新设置/);
+  });
+
+  it("lets an existing photo opt into painting mode without changing other album settings", () => {
+    const original = setAlbumPortraitCrop(setAlbumPhotoInteractive(threePhotos(), "b", true), "b", { x: 0.25, y: 0.5, size: 0.6 });
+    expect(original.photos[1]).not.toHaveProperty("paintingMode");
+    expect(setAlbumPaintingMode(original, "b", false)).toBe(original);
+    const enabled = setAlbumPaintingMode(original, "b", true);
+    expect(enabled.photos[1]).toEqual({ ...original.photos[1], paintingMode: true });
+    expect(enabled.photos[0]).toBe(original.photos[0]);
+    expect(enabled.photos[1]?.blob).toBe(original.photos[1]?.blob);
+    expect(enabled.currentPhotoId).toBe(original.currentPhotoId);
+    expect(setAlbumPaintingMode(enabled, "b", true)).toBe(enabled);
+    expect(setAlbumPaintingMode(enabled, "b", false).photos[1]?.paintingMode).toBe(false);
   });
 });
 

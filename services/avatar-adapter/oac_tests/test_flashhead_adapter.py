@@ -14,6 +14,8 @@ from chat_engine.data_models.chat_signal import ChatSignal
 from chat_engine.data_models.chat_signal_type import ChatSignalType
 from chat_engine.data_models.chat_stream_status import ChatStreamStatus
 from da_bridge.avatar_handler_flashhead import FlashHeadSessionPortraitConfig, HandlerAvatarFlashHeadInterruptible
+from da_bridge.painting_portrait import PaintingPortrait
+from da_bridge.painting_processor import PaintingProcessor
 from handlers.avatar.flashhead import avatar_handler_flashhead as upstream
 from handlers.avatar.flashhead.flashhead_config import FlashHeadConfig
 from handlers.avatar.flashhead.flashhead_processor import FrameQueueItem
@@ -103,6 +105,23 @@ def test_audio_clock_pairs_animated_and_speech_frames(flashhead):
     assert speech_frame.end_of_speech and speech_frame.speech_id == "test_speech"
     np.testing.assert_array_equal(speech_frame.audio_segment, np.pad(partial, (0, 860)))
     assert queue.get_nowait() is end_marker
+
+
+def test_painting_context_uses_no_gpu_pipeline_or_lock(flashhead):
+    handler, default = flashhead
+    pipeline = handler.pipeline
+    portrait = PaintingPortrait(np.full((64, 64, 3), 71, dtype=np.uint8))
+    assert handler.pending_portraits.put("painting-001", portrait)
+    session = SimpleNamespace(session_info=SimpleNamespace(session_id="painting-001"))
+    config = FlashHeadSessionPortraitConfig(session_portraits=True)
+
+    with handler._inference_lock:
+        context = handler.create_context(session, config)
+    assert isinstance(context.processor, PaintingProcessor)
+    assert context.processor.portrait is portrait
+    assert handler.pipeline is default.processor.pipeline is pipeline
+    handler.destroy_context(context)
+    assert handler.create_context(session, config).processor.pipeline is pipeline
 
 
 def test_cancelled_playback_blocks_late_tts_eos_and_allows_next_reply(flashhead, monkeypatch):

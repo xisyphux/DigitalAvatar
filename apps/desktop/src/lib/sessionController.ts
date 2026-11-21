@@ -6,7 +6,7 @@ import type { Shell } from "./desktopBridge.js";
 import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
 import { EMPTY_LATENCY, latencyReducer, type LatencyState } from "./latency.js";
 import type { OacMessage } from "./oacChannel.js";
-import { isPortraitScene, type PortraitCrop, type PortraitOverlay } from "./portraitCrop.js";
+import { isPortraitScene, type PortraitCrop, type PortraitOverlay, type PortraitRenderer } from "./portraitCrop.js";
 import type { Settings } from "./settings.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
@@ -51,6 +51,8 @@ export interface SessionState {
   remoteStream: MediaStream | null;
   /** Undefined until the current peer provides scene metadata. Null means no face was located. */
   portraitOverlay: PortraitOverlay | null | undefined;
+  /** The renderer explicitly acknowledged by the current peer. */
+  portraitRenderer: PortraitRenderer | undefined;
   cameraStream: MediaStream | null;
   perception: PerceptionStatus;
   framesSent: number;
@@ -80,6 +82,7 @@ const INITIAL_STATE: SessionState = {
   fusionSummary: null,
   remoteStream: null,
   portraitOverlay: undefined,
+  portraitRenderer: undefined,
   cameraStream: null,
   perception: PERCEPTION_OFF,
   framesSent: 0,
@@ -124,7 +127,7 @@ export class SessionController {
   private session: CreateSessionResponse | null = null;
   private channel: ControlChannel | null = null;
   private peer: AvatarPeer | null = null;
-  private portraitScene = false;
+  private portraitScene: { renderer?: PortraitRenderer } | null = null;
   private perception: MediaPipePerception | null = null;
   private perceptionLoad: Promise<MediaPipePerception> | null = null;
   /** Video element perception was (or is being) started for; prevents double starts. */
@@ -174,7 +177,7 @@ export class SessionController {
 
   // ------------------------------------------------------------------------------------------ lifecycle
 
-  async start(settings: Settings, portrait?: Blob, portraitCrop?: PortraitCrop): Promise<void> {
+  async start(settings: Settings, portrait?: Blob, portraitCrop?: PortraitCrop, portraitRenderer?: PortraitRenderer): Promise<void> {
     if (this.state.phase === "starting" || this.state.phase === "running" || this.state.phase === "ending") return;
     const generation = ++this.generation;
     this.settings = settings;
@@ -205,10 +208,11 @@ export class SessionController {
       }
       this.session = session;
       if (prepared) {
-        await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared.jpeg,
-          undefined, undefined, "scene", prepared.faceRegion);
+        await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared.jpeg, undefined, {
+          layout: "scene", faceRegion: prepared.faceRegion, renderer: portraitRenderer,
+        });
         if (generation !== this.generation) return;
-        this.portraitScene = true;
+        this.portraitScene = { renderer: portraitRenderer };
       }
       this.update({ sessionId: session.session_id, phase: "running", startedAtMs: Date.now() });
       this.note(`会话已创建：${session.session_id}`);
@@ -247,8 +251,8 @@ export class SessionController {
 
     this.peer?.dispose();
     this.peer = null;
-    this.portraitScene = false;
-    this.update({ remoteStream: null, portraitOverlay: undefined });
+    this.portraitScene = null;
+    this.update({ remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
     this.channel?.close();
     this.channel = null;
 
@@ -537,10 +541,15 @@ export class SessionController {
     });
     this.peer = peer;
     peer.on("remoteStream", (remoteStream) => this.update({ remoteStream }));
-    if (this.portraitScene) {
-      peer.on("portraitOverlay", (overlay) => {
+    const scene = this.portraitScene;
+    if (scene) {
+      peer.on("portrait", ({ overlay, renderer }) => {
         if (this.peer !== peer) return;
-        this.update({ portraitOverlay: overlay && !isPortraitScene(overlay) ? undefined : overlay });
+        const matchesRenderer = renderer === scene.renderer;
+        this.update({
+          portraitOverlay: !matchesRenderer || (overlay && !isPortraitScene(overlay)) ? undefined : overlay,
+          portraitRenderer: matchesRenderer ? renderer : undefined,
+        });
       });
     }
     peer.on("dataChannelOpen", (dataChannelOpen) => this.update({ dataChannelOpen }));
@@ -550,7 +559,7 @@ export class SessionController {
       if (avatar === "failed" || avatar === "disconnected") this.scheduleAvatarReconnect(peer);
       if (avatar === "connected") this.avatarAttempt = 0;
     });
-    this.update({ avatar: "signaling", remoteStream: null, portraitOverlay: undefined });
+    this.update({ avatar: "signaling", remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
     const webrtcId = makeWebrtcId(session.avatar.webrtc_id, this.avatarAttempt);
     try {
       await peer.connect(webrtcId, this.audioTrackForAvatar(), this.videoTrackForAvatar());
@@ -566,7 +575,7 @@ export class SessionController {
         if (generation === this.generation) this.update({ phase: "error", sessionId: null, error: message });
         return;
       }
-      this.update({ avatar: "failed", remoteStream: null, portraitOverlay: undefined });
+      this.update({ avatar: "failed", remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
       this.scheduleAvatarReconnect(peer);
     }
   }

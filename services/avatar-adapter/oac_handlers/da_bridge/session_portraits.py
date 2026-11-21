@@ -130,7 +130,10 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
                          prepare: Callable[[bytes], Portrait],
                          frame_image: Callable[[Image.Image], Image.Image] | None = None,
                          frame_overlay: OverlayFramer | None = None,
-                         frame_scene: SceneFramer | None = None) -> None:
+                         frame_scene: SceneFramer | None = None,
+                         prepare_painting: Callable[
+                             [Image.Image, FaceRegion | None], tuple[Portrait, PortraitScene | None],
+                         ] | None = None) -> None:
     if not token:
         raise ValueError("DA_INTERNAL_LLM_KEY is required for session portraits")
     authorization = f"Bearer {token}".encode()
@@ -151,9 +154,14 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
     @app.put(_PORTRAIT_PATH, status_code=204, include_in_schema=False)
     async def put_portrait(webrtc_id: str, request: Request, framing: Literal["auto", "manual"] = "auto",
                            layout: Literal["full", "overlay", "scene"] = "full",
-                           face_region: str | None = None) -> Response:
+                           face_region: str | None = None,
+                           renderer: Literal["flashhead", "painting"] = "flashhead") -> Response:
         authorize(request, webrtc_id)
-        if (layout == "overlay" and frame_overlay is None) or (layout == "scene" and frame_scene is None):
+        if renderer == "painting" and layout != "scene":
+            raise HTTPException(status_code=422, detail="painting renderer requires scene layout")
+        if ((layout == "overlay" and frame_overlay is None)
+                or (layout == "scene" and renderer == "flashhead" and frame_scene is None)
+                or (renderer == "painting" and prepare_painting is None)):
             raise HTTPException(status_code=404)
         manual = framing == "manual"
         if layout == "scene" and manual:
@@ -174,8 +182,15 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
                 raise HTTPException(status_code=413, detail="portrait is larger than 5 MiB")
             data.extend(chunk)
         overlay: PortraitOverlay | None = None
+        normalized: bytes | None = None
+        prepared: Portrait | None = None
         try:
-            if layout == "scene" and frame_scene is not None:
+            if renderer == "painting" and prepare_painting is not None:
+                def decode_painting() -> tuple[Portrait, PortraitScene | None]:
+                    return prepare_painting(_decode_portrait(bytes(data), format_name, require_square=False), region)
+
+                prepared, overlay = await run_in_threadpool(decode_painting)
+            elif layout == "scene" and frame_scene is not None:
                 normalized, overlay = await run_in_threadpool(_normalize_composite, bytes(data), format_name,
                                                               lambda image: frame_scene(image, region))
             elif layout == "overlay" and frame_overlay is not None:
@@ -192,12 +207,15 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
 
         try:
             # A missing face still reserves the RTC ID. On session start it uses the default stream for audio.
-            prepared = await run_in_threadpool(prepare, normalized) if normalized is not None else None
+            if normalized is not None:
+                prepared = await run_in_threadpool(prepare, normalized)
         except Exception as exc:
             logger.opt(exception=exc).warning("FlashHead portrait preparation failed")
             raise HTTPException(status_code=502, detail="could not prepare portrait") from exc
         if not store.put(webrtc_id, prepared):
             raise HTTPException(status_code=409, detail="portrait registration is busy")
+        if renderer == "painting":
+            return JSONResponse({"portrait_overlay": overlay, "portrait_renderer": "painting"})
         if layout in {"overlay", "scene"}:
             return JSONResponse({"portrait_overlay": overlay})
         return Response(status_code=204)

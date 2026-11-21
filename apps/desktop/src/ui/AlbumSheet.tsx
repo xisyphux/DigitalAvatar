@@ -109,15 +109,31 @@ export function AlbumSheet({ album, locked, onStartDefault, onClose }: Props) {
               </button>
             </div>
             {photo.interactive && (
-              <button
-                type="button"
-                className="album-button album-crop-button"
-                aria-label={`${photo.name}的通话取景`}
-                disabled={disabled}
-                onClick={() => setEditing(photo.id)}
-              >
-                {photo.portraitCrop ? "通话取景 · 手动" : "通话取景"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="album-button album-crop-button"
+                  aria-label={`${photo.name}的通话取景`}
+                  disabled={disabled}
+                  onClick={() => setEditing(photo.id)}
+                >
+                  {photo.portraitCrop ? "通话取景 · 手动" : "通话取景"}
+                </button>
+                <div className="album-card-controls">
+                  <label className="album-role" title="保留画作纹理，驱动嘴部和眨眼">
+                    <span>画作口型</span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="switch"
+                      aria-label={`${photo.name}的画作口型`}
+                      checked={photo.paintingMode === true}
+                      disabled={disabled}
+                      onChange={(event) => void album.setPaintingMode(photo.id, event.currentTarget.checked)}
+                    />
+                  </label>
+                </div>
+              </>
             )}
           </li>
         ))}

@@ -21,6 +21,7 @@ export interface AlbumPhotoRecord {
   readonly blob: Blob;
   readonly interactive: boolean;
   readonly portraitCrop?: PortraitCrop;
+  readonly paintingMode?: boolean;
   readonly order: number;
 }
 
@@ -96,6 +97,12 @@ export function selectAlbumPhoto(album: AlbumSnapshot, id: string): AlbumSnapsho
 export function setAlbumPhotoInteractive(album: AlbumSnapshot, id: string, interactive: boolean): AlbumSnapshot {
   if (!album.photos.some((photo) => photo.id === id && photo.interactive !== interactive)) return album;
   const photos = album.photos.map((photo) => photo.id === id ? { ...photo, interactive } : photo);
+  return { ...album, photos };
+}
+
+export function setAlbumPaintingMode(album: AlbumSnapshot, id: string, paintingMode: boolean): AlbumSnapshot {
+  if (!album.photos.some((photo) => photo.id === id && (photo.paintingMode === true) !== paintingMode)) return album;
+  const photos = album.photos.map((photo) => photo.id === id ? { ...photo, paintingMode } : photo);
   return { ...album, photos };
 }
 

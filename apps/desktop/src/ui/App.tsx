@@ -78,7 +78,7 @@ export function App() {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [pendingMode, setPendingMode] = useState<ModeId | null>(null);
   const [pendingPortrait, setPendingPortrait] = useState<PortraitConsent | null>(null);
-  const [conversationPortrait, setConversationPortrait] = useState<Pick<AlbumPhoto, "name" | "url"> | null>(null);
+  const [conversationPortrait, setConversationPortrait] = useState<Pick<AlbumPhoto, "name" | "url" | "paintingMode"> | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [tokenNote, setTokenNote] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -178,8 +178,8 @@ export function App() {
     setFormError(null);
     setDismissedError(null);
     setSettings(next);
-    setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url } : null);
-    void controller.start(next, portrait?.blob, portrait?.portraitCrop);
+    setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, paintingMode: portrait.paintingMode } : null);
+    void controller.start(next, portrait?.blob, portrait?.portraitCrop, portrait?.paintingMode === true ? "painting" : undefined);
     void saveSettings(store, tokens, next)
       .then((saved) => setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null))
       .catch((err: unknown) => setTokenNote(`保存设置失败：${message(err)}`));
@@ -259,7 +259,9 @@ export function App() {
         {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
         {running && conversationPortrait && state.remoteStream && state.portraitOverlay == null && (
           <div className="album-animation-status" role="status">
-            {state.portraitOverlay === null ? "未定位到可渲染的单张人脸，当前仅语音" : "服务器未提供整图动画，当前仅语音"}
+            {conversationPortrait.paintingMode === true && state.portraitRenderer !== "painting"
+              ? "服务器未启用画作口型，当前仅语音"
+              : state.portraitOverlay === null ? "未定位到可渲染的单张人脸，当前仅语音" : "服务器未提供整图动画，当前仅语音"}
           </div>
         )}
       </main>

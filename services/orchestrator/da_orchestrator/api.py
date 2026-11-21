@@ -14,6 +14,7 @@ from da_avatar_adapter.signaling import (
     AvatarPortrait,
     PortraitFraming,
     PortraitLayout,
+    PortraitRenderer,
     parse_face_region,
 )
 from da_protocol import models as m
@@ -129,7 +130,7 @@ class Api:
         async def set_avatar_portrait(
             session_id: str, request: Request, framing: PortraitFraming = "auto",
             layout: PortraitLayout = "full", face_region: str | None = None,
-            authorization: str | None = Header(default=None),
+            renderer: PortraitRenderer = "flashhead", authorization: str | None = Header(default=None),
         ) -> None:
             self._session_claims(authorization, session_id)
             session = self.manager.get(session_id)
@@ -140,6 +141,8 @@ class Api:
                 raise HTTPException(status_code=415, detail="INVALID_AVATAR_PORTRAIT")
             if layout == "scene" and framing == "manual":
                 raise HTTPException(status_code=422, detail="INVALID_AVATAR_PORTRAIT")
+            if renderer == "painting" and layout != "scene":
+                raise HTTPException(status_code=422, detail="INVALID_PORTRAIT_RENDERER")
             region = None
             if face_region is not None:
                 if layout != "scene":
@@ -162,7 +165,7 @@ class Api:
                 if self.manager.get(session_id) is not session:
                     raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
                 session.avatar_portrait = AvatarPortrait(content_type, bytes(body), framing=framing, layout=layout,
-                                                        face_region=region)
+                                                        face_region=region, renderer=renderer)
                 session.touch()
 
         @router.post("/v1/sessions/{session_id}/avatar/offer")

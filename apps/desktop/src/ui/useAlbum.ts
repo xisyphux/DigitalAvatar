@@ -9,6 +9,7 @@ import {
   scheduleAlbumRotation,
   selectAlbumPhoto,
   setAlbumInterval,
+  setAlbumPaintingMode,
   setAlbumPhotoInteractive,
   setAlbumPortraitCrop,
   updateAlbum,
@@ -119,9 +120,9 @@ export function useAlbum({ paused }: { paused: boolean }) {
     });
   }), [album.currentPhotoId, album.intervalMinutes, album.photos.length, album.rotationEnabled, change, paused]);
 
-  const photos = album.photos.flatMap<AlbumPhoto>(({ id, name, blob, interactive, portraitCrop }) => {
+  const photos = album.photos.flatMap<AlbumPhoto>(({ id, name, blob, interactive, portraitCrop, paintingMode }) => {
     const url = urls.get(id);
-    return url ? [{ id, name, blob, interactive, portraitCrop, url }] : [];
+    return url ? [{ id, name, blob, interactive, portraitCrop, paintingMode, url }] : [];
   });
 
   return {
@@ -139,6 +140,7 @@ export function useAlbum({ paused }: { paused: boolean }) {
     selectPhoto: (id: string) => change((latest) => selectAlbumPhoto(latest, id)),
     setInteractive: (id: string, interactive: boolean) =>
       change((latest) => setAlbumPhotoInteractive(latest, id, interactive)),
+    setPaintingMode: (id: string, enabled: boolean) => change((latest) => setAlbumPaintingMode(latest, id, enabled)),
     setPortraitCrop: (id: string, crop?: PortraitCrop) => change((latest) => setAlbumPortraitCrop(latest, id, crop)),
     setIntervalMinutes: (minutes: number) => change((latest) => setAlbumInterval(latest, minutes)),
     setRotationEnabled: (rotationEnabled: boolean) => change((latest) =>

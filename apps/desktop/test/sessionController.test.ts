@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PortraitOverlay } from "../src/lib/portraitCrop.js";
+import type { PortraitOverlay, PortraitRenderer } from "../src/lib/portraitCrop.js";
 import { SessionController } from "../src/lib/sessionController.js";
 import { diagnosticsRows } from "../src/lib/status.js";
 import { LIMITS } from "./fakes.js";
@@ -133,18 +133,40 @@ it("distinguishes capturing, muted, and missing microphone tracks in running dia
   expect(label({ ...state, microphoneLive: true })).toBe("正在采集");
 });
 
+const validScene = {
+  crop: { x: 0, y: 0, width: 1, height: 1 },
+  face: { x: 0.25, y: 0, width: 0.5, height: 1 },
+  source: { x: 0.167, y: 0, width: 0.666, height: 1 },
+};
+
 it.each([
   { description: "explicitly absent", nextOverlay: null, expectedOverlay: null },
   {
     description: "legacy",
-    nextOverlay: { crop: { x: 0, y: 0, width: 1, height: 1 }, face: { x: 0.25, y: 0, width: 0.5, height: 1 } },
+    nextOverlay: { crop: validScene.crop, face: validScene.face },
     expectedOverlay: undefined,
   },
-])("pairs scene geometry with the peer before tracks and falls back when $description after reconnect", async ({ nextOverlay, expectedOverlay }) => {
+  {
+    description: "painting ACK is missing",
+    renderer: "painting" as const,
+    nextOverlay: validScene,
+    expectedOverlay: undefined,
+  },
+  {
+    description: "painting ACK confirms no face",
+    renderer: "painting" as const,
+    nextRenderer: "painting" as const,
+    nextOverlay: null,
+    expectedOverlay: null,
+  },
+])("pairs scene geometry with the peer before tracks and falls back when $description after reconnect", async ({
+  nextOverlay, expectedOverlay, renderer, nextRenderer,
+}) => {
   vi.useFakeTimers();
   const session = controller();
   const secondOffer = deferred<Response>();
   const rectanglesAtAnswer: Array<PortraitOverlay | null | undefined> = [];
+  const renderersAtAnswer: Array<PortraitRenderer | undefined> = [];
   const connections: FakePeer[] = [];
   const track = { kind: "video", stop: vi.fn() } as unknown as MediaStreamTrack;
   class FakePeer {
@@ -161,6 +183,7 @@ it.each([
     async setRemoteDescription(answer: RTCSessionDescriptionInit) {
       expect(answer).toEqual({ type: "answer", sdp: "answer-sdp" });
       rectanglesAtAnswer.push(session.getSnapshot().portraitOverlay);
+      renderersAtAnswer.push(session.getSnapshot().portraitRenderer);
       this.ontrack?.({ track });
     }
     close() {}
@@ -173,9 +196,6 @@ it.each([
     addTrack(item: MediaStreamTrack) { this.tracks.push(item); }
   });
   vi.stubGlobal("WebSocket", class { close() {} });
-  const crop = { x: 0, y: 0, width: 1, height: 1 };
-  const face = { x: 0.25, y: 0, width: 0.5, height: 1 };
-  const source = { x: 0.167, y: 0, width: 0.666, height: 1 };
   vi.stubGlobal("createImageBitmap", async () => ({ width: 400, height: 600, close() {} }));
   vi.stubGlobal("document", { createElement: () => ({
     getContext: () => ({ fillRect() {}, drawImage() {} }),
@@ -190,7 +210,8 @@ it.each([
     const path = new URL(url).pathname;
     if (path === offerUrl) {
       offers.push(JSON.parse(String(init?.body)).webrtc_id);
-      return offers.length === 1 ? Response.json({ ...answer, portrait_overlay: { crop, face, source } }) : secondOffer.promise;
+      return offers.length === 1
+        ? Response.json({ ...answer, portrait_overlay: validScene, portrait_renderer: renderer }) : secondOffer.promise;
     }
     if (path === "/v1/sessions") return Response.json({
       session_id: "sess_fixture",
@@ -207,28 +228,31 @@ it.each([
   });
   vi.stubGlobal("fetch", fetch);
   try {
-    await session.start(settings, new Blob(["source"]), { x: 0.5, y: 0.5, size: 0.5 });
+    await session.start(settings, new Blob(["source"]), { x: 0.5, y: 0.5, size: 0.5 }, renderer);
     const faceRegion = encodeURIComponent([0.25, 1 / 3, 0.5, 1 / 3].join(","));
-    expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + "?layout=scene&face_region=" + faceRegion,
+    const rendererQuery = renderer ? "&renderer=painting" : "";
+    expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + "?layout=scene" + rendererQuery + "&face_region=" + faceRegion,
       expect.objectContaining({ method: "PUT" }));
-    expect(rectanglesAtAnswer).toEqual([{ crop, face, source }]);
+    expect(rectanglesAtAnswer).toEqual([validScene]);
+    expect(renderersAtAnswer).toEqual([renderer]);
     expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
 
     connections[0]!.connectionState = "failed";
     connections[0]!.onconnectionstatechange?.();
     await vi.advanceTimersByTimeAsync(1000);
     expect(offers).toEqual(["sess_fixture", expect.stringMatching(/^sess_fixture-[a-z0-9]+$/i)]);
-    expect(session.getSnapshot()).toMatchObject({ remoteStream: null, portraitOverlay: undefined });
+    expect(session.getSnapshot()).toMatchObject({ remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
     connections[0]!.ontrack?.({ track });
     expect(session.getSnapshot().remoteStream).toBeNull();
 
-    secondOffer.resolve(Response.json({ ...answer, portrait_overlay: nextOverlay }));
+    secondOffer.resolve(Response.json({ ...answer, portrait_overlay: nextOverlay, portrait_renderer: nextRenderer }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(rectanglesAtAnswer).toEqual([{ crop, face, source }, expectedOverlay]);
+    expect(rectanglesAtAnswer).toEqual([validScene, expectedOverlay]);
+    expect(renderersAtAnswer).toEqual([renderer, nextRenderer]);
     expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
   } finally {
     await session.stop();
     vi.useRealTimers();
   }
-  expect(session.getSnapshot()).toMatchObject({ remoteStream: null, portraitOverlay: undefined });
+  expect(session.getSnapshot()).toMatchObject({ remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
 });

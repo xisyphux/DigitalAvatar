@@ -4,7 +4,7 @@ import {
   type CreateSessionRequest,
   type CreateSessionResponse,
 } from "@da/protocol";
-import { portraitRegion, type NormalizedRect, type PortraitCrop } from "./portraitCrop.js";
+import { portraitRegion, type NormalizedRect, type PortraitCrop, type PortraitRenderer } from "./portraitCrop.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -83,25 +83,30 @@ async function rejectsSceneLayout(response: Response): Promise<boolean> {
 }
 
 /** Upload the explicitly selected portrait before WebRTC signaling. */
+type PortraitUploadOptions =
+  | { layout: "scene"; faceRegion?: NormalizedRect; renderer?: PortraitRenderer }
+  | { layout?: "overlay" | "full"; framing?: "manual" };
+
 export async function setSessionPortrait(
   baseUrl: string,
   sessionId: string,
   sessionToken: string,
   portrait: Blob,
   fetchImpl: FetchLike = fetch,
-  framing?: "manual",
-  layout?: "overlay" | "scene",
-  faceRegion?: NormalizedRect,
+  options: PortraitUploadOptions = {},
 ): Promise<void> {
   const params = new URLSearchParams();
+  const { layout } = options;
   if (layout) params.set("layout", layout);
   if (layout === "scene") {
+    const { faceRegion, renderer } = options;
+    if (renderer) params.set("renderer", renderer);
     if (faceRegion) {
       const { x, y, width, height } = faceRegion;
       params.set("face_region", [x, y, width, height].join(","));
     }
-  } else if (framing) {
-    params.set("framing", framing);
+  } else if (options.framing) {
+    params.set("framing", options.framing);
   }
   const url = `${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait`;
   const upload = (query: string) => fetchImpl(url + query, {
