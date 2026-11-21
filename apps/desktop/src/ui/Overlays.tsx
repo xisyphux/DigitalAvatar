@@ -58,7 +58,7 @@ function signedMs(ms: number | null): string {
 export function Hud({ state, av, portraitRenderer }: {
   state: SessionState;
   av?: AvDiagnostics;
-  portraitRenderer?: "FlashHead Lite" | "画作口型" | "画作口型 · 头肩动作" | "仅语音";
+  portraitRenderer?: "整图渲染" | "画作口型" | "画作口型 · 头肩动作" | "仅语音";
 }) {
   const turn = state.latency.current ?? state.latency.recent[0] ?? null;
   const firstTokens = state.latency.recent.flatMap((t) => (t.firstTokenMs === null ? [] : [t.firstTokenMs]));

@@ -15,12 +15,16 @@ const PHOTOS = "photos";
 const SETTINGS = "settings";
 const PREFERENCES = "album";
 
+export type AlbumPortraitMode = "whole_scene" | "painting";
+
 export interface AlbumPhotoRecord {
   readonly id: string;
   readonly name: string;
   readonly blob: Blob;
   readonly interactive: boolean;
   readonly portraitCrop?: PortraitCrop;
+  readonly portraitMode?: AlbumPortraitMode;
+  /** Legacy preference. Only an explicit portraitMode opts in to painting in this version. */
   readonly paintingMode?: boolean;
   readonly paintingMotion?: boolean;
   readonly order: number;
@@ -101,16 +105,20 @@ export function setAlbumPhotoInteractive(album: AlbumSnapshot, id: string, inter
   return { ...album, photos };
 }
 
-export function setAlbumPaintingMode(
+export function albumPortraitMode(photo: Pick<AlbumPhotoRecord, "portraitMode">): AlbumPortraitMode {
+  return photo.portraitMode === "painting" ? "painting" : "whole_scene";
+}
+
+export function setAlbumPortraitMode(
   album: AlbumSnapshot,
   id: string,
-  paintingMode: boolean,
+  portraitMode: AlbumPortraitMode,
   paintingMotion?: boolean,
 ): AlbumSnapshot {
   const current = album.photos.find((photo) => photo.id === id);
-  if (!current || (current.paintingMode === paintingMode
+  if (!current || (albumPortraitMode(current) === portraitMode
     && (paintingMotion === undefined || current.paintingMotion === paintingMotion))) return album;
-  const updated = { ...current, paintingMode };
+  const updated = { ...current, portraitMode };
   if (paintingMotion !== undefined) updated.paintingMotion = paintingMotion;
   const photos = album.photos.map((photo) => photo === current ? updated : photo);
   return { ...album, photos };
@@ -118,7 +126,7 @@ export function setAlbumPaintingMode(
 
 export function setAlbumPaintingMotion(album: AlbumSnapshot, id: string, enabled: boolean): AlbumSnapshot {
   const photo = album.photos.find((item) => item.id === id);
-  return photo?.paintingMode === true ? setAlbumPaintingMode(album, id, true, enabled) : album;
+  return photo?.portraitMode === "painting" ? setAlbumPortraitMode(album, id, "painting", enabled) : album;
 }
 
 export function setAlbumPortraitCrop(album: AlbumSnapshot, id: string, crop?: PortraitCrop): AlbumSnapshot {

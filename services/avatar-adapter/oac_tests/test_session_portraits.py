@@ -341,6 +341,87 @@ async def test_scene_hint_applies_to_entire_upright_image_and_returns_source_rec
 
 
 @pytest.mark.anyio
+async def test_whole_scene_stages_upright_photo_in_native_canvas_without_face_metadata(monkeypatch):
+    app = FastAPI()
+    store = PendingPortraits()
+
+    def unexpected_face(*_args, **_kwargs):
+        pytest.fail("whole scene bypasses all face checks")
+
+    monkeypatch.setattr(framing, "_detect_faces", unexpected_face)
+    monkeypatch.setattr(framing, "verify_scene_face", unexpected_face)
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: content,
+                         frame_whole_scene=lambda image: framing.frame_session_whole_scene(
+                             image, canvas_size=(640, 384),
+                         ))
+    exif = Image.Exif()
+    exif[274] = 6
+    jpeg = io.BytesIO()
+    Image.new("RGB", (1200, 600), "orange").save(jpeg, format="JPEG", exif=exif)
+    headers = {**_AUTH, "Content-Type": "image/jpeg"}
+    url = f"{_ROUTE}?layout=whole_scene"
+    async with _client(app) as client:
+        for query in ("&framing=manual", "&face_region=0,0,1,1", "&renderer=painting"):
+            assert (await client.put(url + query, headers=headers, content=jpeg.getvalue())).status_code == 422
+
+        response = await client.put(url, headers=headers, content=jpeg.getvalue())
+        assert response.status_code == 200
+        assert response.json() == {
+            "portrait_renderer": "whole_scene",
+            "portrait_overlay": {
+                "crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+                "source": {"x": .35, "y": 0, "width": .3, "height": 1},
+            },
+        }
+
+    result = store.take("rtc-a")
+    assert result is not None
+    with Image.open(io.BytesIO(result)) as canvas:
+        assert canvas.size == (640, 384)
+        assert canvas.format == "PNG" and not canvas.getexif()
+
+
+@pytest.mark.anyio
+async def test_whole_scene_prefers_the_photo_renderer_and_falls_back_to_the_canvas():
+    app = FastAPI()
+    store = PendingPortraits()
+    seen: list[tuple[int, int]] = []
+    outcomes = iter(["ditto", None, RuntimeError("cuda")])
+
+    def render(image: Image.Image):
+        seen.append(image.size)
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        full = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+        return None if outcome is None else (outcome, {"crop": full, "source": full})
+
+    mount_portrait_routes(app, "test-key", store=store, prepare=lambda content: b"canvas:" + content[:4],
+                          frame_whole_scene=lambda image: framing.frame_session_whole_scene(
+                              image, canvas_size=(512, 512)),
+                          prepare_whole_scene=render)
+    exif = Image.Exif()
+    exif[274] = 6
+    jpeg = io.BytesIO()
+    Image.new("RGB", (900, 500), "orange").save(jpeg, format="JPEG", exif=exif)
+    headers = {**_AUTH, "Content-Type": "image/jpeg"}
+    async with _client(app) as client:
+        response = await client.put(f"{_ROUTE}?layout=whole_scene", headers=headers, content=jpeg.getvalue())
+        assert response.status_code == 200
+        full = {"x": 0, "y": 0, "width": 1, "height": 1}
+        assert response.json() == {"portrait_renderer": "whole_scene",
+                                   "portrait_overlay": {"crop": full, "source": full}}
+        assert store.take("rtc-a") == "ditto"
+        for rtc_id in ("rtc-b", "rtc-c"):
+            response = await client.put(f"/internal/v1/portraits/{rtc_id}?layout=whole_scene", headers=headers,
+                                        content=jpeg.getvalue())
+            assert response.status_code == 200
+            assert response.json()["portrait_overlay"]["source"]["width"] < 1
+            assert store.take(rtc_id).startswith(b"canvas:")
+    assert seen == [(500, 900)] * 3
+
+
+@pytest.mark.anyio
 async def test_scene_without_confirmed_face_keeps_audio_path_and_skips_gpu():
     app = FastAPI()
     store = PendingPortraits()

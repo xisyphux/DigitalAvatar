@@ -111,6 +111,7 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                 frame_session_portrait,
                 frame_session_portrait_overlay,
                 frame_session_portrait_scene,
+                frame_session_whole_scene,
             )
             from da_bridge.painting_portrait import prepare_painting_portrait
 
@@ -121,12 +122,19 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                            and entry.handler_config.session_portraits), None)
             if avatar is not None:
                 layered_painting = functools.partial(prepare_painting_portrait, layered=True)
+                parameters = avatar.infer_params
+                whole_scene = None if parameters is None else functools.partial(
+                    frame_session_whole_scene, canvas_size=(parameters["width"], parameters["height"]),
+                )
                 mount_portrait_routes(app, os.environ.get("DA_INTERNAL_LLM_KEY", ""),
                                      store=avatar.pending_portraits, prepare=avatar.prepare_session_portrait,
                                      frame_image=frame_session_portrait, frame_overlay=frame_session_portrait_overlay,
                                      frame_scene=frame_session_portrait_scene,
+                                     frame_whole_scene=whole_scene,
                                      prepare_painting=prepare_painting_portrait,
-                                     prepare_layered_painting=layered_painting)
+                                     prepare_layered_painting=layered_painting,
+                                     prepare_whole_scene=(avatar.prepare_ditto_whole_scene
+                                                          if avatar.ditto is not None else None))
         return super().on_setup_app(app, ui, parent_block)
 
     def setup_rtc_ui(self, ui, parent_block, fastapi, avatar_config):

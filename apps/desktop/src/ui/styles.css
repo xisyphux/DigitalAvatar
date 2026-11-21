@@ -792,6 +792,13 @@ button:disabled {
 .album-role .switch:disabled {
   cursor: default;
 }
+.album-renderer-select {
+  max-width: 60%;
+  min-width: 0;
+  padding: 3px;
+  color: inherit;
+  font: inherit;
+}
 .album-remove {
   flex: none;
 }

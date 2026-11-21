@@ -9,12 +9,13 @@ import {
   scheduleAlbumRotation,
   selectAlbumPhoto,
   setAlbumInterval,
-  setAlbumPaintingMode,
+  setAlbumPortraitMode,
   setAlbumPaintingMotion,
   setAlbumPhotoInteractive,
   setAlbumPortraitCrop,
   updateAlbum,
   type AlbumPhotoRecord,
+  type AlbumPortraitMode,
   type AlbumSnapshot,
   type AlbumUpdate,
 } from "../lib/album.js";
@@ -121,9 +122,9 @@ export function useAlbum({ paused }: { paused: boolean }) {
     });
   }), [album.currentPhotoId, album.intervalMinutes, album.photos.length, album.rotationEnabled, change, paused]);
 
-  const photos = album.photos.flatMap<AlbumPhoto>(({ id, name, blob, interactive, portraitCrop, paintingMode, paintingMotion }) => {
-    const url = urls.get(id);
-    return url ? [{ id, name, blob, interactive, portraitCrop, paintingMode, paintingMotion, url }] : [];
+  const photos = album.photos.flatMap<AlbumPhoto>(({ order: _order, ...photo }) => {
+    const url = urls.get(photo.id);
+    return url ? [{ ...photo, url }] : [];
   });
 
   return {
@@ -141,8 +142,8 @@ export function useAlbum({ paused }: { paused: boolean }) {
     selectPhoto: (id: string) => change((latest) => selectAlbumPhoto(latest, id)),
     setInteractive: (id: string, interactive: boolean) =>
       change((latest) => setAlbumPhotoInteractive(latest, id, interactive)),
-    setPaintingMode: (id: string, enabled: boolean, motion?: boolean) =>
-      change((latest) => setAlbumPaintingMode(latest, id, enabled, motion)),
+    setPortraitMode: (id: string, mode: AlbumPortraitMode, motion?: boolean) =>
+      change((latest) => setAlbumPortraitMode(latest, id, mode, motion)),
     setPaintingMotion: (id: string, enabled: boolean) =>
       change((latest) => setAlbumPaintingMotion(latest, id, enabled)),
     setPortraitCrop: (id: string, crop?: PortraitCrop) => change((latest) => setAlbumPortraitCrop(latest, id, crop)),

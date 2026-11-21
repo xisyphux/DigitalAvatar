@@ -336,6 +336,39 @@ def test_layered_painting_negotiates_bound_atlas_or_mouth_only(
         assert [request.method for request in fake_oac.portraits] == ["PUT", "DELETE"]
 
 
+@pytest.mark.parametrize("case", ["ready", "legacy", "face_overlay", "partial", "unfitted", "missing_ack"])
+def test_whole_scene_requires_an_explicit_full_image_mapping(client: TestClient, fake_oac: FakeOac, case: str) -> None:
+    session = create_session(client)
+    base = f"/v1/sessions/{session['session_id']}/avatar"
+    headers = {**auth(session["session_token"]), "Content-Type": "image/jpeg"}
+    url = f"{base}/portrait?layout=whole_scene"
+    for query in ("&framing=manual", "&face_region=0,0,1,1", "&renderer=painting"):
+        assert client.put(url + query, content=JPEG_SAMPLE, headers=headers).status_code == 422
+    assert client.put(url, content=JPEG_SAMPLE, headers=headers).status_code == 204
+    source = {"x": 0.165, "y": 0, "width": 0.67, "height": 1}
+    crop = {"x": 0, "y": 0, "width": 1, "height": 1}
+    overlay = {"crop": crop, "source": source}
+    if case == "face_overlay":
+        overlay["face"] = SCENE_SAMPLE["face"]
+    elif case == "partial":
+        overlay["crop"] = {**crop, "height": 0.9}
+    elif case == "unfitted":
+        overlay["source"] = {**source, "height": 0.9}
+    metadata: dict[str, Any] = {"portrait_overlay": overlay}
+    if case != "missing_ack":
+        metadata["portrait_renderer"] = "whole_scene"
+    stage = httpx.Response(204) if case == "legacy" else httpx.Response(200, json=metadata)
+    fake_oac.portrait_responses.append(stage)
+    reply = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=headers)
+    assert dict(fake_oac.portraits[0].url.params) == {"layout": "whole_scene"}
+    if case == "ready":
+        assert reply.status_code == 200
+        assert reply.json() == {"type": "answer", "sdp": "v=0 answer", **metadata}
+    else:
+        assert reply.status_code == (409 if case == "legacy" else 502)
+        assert [request.method for request in fake_oac.portraits] == ["PUT", "DELETE"]
+
+
 @pytest.mark.parametrize(("stage_status", "stage_body", "detail"), [
     (200, b"not JSON", "INVALID_PORTRAIT_OVERLAY_RESPONSE"),
     (200, b"{}", "INVALID_PORTRAIT_OVERLAY_RESPONSE"),

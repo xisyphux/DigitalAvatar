@@ -19,10 +19,11 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 if TYPE_CHECKING:
-    from da_bridge.flashhead_portrait_framing import FaceRegion, PortraitOverlay, PortraitScene
+    from da_bridge.flashhead_portrait_framing import FaceRegion, PortraitOverlay, PortraitScene, WholeScene
 
     OverlayFramer = Callable[[Image.Image, bool], tuple[Image.Image, PortraitOverlay] | None]
     SceneFramer = Callable[[Image.Image, FaceRegion | None], tuple[Image.Image, PortraitScene] | None]
+    WholeSceneFramer = Callable[[Image.Image], tuple[Image.Image, WholeScene]]
 
 MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
 _MAX_INPUT_SIDE = 4096
@@ -104,13 +105,33 @@ def _normalize_portrait(content: bytes, format_name: str,
 
 
 def _normalize_composite(content: bytes, format_name: str,
-                         frame: Callable[[Image.Image], tuple[Image.Image, PortraitOverlay] | None], *,
-                         require_square: bool = False) -> tuple[bytes | None, PortraitOverlay | None]:
+                         frame: Callable[[Image.Image], tuple[Image.Image, PortraitOverlay | PortraitScene] | None], *,
+                         require_square: bool = False) -> tuple[bytes | None, PortraitOverlay | PortraitScene | None]:
     result = frame(_decode_portrait(content, format_name, require_square=require_square))
     if result is None:
         return None, None
     cropped, overlay = result
     return _encode_portrait(cropped), overlay
+
+
+def _normalize_whole_scene(content: bytes, format_name: str, frame: WholeSceneFramer) -> tuple[bytes, WholeScene]:
+    canvas, mapping = frame(_decode_portrait(content, format_name, require_square=False))
+    # The framer already returns the exact model canvas, with EXIF orientation applied.
+    output = io.BytesIO()
+    canvas.save(output, format="PNG")
+    return output.getvalue(), mapping
+
+
+def _render_whole_scene(content: bytes, format_name: str,
+                        prepare: Callable[[Image.Image], tuple[Portrait, WholeScene] | None],
+                        ) -> tuple[Portrait, WholeScene] | None:
+    image = _decode_portrait(content, format_name, require_square=False)
+    try:
+        return prepare(image)
+    except Exception as exc:
+        # The FlashHead canvas path still serves the photo, so a renderer fault is not a client error.
+        logger.opt(exception=exc).warning("Whole-scene renderer failed; using the FlashHead canvas")
+        return None
 
 
 def _parse_face_region(value: str | None) -> FaceRegion | None:
@@ -131,11 +152,15 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
                          frame_image: Callable[[Image.Image], Image.Image] | None = None,
                          frame_overlay: OverlayFramer | None = None,
                          frame_scene: SceneFramer | None = None,
+                         frame_whole_scene: WholeSceneFramer | None = None,
                          prepare_painting: Callable[
                              [Image.Image, FaceRegion | None], tuple[Portrait, PortraitScene | None],
                          ] | None = None,
                          prepare_layered_painting: Callable[
                              [Image.Image, FaceRegion | None], tuple[Portrait, PortraitScene | None],
+                         ] | None = None,
+                         prepare_whole_scene: Callable[
+                             [Image.Image], tuple[Portrait, WholeScene] | None,
                          ] | None = None) -> None:
     if not token:
         raise ValueError("DA_INTERNAL_LLM_KEY is required for session portraits")
@@ -156,7 +181,7 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
 
     @app.put(_PORTRAIT_PATH, status_code=204, include_in_schema=False)
     async def put_portrait(webrtc_id: str, request: Request, framing: Literal["auto", "manual"] = "auto",
-                           layout: Literal["full", "overlay", "scene"] = "full",
+                           layout: Literal["full", "overlay", "scene", "whole_scene"] = "full",
                            face_region: str | None = None,
                            renderer: Literal["flashhead", "painting", "painting_layers"] = "flashhead") -> Response:
         authorize(request, webrtc_id)
@@ -165,11 +190,14 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
         painting = (prepare_layered_painting or prepare_painting) if renderer == "painting_layers" else prepare_painting
         if ((layout == "overlay" and frame_overlay is None)
                 or (layout == "scene" and renderer == "flashhead" and frame_scene is None)
+                or (layout == "whole_scene" and frame_whole_scene is None and prepare_whole_scene is None)
                 or (renderer != "flashhead" and painting is None)):
             raise HTTPException(status_code=404)
         manual = framing == "manual"
         if layout == "scene" and manual:
             raise HTTPException(status_code=422, detail="scene layout accepts a face region on the complete image")
+        if layout == "whole_scene" and manual:
+            raise HTTPException(status_code=422, detail="whole scene layout requires automatic fitting")
         if face_region is not None and layout != "scene":
             raise HTTPException(status_code=422, detail="face region requires scene layout")
         try:
@@ -185,7 +213,7 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             if len(data) + len(chunk) > MAX_PORTRAIT_BYTES:
                 raise HTTPException(status_code=413, detail="portrait is larger than 5 MiB")
             data.extend(chunk)
-        overlay: PortraitOverlay | PortraitScene | None = None
+        overlay: PortraitOverlay | PortraitScene | WholeScene | None = None
         normalized: bytes | None = None
         prepared: Portrait | None = None
         try:
@@ -194,6 +222,16 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
                     return painting(_decode_portrait(bytes(data), format_name, require_square=False), region)
 
                 prepared, overlay = await run_in_threadpool(decode_painting)
+            elif layout == "whole_scene":
+                rendered = None if prepare_whole_scene is None else await run_in_threadpool(
+                    _render_whole_scene, bytes(data), format_name, prepare_whole_scene)
+                if rendered is not None:
+                    prepared, overlay = rendered
+                elif frame_whole_scene is not None:
+                    normalized, overlay = await run_in_threadpool(_normalize_whole_scene, bytes(data), format_name,
+                                                                  frame_whole_scene)
+                else:
+                    raise ValueError("no face found for the whole-scene renderer")
             elif layout == "scene" and frame_scene is not None:
                 normalized, overlay = await run_in_threadpool(_normalize_composite, bytes(data), format_name,
                                                               lambda image: frame_scene(image, region))
@@ -222,6 +260,8 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             has_layers = renderer == "painting_layers" and overlay is not None and "layers" in overlay
             actual_renderer = "painting_layers" if has_layers else "painting"
             return JSONResponse({"portrait_overlay": overlay, "portrait_renderer": actual_renderer})
+        if layout == "whole_scene":
+            return JSONResponse({"portrait_overlay": overlay, "portrait_renderer": "whole_scene"})
         if layout in {"overlay", "scene"}:
             return JSONResponse({"portrait_overlay": overlay})
         return Response(status_code=204)

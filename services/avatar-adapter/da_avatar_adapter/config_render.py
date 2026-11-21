@@ -22,6 +22,7 @@ DEFAULT_TEMPLATE = "oac_liteavatar_edgetts.yaml"
 BRIDGE_HANDLER = "LLMOrchestratorBridge"
 RTC_SERVER_ICE_HANDLER = "da_bridge/client_handler_rtc_server_ice"
 AVATAR_ENGINES = ("liteavatar", "flashhead-lite")
+WHOLE_SCENE_RENDERERS = ("flashhead", "ditto")
 DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
 DEFAULT_TTS_RATE = "+0%"
 DEFAULT_TTS_PITCH = "+0Hz"
@@ -53,6 +54,7 @@ class RenderOptions:
     tts_pitch: str = DEFAULT_TTS_PITCH
     avatar_engine: str = "liteavatar"
     avatar_image: str | None = None
+    whole_scene_renderer: str = "flashhead"
 
 
 def load_template(name: str = DEFAULT_TEMPLATE) -> dict[str, Any]:
@@ -83,6 +85,10 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
             raise ConfigRenderError("FlashHead Lite requires --avatar-image")
         if not options.use_gpu or options.concurrent_limit != 1 or options.fps != 25:
             raise ConfigRenderError("FlashHead Lite requires one GPU session at 25 fps")
+    if options.whole_scene_renderer not in WHOLE_SCENE_RENDERERS:
+        raise ConfigRenderError(f"whole_scene_renderer must be one of {', '.join(WHOLE_SCENE_RENDERERS)}")
+    if options.whole_scene_renderer != "flashhead" and options.avatar_engine != "flashhead-lite":
+        raise ConfigRenderError("the Ditto whole-scene renderer runs inside the FlashHead Lite engine")
 
     cfg = copy.deepcopy(template)
     root = cfg["default"]
@@ -133,6 +139,8 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
             "use_face_crop": False,
             "session_portraits": True,
         }
+        if options.whole_scene_renderer == "ditto":
+            handlers["FlashHead"]["whole_scene_renderer"] = "ditto"
     else:
         avatar = handlers.get("LiteAvatar")
         if isinstance(avatar, dict):

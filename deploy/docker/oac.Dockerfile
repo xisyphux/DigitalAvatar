@@ -93,6 +93,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
       -r /tmp/requirements.flashhead.lock.txt \
  && uv pip check --python /opt/oac/.venv/bin/python \
  && rm /tmp/requirements.flashhead.lock.txt
+# Optional Ditto whole-photo renderer (whole_scene_renderer: ditto). Only the PyTorch inference modules are
+# used; its Cython blend helper and TensorRT paths are never imported. Weights come from the models mount.
+COPY third_party/ditto-talkinghead/core /opt/ditto/core
+COPY third_party/ditto-talkinghead/LICENSE /opt/ditto/LICENSE
+RUN /opt/oac/.venv/bin/python -m compileall -q /opt/ditto/core
 LABEL org.opencontainers.image.description="OpenAvatarChat (FlashHead Lite route) for DigitalAvatar"
 USER oac
 

@@ -11,7 +11,9 @@ import {
   parseOacMessage,
   type OacMessage,
 } from "./oacChannel.js";
-import { parsePortraitOverlay, type PortraitOverlay, type PortraitRenderer } from "./portraitCrop.js";
+import {
+  parsePortraitOverlay, parseWholePortraitOverlay, type PortraitOverlay, type PortraitRenderer, type WholePortraitOverlay,
+} from "./portraitCrop.js";
 
 // ---------------------------------------------------------------------------------------------- pure helpers
 
@@ -54,10 +56,11 @@ const PORTRAIT_ERRORS: Record<string, string> = {
   PORTRAIT_AVATAR_UNAVAILABLE: "服务器尚未启用 FlashHead Lite 照片角色",
   INVALID_AVATAR_PORTRAIT: "服务器无法读取这张照片，请换一张再试",
   AVATAR_PORTRAIT_BUSY: "照片角色正在准备，请稍后再试",
+  WHOLE_SCENE_UNAVAILABLE: "服务器版本暂不支持整图渲染，请更新服务端",
 };
 
 interface PortraitMetadata {
-  overlay: PortraitOverlay | null | undefined;
+  overlay: PortraitOverlay | WholePortraitOverlay | null | undefined;
   renderer: PortraitRenderer | undefined;
 }
 
@@ -91,11 +94,15 @@ export function parseOfferAnswer(status: number, body: string, onPortrait?: Port
     throw new AvatarSignalingError(`数字人拒绝连接：${String(meta?.error ?? "unknown")}`, status);
   }
   if (typeof record.sdp !== "string" || !record.sdp) throw new AvatarSignalingError("数字人信令缺少 SDP 应答", status);
-  onPortrait?.({
-    overlay: parsePortraitOverlay(record.portrait_overlay),
-    renderer: record.portrait_renderer === "painting" || record.portrait_renderer === "painting_layers"
-      ? record.portrait_renderer : undefined,
-  });
+  const name = record.portrait_renderer;
+  if (name === "whole_scene") {
+    onPortrait?.({ renderer: name, overlay: parseWholePortraitOverlay(record.portrait_overlay) });
+  } else {
+    onPortrait?.({
+      overlay: parsePortraitOverlay(record.portrait_overlay),
+      renderer: name === "painting" || name === "painting_layers" ? name : undefined,
+    });
+  }
   return { type: "answer", sdp: record.sdp };
 }
 

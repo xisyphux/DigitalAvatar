@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   advanceAlbum,
+  albumPortraitMode,
   appendAlbumPhotos,
   DEFAULT_INTERVAL_MINUTES,
   EMPTY_ALBUM,
@@ -9,8 +10,8 @@ import {
   scheduleAlbumRotation,
   selectAlbumPhoto,
   setAlbumInterval,
-  setAlbumPaintingMode,
   setAlbumPaintingMotion,
+  setAlbumPortraitMode,
   setAlbumPhotoInteractive,
   setAlbumPortraitCrop,
 } from "../src/lib/album.js";
@@ -63,19 +64,24 @@ describe("album selection", () => {
     expect(() => setAlbumPortraitCrop(original, "a", { ...crop, size: 0 })).toThrow(/重新设置/);
   });
 
-  it("lets an existing photo opt into painting mode without changing other album settings", () => {
-    const original = setAlbumPortraitCrop(setAlbumPhotoInteractive(threePhotos(), "b", true), "b", { x: 0.25, y: 0.5, size: 0.6 });
-    expect(original.photos[1]).not.toHaveProperty("paintingMode");
-    const explicitFlashHead = setAlbumPaintingMode(original, "b", false);
-    expect(explicitFlashHead.photos[1]?.paintingMode).toBe(false);
-    expect(setAlbumPaintingMode(explicitFlashHead, "b", false)).toBe(explicitFlashHead);
-    const enabled = setAlbumPaintingMode(original, "b", true);
-    expect(enabled.photos[1]).toEqual({ ...original.photos[1], paintingMode: true });
-    expect(enabled.photos[0]).toBe(original.photos[0]);
-    expect(enabled.photos[1]?.blob).toBe(original.photos[1]?.blob);
-    expect(enabled.currentPhotoId).toBe(original.currentPhotoId);
-    expect(setAlbumPaintingMode(enabled, "b", true)).toBe(enabled);
-    expect(setAlbumPaintingMode(enabled, "b", false).photos[1]?.paintingMode).toBe(false);
+  it("defaults both new photos and legacy painting preferences to whole-scene rendering", () => {
+    const original = threePhotos();
+    const [first, second, third] = original.photos;
+    const legacy = {
+      ...original, photos: [
+        { ...first!, paintingMode: true, paintingMotion: true, portraitCrop: { x: 0.25, y: 0.5, size: 0.6 } },
+        second!, third!,
+      ],
+    };
+    expect(original.photos.map(albumPortraitMode)).toEqual(["whole_scene", "whole_scene", "whole_scene"]);
+    expect(legacy.photos.map(albumPortraitMode)).toEqual(["whole_scene", "whole_scene", "whole_scene"]);
+    expect(setAlbumPortraitMode(legacy, "a", "whole_scene")).toBe(legacy);
+    const optedIn = setAlbumPortraitMode(legacy, "a", "painting");
+    expect(optedIn.photos.map(albumPortraitMode)).toEqual(["painting", "whole_scene", "whole_scene"]);
+    expect(optedIn.photos[0]).toEqual({ ...legacy.photos[0], portraitMode: "painting" });
+    expect(optedIn.photos[1]).toBe(legacy.photos[1]);
+    expect(optedIn.currentPhotoId).toBe(legacy.currentPhotoId);
+    expect(setAlbumPortraitMode(optedIn, "a", "painting")).toBe(optedIn);
   });
 
   it("opts in to painting motion per photo and keeps the choice available after switching renderers", () => {
@@ -83,15 +89,15 @@ describe("album selection", () => {
     expect(original.photos[0]?.paintingMotion).toBeUndefined();
     expect(setAlbumPaintingMotion(original, "a", true)).toBe(original);
 
-    const layered = setAlbumPaintingMode(original, "a", true, true);
-    expect(layered.photos[0]).toMatchObject({ paintingMode: true, paintingMotion: true });
+    const layered = setAlbumPortraitMode(original, "a", "painting", true);
+    expect(layered.photos[0]).toMatchObject({ portraitMode: "painting", paintingMotion: true });
     expect(layered.photos[1]).toBe(original.photos[1]);
     expect(setAlbumPaintingMotion(layered, "a", true)).toBe(layered);
 
-    const flashhead = setAlbumPaintingMode(layered, "a", false);
-    expect(setAlbumPaintingMotion(flashhead, "a", false)).toBe(flashhead);
-    const painting = setAlbumPaintingMode(flashhead, "a", true);
-    expect(painting.photos[0]).toMatchObject({ paintingMode: true, paintingMotion: true });
+    const wholeScene = setAlbumPortraitMode(layered, "a", "whole_scene");
+    expect(setAlbumPaintingMotion(wholeScene, "a", false)).toBe(wholeScene);
+    const painting = setAlbumPortraitMode(wholeScene, "a", "painting");
+    expect(painting.photos[0]).toMatchObject({ portraitMode: "painting", paintingMotion: true });
     expect(setAlbumPaintingMotion(painting, "a", false).photos[0]?.paintingMotion).toBe(false);
   });
 });

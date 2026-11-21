@@ -24,6 +24,12 @@ export interface PortraitOverlay {
   readonly layers?: PaintingLayers;
 }
 
+export interface WholePortraitOverlay {
+  readonly crop: NormalizedRect;
+  /** The original composition's location inside the model video frame. */
+  readonly source: NormalizedRect;
+}
+
 export interface PaintingLayers {
   readonly atlas: string;
   readonly width: number;
@@ -33,7 +39,7 @@ export interface PaintingLayers {
   readonly shoulderY: number;
 }
 
-export type PortraitRenderer = "painting" | "painting_layers";
+export type PortraitRenderer = "whole_scene" | "painting" | "painting_layers";
 
 export const MIN_PORTRAIT_CROP_SIZE = 0.05;
 export const DEFAULT_PORTRAIT_CROP: PortraitCrop = { x: 0.5, y: 0.5, size: 1 };
@@ -96,8 +102,19 @@ export function parsePortraitOverlay(value: unknown): PortraitOverlay | null | u
   return layers ? { crop, face, source, regions, layers } : undefined;
 }
 
-/** Only a full-photo scene with known video padding can be placed over the original. */
-export function isPortraitScene(overlay: PortraitOverlay): boolean {
+export function parseWholePortraitOverlay(value: unknown): WholePortraitOverlay | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).length !== 2) return undefined;
+  const crop = parseNormalizedRect(record.crop);
+  const source = parseNormalizedRect(record.source);
+  if (!crop || !source || (source.width !== 1 && source.height !== 1)) return undefined;
+  const overlay = { crop, source };
+  return isPortraitScene(overlay) ? overlay : undefined;
+}
+
+/** Only full-photo geometry can be placed over the original. */
+export function isPortraitScene(overlay: PortraitOverlay | WholePortraitOverlay): boolean {
   const { crop, source } = overlay;
   return source !== undefined && crop.x === 0 && crop.y === 0 && crop.width === 1 && crop.height === 1;
 }

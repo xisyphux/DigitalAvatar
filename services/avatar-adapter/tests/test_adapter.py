@@ -72,6 +72,22 @@ def test_cli_render_selects_photo_avatar(tmp_path: Path) -> None:
     assert handlers["Edge_TTS"]["enabled"] and handlers[BRIDGE_HANDLER]["enabled"]
 
 
+def test_cli_render_selects_ditto_whole_scene_renderer(tmp_path: Path) -> None:
+    out = tmp_path / "oac.yaml"
+    assert cli_main([
+        "render-config", "-o", str(out), "--avatar-engine", "flashhead-lite",
+        "--avatar-image", "/opt/da/portrait/condition.png", "--whole-scene-renderer", "ditto",
+    ]) == 0
+    handlers = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]["handler_configs"]
+    assert handlers["FlashHead"]["whole_scene_renderer"] == "ditto"
+    assert handlers["FlashHead"]["session_portraits"] is True
+    with pytest.raises(ConfigRenderError, match="FlashHead Lite engine"):
+        render(load_template(), RenderOptions(whole_scene_renderer="ditto"))
+    with pytest.raises(ConfigRenderError, match="whole_scene_renderer"):
+        render(load_template(), RenderOptions(avatar_engine="flashhead-lite", avatar_image="p.png",
+                                              whole_scene_renderer="echomimic"))
+
+
 @pytest.mark.parametrize("options", [
     RenderOptions(avatar_engine="flashhead-lite"),
     RenderOptions(avatar_engine="flashhead-lite", avatar_image="photo.png", use_gpu=False),

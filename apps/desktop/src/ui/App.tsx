@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { albumPortraitMode, type AlbumPortraitMode } from "../lib/album.js";
 import { currentCaption } from "../lib/captions.js";
 import { currentShell, desktopApi, uiPlatform } from "../lib/desktopBridge.js";
 import { adjacentMode, modeSpec, planModeChange, type ModeId } from "../lib/modes.js";
@@ -36,14 +37,14 @@ const tokens = desktop ? vaultTokenStore(desktop.token) : localTokenStore(store)
 type SheetId = "settings" | "transcript" | "album";
 
 const portraitModes = [
-  { value: "flashhead", label: "FlashHead 写实" },
+  { value: "whole_scene", label: "整图渲染" },
   { value: "painting", label: "画作口型（保留笔触）" },
-] as const;
+] as const satisfies readonly { value: AlbumPortraitMode; label: string }[];
 
 interface PortraitConsent {
   photo: AlbumPhoto;
   settings: Settings;
-  renderer: typeof portraitModes[number]["value"];
+  renderer: AlbumPortraitMode;
   paintingMotion: boolean;
 }
 
@@ -196,7 +197,8 @@ export function App() {
     setPortraitPreferenceFailed(false);
     setSettings(next);
     setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, renderer } : null);
-    void controller.start(next, portrait?.blob, portrait?.portraitCrop, renderer);
+    const crop = renderer === "painting" || renderer === "painting_layers" ? portrait?.portraitCrop : undefined;
+    void controller.start(next, portrait?.blob, crop, renderer);
     void saveSettings(store, tokens, next)
       .then((saved) => setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null))
       .catch((err: unknown) => setTokenNote(`保存设置失败：${message(err)}`));
@@ -217,7 +219,7 @@ export function App() {
     if (photo) setPendingPortrait({
       photo,
       settings: next,
-      renderer: photo.paintingMode === true ? "painting" : "flashhead",
+      renderer: albumPortraitMode(photo),
       paintingMotion: photo.paintingMotion === true,
     });
     else startConversation(next);
@@ -266,25 +268,25 @@ export function App() {
   const detectionKey = detection ? `${detection}:${state.perception.detectedAtMs ?? 0}` : null;
   const gesture = useTransient(detection, detectionKey, 2200);
   const errorText = state.error && state.error !== dismissedError ? state.error : null;
-  let negotiatedRenderer: "FlashHead Lite" | "画作口型" | "画作口型 · 头肩动作" | "仅语音" | undefined;
+  let negotiatedRenderer: "整图渲染" | "画作口型" | "画作口型 · 头肩动作" | "仅语音" | undefined;
   let animationStatus: string | undefined;
   if (running && conversationPortrait && state.remoteStream) {
     if (state.portraitOverlay == null) {
       negotiatedRenderer = "仅语音";
-      if (conversationPortrait.renderer) {
+      if (conversationPortrait.renderer === "whole_scene") {
+        animationStatus = "服务器未提供整图动画，当前仅语音";
+      } else {
         animationStatus = state.portraitRenderer === undefined
           ? "服务器未启用画作口型，当前仅语音"
           : "服务器未提供可用的画作动画，当前仅语音";
-      } else {
-        animationStatus = state.portraitOverlay === null ? "未定位到可渲染的单张人脸，当前仅语音" : "服务器未提供整图动画，当前仅语音";
       }
     } else if (state.portraitRenderer === "painting_layers") {
       negotiatedRenderer = "画作口型 · 头肩动作";
     } else if (state.portraitRenderer === "painting") {
       negotiatedRenderer = "画作口型";
       if (conversationPortrait.renderer === "painting_layers") animationStatus = "分层头肩动作当前不可用，已保留画作口型";
-    } else {
-      negotiatedRenderer = "FlashHead Lite";
+    } else if (state.portraitRenderer === "whole_scene") {
+      negotiatedRenderer = "整图渲染";
     }
   }
   const hudVisible = preferences.hud && active;
@@ -391,18 +393,19 @@ export function App() {
         <ConsentAlert
           title="与这张照片对话？"
           description={
-            `确认后，完整照片“${pendingPortrait.photo.name}”将发送到 ${pendingPortrait.settings.baseUrl}，用于定位人脸和生成整图动画。` +
-            (pendingPortrait.photo.portraitCrop ? "已保存的方框用于提示人脸位置。" : "")
+            `确认后，完整照片“${pendingPortrait.photo.name}”将发送到 ${pendingPortrait.settings.baseUrl}。` +
+            (pendingPortrait.renderer === "painting" && pendingPortrait.photo.portraitCrop
+              ? "画作口型会使用已保存的人脸位置提示。"
+              : "")
           }
           allowLabel="与这张照片对话"
           denyLabel="取消"
           onAllow={() => {
             const { photo, settings, renderer, paintingMotion } = pendingPortrait;
-            const paintingMode = renderer === "painting";
-            const requested = paintingMode ? paintingMotion ? "painting_layers" : "painting" : undefined;
+            const requested = renderer === "painting" && paintingMotion ? "painting_layers" : renderer;
             setPendingPortrait(null);
             startConversation(settings, photo, requested);
-            void album.setPaintingMode(photo.id, paintingMode, paintingMode ? paintingMotion : undefined).then((saved) => {
+            void album.setPortraitMode(photo.id, renderer, renderer === "painting" ? paintingMotion : undefined).then((saved) => {
               if (!saved) setPortraitPreferenceFailed(true);
             });
           }}
@@ -422,16 +425,15 @@ export function App() {
                 {label}
               </label>
             ))}
-            <label className="portrait-motion-option">
+            {pendingPortrait.renderer === "painting" && <label className="portrait-motion-option">
               <input
                 type="checkbox"
                 name="portrait-motion"
-                checked={pendingPortrait.renderer === "painting" && pendingPortrait.paintingMotion}
-                disabled={pendingPortrait.renderer !== "painting"}
+                checked={pendingPortrait.paintingMotion}
                 onChange={(event) => setPendingPortrait({ ...pendingPortrait, paintingMotion: event.currentTarget.checked })}
               />
               分层头肩动作
-            </label>
+            </label>}
           </fieldset>
         </ConsentAlert>
       )}

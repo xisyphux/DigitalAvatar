@@ -84,7 +84,17 @@ PY
       export DA_FLASHHEAD_PHOTO
       COMPOSE+=(-f "$ROOT/deploy/docker-compose.flashhead.yml")
       fetch_args=(--with-flashhead)
-      render_args=(--avatar-engine flashhead-lite --avatar-image /opt/da/portrait/condition.png)
+      whole_scene="${DA_WHOLE_SCENE_RENDERER:-ditto}"
+      render_args=(--avatar-engine flashhead-lite --avatar-image /opt/da/portrait/condition.png
+                   --whole-scene-renderer "$whole_scene")
+      if [[ "$whole_scene" == ditto ]]; then
+        setup_script="$setup_script and scripts/oac_setup_ditto.sh"
+        weights+=("$OAC/models/ditto-talkinghead/ditto_pytorch/models/decoder.pth"
+                  "$OAC/models/ditto-talkinghead/ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx")
+        if [[ "$build" == true ]]; then
+          weights+=("$ROOT/third_party/ditto-talkinghead/core/atomic_components/audio2motion.py")
+        fi
+      fi
       if [[ "$build" == true ]]; then
         wheel=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["FlashHeadLite"]["wheel"]["filename"])' \
           "$ROOT/third_party/LOCK.json")

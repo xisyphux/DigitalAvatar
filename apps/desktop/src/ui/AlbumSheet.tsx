@@ -1,6 +1,6 @@
 import { ImagePlus, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
-import { ALBUM_ACCEPT, MAX_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES } from "../lib/album.js";
+import { ALBUM_ACCEPT, albumPortraitMode, MAX_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES } from "../lib/album.js";
 import { Group, Row, Sheet, Toggle } from "./Sheet.js";
 import { PortraitCropEditor } from "./PortraitCropEditor.js";
 import type { useAlbum } from "./useAlbum.js";
@@ -109,46 +109,49 @@ export function AlbumSheet({ album, locked, onStartDefault, onClose }: Props) {
               </button>
             </div>
             {photo.interactive && (
+              <div className="album-card-controls">
+                <label className="album-role">
+                  <span>渲染方式</span>
+                  <select
+                    className="album-renderer-select"
+                    aria-label={`${photo.name}的渲染方式`}
+                    value={albumPortraitMode(photo)}
+                    disabled={disabled}
+                    onChange={(event) => void album.setPortraitMode(
+                      photo.id, event.currentTarget.value === "painting" ? "painting" : "whole_scene",
+                    )}
+                  >
+                    <option value="whole_scene">整图渲染</option>
+                    <option value="painting">画作口型</option>
+                  </select>
+                </label>
+              </div>
+            )}
+            {photo.interactive && albumPortraitMode(photo) === "painting" && (
               <>
                 <button
                   type="button"
                   className="album-button album-crop-button"
-                  aria-label={`${photo.name}的通话取景`}
+                  aria-label={`${photo.name}的人脸位置提示`}
                   disabled={disabled}
                   onClick={() => setEditing(photo.id)}
                 >
-                  {photo.portraitCrop ? "通话取景 · 手动" : "通话取景"}
+                  {photo.portraitCrop ? "人脸位置提示 · 手动" : "人脸位置提示"}
                 </button>
                 <div className="album-card-controls">
-                  <label className="album-role" title="保留画作纹理，驱动嘴部和眨眼">
-                    <span>画作口型</span>
+                  <label className="album-role" title="识别可靠时让头发和披纱跟随头肩动作">
+                    <span>分层头肩动作</span>
                     <input
                       type="checkbox"
                       role="switch"
                       className="switch"
-                      aria-label={`${photo.name}的画作口型`}
-                      checked={photo.paintingMode === true}
+                      aria-label={`${photo.name}的分层头肩动作`}
+                      checked={photo.paintingMotion === true}
                       disabled={disabled}
-                      onChange={(event) => void album.setPaintingMode(photo.id, event.currentTarget.checked)}
+                      onChange={(event) => void album.setPaintingMotion(photo.id, event.currentTarget.checked)}
                     />
                   </label>
                 </div>
-                {photo.paintingMode === true && (
-                  <div className="album-card-controls">
-                    <label className="album-role" title="识别可靠时让头发和披纱跟随头肩动作">
-                      <span>分层头肩动作</span>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        className="switch"
-                        aria-label={`${photo.name}的分层头肩动作`}
-                        checked={photo.paintingMotion === true}
-                        disabled={disabled}
-                        onChange={(event) => void album.setPaintingMotion(photo.id, event.currentTarget.checked)}
-                      />
-                    </label>
-                  </div>
-                )}
               </>
             )}
           </li>

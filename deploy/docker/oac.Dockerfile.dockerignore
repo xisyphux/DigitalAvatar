@@ -5,6 +5,8 @@
 !third_party/wheels/flash_attn-2.8.3+cu12torch2.8cxx11abiTRUE-cp311-cp311-linux_x86_64.whl
 !third_party/OpenAvatarChat/LICENSE
 !third_party/OpenAvatarChat/src/**
+!third_party/ditto-talkinghead/LICENSE
+!third_party/ditto-talkinghead/core/**
 !services/avatar-adapter/oac_handlers/**
 # Large / runtime data is bind-mounted, never baked in.
 third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights

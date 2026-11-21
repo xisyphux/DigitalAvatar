@@ -59,26 +59,26 @@ export function PortraitCropEditor({ photo, disabled, storageError, onSave, onCl
 
   return (
     <Sheet
-      title="通话取景"
+      title="人脸位置提示"
       onClose={onClose}
       footer={
         <div className="album-footer portrait-crop-actions">
           <button type="button" className="album-button" disabled={locked || !photo.portraitCrop} onClick={() => void save()}>
-            恢复自动取景
+            自动定位
           </button>
           <button type="button" className="album-button" disabled={locked || !bitmap} onClick={() => void save(crop)}>
-            保存取景
+            保存提示
           </button>
         </div>
       }
     >
-      <p className="album-help">把要动的人脸放进方框。方框提示人脸位置，通话会处理并显示整张照片。</p>
+      <p className="album-help">在画作口型模式下，请将要驱动的人脸放进方框。</p>
       {loadError && <p className="form-error" role="alert">无法预览这张照片</p>}
       {storageError && <p className="form-error" role="alert">{storageError}</p>}
       {bitmap && region && (
         <>
           <canvas ref={preview} className="portrait-crop-preview" width={PREVIEW_SIZE} height={PREVIEW_SIZE}
-            role="img" aria-label={`${photo.name}的方形通话取景预览`} />
+            role="img" aria-label={`${photo.name}的人脸位置提示预览`} />
           <Group>
             <Row label="取景范围" htmlFor="portrait-size">
               <input id="portrait-size" type="range" min={MIN_PORTRAIT_CROP_SIZE} max={1} step={0.01}

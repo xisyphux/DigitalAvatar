@@ -103,7 +103,7 @@
 | `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话；超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
-| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。默认 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。返回 204，照片随会话关闭或过期释放 |
+| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。桌面相册默认显式请求 `layout=whole_scene`。省略参数时沿用 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。返回 204，照片随会话关闭或过期释放 |
 | `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
 | `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
 | `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
@@ -112,6 +112,8 @@
 照片角色使用现有 WebRTC 媒体通道。编排器在每个新 offer 前，为 **已鉴权的 `webrtc_id`** 调用 FlashHead 内部 `PUT /internal/v1/portraits/{webrtc_id}`。OAC 验证内部令牌，成功的媒体会话一次性领取准备好的角色。信令失败时编排器请求删除暂存角色，未领取的角色也会自动过期。重连时用相同会话照片和新的 WebRTC ID。服务端只为当前会话在内存保存照片。
 
 选择 `layout=overlay` 或 `layout=scene` 后，OAC 在内部注册成功时返回 HTTP 200。编排器按请求的模式校验 `portrait_overlay`，把它加到同一 WebRTC 连接的成功 SDP 应答中。重连使用新 offer 对应的元数据。
+
+`layout=whole_scene` 默认交给 Ditto 渲染器，视频帧就是按原比例缩放的整张照片（长边最多 1024 像素，宽高取偶数），`source` 覆盖整帧。照片中没有可用人脸、服务端配置为 `flashhead` 或 Ditto 不可用时，改为将完整原图等比放入当前 FlashHead 模型画布，居中补齐短边。两种情况的应答格式相同，客户端都按 `source` 显示。支持上传横图、竖图、方图和场景图片。此路径不接收人工取景、人脸提示或画作渲染器设置。成功内部注册与 SDP 应答均返回 `portrait_renderer: "whole_scene"` 及 `portrait_overlay: {crop, source}`。`crop` 覆盖整张原图，`source` 描述归一化的未补边区域。客户端从首个可播放帧起连续显示整个 `source`，照片的构图、比例和舞台布局在切换为视频时一致。无法确认整图映射时，编排器拒绝本次 offer 并释放本次准备的照片。
 
 `layout=overlay` 为局部渲染方片提供映射。
 

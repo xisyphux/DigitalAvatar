@@ -163,6 +163,22 @@ describe("REST api", () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
+  it("requests only whole-scene layout and surfaces unsupported servers without changing framing", async () => {
+    const fetchImpl = vi.fn<FetchLike>().mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "whole_scene" });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=whole_scene",
+      expect.objectContaining({ method: "PUT", body: portrait }),
+    );
+    fetchImpl.mockReset().mockResolvedValueOnce(json(422, { detail: [{
+      loc: ["query", "layout"], type: "literal_error", input: "whole_scene",
+    }] }));
+    await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "whole_scene" }))
+      .rejects.toMatchObject({ code: "WHOLE_SCENE_UNAVAILABLE" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it("labels the platform", () => {
     expect(detectPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "electron")).toBe("electron-windows");
     expect(detectPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "web")).toBe("web-macos");

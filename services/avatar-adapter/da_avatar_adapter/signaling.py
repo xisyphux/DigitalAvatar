@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 PORTRAIT_CONTENT_TYPES = frozenset({"image/jpeg", "image/png"})
 MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
 PortraitFraming = Literal["auto", "manual"]
-PortraitLayout = Literal["full", "overlay", "scene"]
+PortraitLayout = Literal["full", "overlay", "scene", "whole_scene"]
 PortraitRenderer = Literal["flashhead", "painting", "painting_layers"]
 
 
@@ -79,6 +79,26 @@ class _PortraitSceneResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     portrait_overlay: _PortraitScene | None
     portrait_renderer: Literal["painting", "painting_layers"] | None = None
+
+
+class _WholeScene(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    crop: _NormalizedRect
+    source: _NormalizedRect
+
+    @model_validator(mode="after")
+    def check_fit(self) -> Self:
+        if (self.crop.x, self.crop.y, self.crop.width, self.crop.height) != (0, 0, 1, 1):
+            raise ValueError("whole scene crop must cover the whole image")
+        if self.source.width != 1 and self.source.height != 1:
+            raise ValueError("whole scene must use at least one complete axis of the model frame")
+        return self
+
+
+class _WholeSceneResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    portrait_overlay: _WholeScene
+    portrait_renderer: Literal["whole_scene"]
 
 
 class _PaintingLayers(BaseModel):
@@ -210,9 +230,11 @@ class OacSignalingClient:
         try:
             overlay = None
             if response.status_code == 200 and portrait.layout != "full":
-                response_model: type[_PortraitOverlayResponse | _PortraitSceneResponse]
+                response_model: type[_PortraitOverlayResponse | _PortraitSceneResponse | _WholeSceneResponse]
                 if portrait.layout == "overlay":
                     response_model = _PortraitOverlayResponse
+                elif portrait.layout == "whole_scene":
+                    response_model = _WholeSceneResponse
                 elif portrait.renderer != "flashhead":
                     response_model = _PaintingSceneResponse
                 else:
@@ -224,6 +246,8 @@ class OacSignalingClient:
                 if (isinstance(overlay, _PortraitSceneResponse) and overlay.portrait_renderer == "painting_layers"
                         and portrait.renderer != "painting_layers"):
                     raise AvatarEngineError("INVALID_PORTRAIT_OVERLAY_RESPONSE")
+            elif portrait.layout == "whole_scene" and response.status_code == 204:
+                raise AvatarEngineError("WHOLE_SCENE_UNAVAILABLE", status_code=409)
             elif response.status_code != 204:
                 raise AvatarEngineError("PORTRAIT_ENGINE_UNREACHABLE")
 
@@ -235,7 +259,9 @@ class OacSignalingClient:
                 if result.get("type") != "answer" or not isinstance(sdp, str) or not sdp:
                     raise AvatarEngineError("avatar engine returned invalid SDP answer")
                 result.update(overlay.model_dump(exclude={"portrait_renderer"}, exclude_unset=True))
-                if portrait.renderer != "flashhead" and isinstance(overlay, _PortraitSceneResponse):
+                if isinstance(overlay, _WholeSceneResponse):
+                    result["portrait_renderer"] = overlay.portrait_renderer
+                elif portrait.renderer != "flashhead" and isinstance(overlay, _PortraitSceneResponse):
                     if overlay.portrait_renderer is not None:
                         result["portrait_renderer"] = overlay.portrait_renderer
                     else:

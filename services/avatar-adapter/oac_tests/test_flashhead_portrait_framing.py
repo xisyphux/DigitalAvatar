@@ -229,6 +229,41 @@ def test_scene_letterboxes_complete_original_and_keeps_face_source_coordinates(m
     assert "regions" not in metadata
 
 
+@pytest.mark.parametrize(("image_size", "canvas_size", "box"), [
+    ((800, 400), (512, 512), (0, 128, 512, 384)),
+    ((400, 800), (512, 512), (128, 0, 384, 512)),
+    ((400, 400), (512, 512), (0, 0, 512, 512)),
+    ((1200, 600), (640, 384), (0, 32, 640, 352)),
+    ((4096, 1), (512, 512), (0, 255, 512, 256)),
+])
+def test_whole_scene_maximizes_uncropped_photo_without_face_checks(monkeypatch, image_size, canvas_size, box):
+    def unexpected_face(*_args, **_kwargs):
+        pytest.fail("whole scene must bypass face detection and verification")
+
+    monkeypatch.setattr(framing, "_detect_faces", unexpected_face)
+    monkeypatch.setattr(framing, "verify_scene_face", unexpected_face)
+    image = Image.new("RGB", image_size, "blue")
+    width, height = image.size
+    marker_width, marker_height = max(1, width // 10), max(1, height // 10)
+    image.paste("red", (0, 0, marker_width, marker_height))
+    image.paste("yellow", (width - marker_width, height - marker_height, width, height))
+
+    canvas, mapping = framing.frame_session_whole_scene(image, canvas_size=canvas_size)
+
+    assert canvas.size == canvas_size
+    left, top, right, bottom = box
+    model_width, model_height = canvas_size
+    assert mapping == {
+        "crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+        "source": {"x": left / model_width, "y": top / model_height,
+                   "width": (right - left) / model_width, "height": (bottom - top) / model_height},
+    }
+    assert canvas.getpixel((left, top)) == (255, 0, 0)
+    assert canvas.getpixel((right - 1, bottom - 1)) == (255, 255, 0)
+    assert canvas.getpixel((0, 0)) == canvas.getpixel((left, top))
+    assert canvas.getpixel((model_width - 1, model_height - 1)) == canvas.getpixel((right - 1, bottom - 1))
+
+
 def test_scene_rejects_face_too_small_after_full_image_scaling(monkeypatch):
     image = Image.new("RGB", (1024, 576), "blue")
     selected = (250, 132, 310, 190)

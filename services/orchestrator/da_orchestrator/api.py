@@ -139,7 +139,7 @@ class Api:
             content_type = request.headers.get("content-type", "").lower()
             if content_type not in PORTRAIT_CONTENT_TYPES:
                 raise HTTPException(status_code=415, detail="INVALID_AVATAR_PORTRAIT")
-            if layout == "scene" and framing == "manual":
+            if layout in {"scene", "whole_scene"} and framing == "manual":
                 raise HTTPException(status_code=422, detail="INVALID_AVATAR_PORTRAIT")
             if renderer != "flashhead" and layout != "scene":
                 raise HTTPException(status_code=422, detail="INVALID_PORTRAIT_RENDERER")

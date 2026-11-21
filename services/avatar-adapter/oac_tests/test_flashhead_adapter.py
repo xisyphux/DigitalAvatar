@@ -13,12 +13,19 @@ from chat_engine.data_models.chat_data_type import ChatDataType
 from chat_engine.data_models.chat_signal import ChatSignal
 from chat_engine.data_models.chat_signal_type import ChatSignalType
 from chat_engine.data_models.chat_stream_status import ChatStreamStatus
-from da_bridge.avatar_handler_flashhead import FlashHeadSessionPortraitConfig, HandlerAvatarFlashHeadInterruptible
+from da_bridge.avatar_handler_flashhead import (
+    FlashHeadSessionPortraitConfig,
+    HandlerAvatarFlashHeadInterruptible,
+    _AudioClockQueue,
+)
+from da_bridge.ditto_portrait import DittoPortrait
+from da_bridge.ditto_processor import DittoProcessor
 from da_bridge.painting_portrait import PaintingPortrait
 from da_bridge.painting_processor import PaintingProcessor
 from handlers.avatar.flashhead import avatar_handler_flashhead as upstream
 from handlers.avatar.flashhead.flashhead_config import FlashHeadConfig
 from handlers.avatar.flashhead.flashhead_processor import FrameQueueItem
+from PIL import Image
 
 
 @pytest.fixture
@@ -122,6 +129,24 @@ def test_painting_context_uses_no_gpu_pipeline_or_lock(flashhead):
     assert handler.pipeline is default.processor.pipeline is pipeline
     handler.destroy_context(context)
     assert handler.create_context(session, config).processor.pipeline is pipeline
+
+
+def test_ditto_context_streams_its_own_processor_without_the_flashhead_clock(flashhead, monkeypatch):
+    handler, default = flashhead
+    session_state = object()
+    monkeypatch.setattr(DittoPortrait, "session", lambda self: session_state)
+    compositor = SimpleNamespace(source=np.zeros((8, 6, 3), np.uint8))
+    portrait = DittoPortrait(runtime=None, source={}, compositor=compositor, size=(6, 8))
+    assert handler.pending_portraits.put("ditto-001", portrait)
+    session = SimpleNamespace(session_info=SimpleNamespace(session_id="ditto-001"))
+    config = FlashHeadSessionPortraitConfig(session_portraits=True, whole_scene_renderer="ditto")
+
+    context = handler.create_context(session, config)
+    assert isinstance(context.processor, DittoProcessor)
+    assert context.processor.portrait is portrait and context.processor.session is session_state
+    assert not isinstance(context.processor._ready, _AudioClockQueue)
+    assert handler.pipeline is default.processor.pipeline
+    assert handler.prepare_ditto_whole_scene(Image.new("RGB", (4, 4))) is None
 
 
 def test_cancelled_playback_blocks_late_tts_eos_and_allows_next_reply(flashhead, monkeypatch):

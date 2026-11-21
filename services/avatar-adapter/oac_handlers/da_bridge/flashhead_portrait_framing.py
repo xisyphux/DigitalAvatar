@@ -9,7 +9,7 @@ from typing import NotRequired, TypedDict
 
 import numpy as np
 from loguru import logger
-from PIL import Image, ImageOps
+from PIL import Image
 
 FaceBox = tuple[float, float, float, float]  # left, top, right, bottom in source pixels
 CropBox = tuple[int, int, int, int]
@@ -49,8 +49,13 @@ class PaintingLayerGeometry(TypedDict):
     shoulder_y: float
 
 
-class PortraitScene(PortraitOverlay):
+class WholeScene(TypedDict):
+    crop: OverlayRectangle
     source: OverlayRectangle
+
+
+class PortraitScene(WholeScene):
+    face: OverlayRectangle
     regions: NotRequired[list[OverlayRectangle]]
     layers: NotRequired[PaintingLayerGeometry]
 
@@ -378,6 +383,33 @@ def verify_scene_face(
     return face
 
 
+def _contain_for_model(image: Image.Image, canvas_size: tuple[int, int]) -> tuple[Image.Image, OverlayRectangle]:
+    canvas_width, canvas_height = canvas_size
+    scale = min(canvas_width / image.width, canvas_height / image.height)
+    # Extremely tall or wide images still need at least one pixel along the short axis.
+    width = max(1, round(image.width * scale))
+    height = max(1, round(image.height * scale))
+    contained = image.resize((width, height), Image.Resampling.LANCZOS)
+    left, top = (canvas_width - width) // 2, (canvas_height - height) // 2
+    pixels = np.pad(np.asarray(contained), ((top, canvas_height - height - top),
+                    (left, canvas_width - width - left), (0, 0)), mode="edge")
+    return Image.fromarray(pixels), {
+        "x": left / canvas_width, "y": top / canvas_height,
+        "width": width / canvas_width, "height": height / canvas_height,
+    }
+
+
+def frame_session_whole_scene(
+    image: Image.Image, *, canvas_size: tuple[int, int],
+) -> tuple[Image.Image, WholeScene]:
+    """Contain the complete photo in the loaded model canvas without selecting a face."""
+    canvas, source = _contain_for_model(image, canvas_size)
+    logger.info("FlashHead whole scene input={}x{} canvas={}x{} content={}x{}",
+                *image.size, *canvas_size, round(source["width"] * canvas.width),
+                round(source["height"] * canvas.height))
+    return canvas, {"crop": {"x": 0, "y": 0, "width": 1, "height": 1}, "source": source}
+
+
 def frame_session_portrait_scene(
     image: Image.Image, region: FaceRegion | None,
 ) -> tuple[Image.Image, PortraitScene] | None:
@@ -385,12 +417,7 @@ def frame_session_portrait_scene(
     face = verify_scene_face(image, region, output_side=_MODEL_SIDE, renderer="FlashHead")
     if face is None:
         return None
-    contained = ImageOps.contain(image, (_MODEL_SIDE, _MODEL_SIDE), Image.Resampling.LANCZOS)
-    width, height = contained.size
-    left, top = (_MODEL_SIDE - width) // 2, (_MODEL_SIDE - height) // 2
-    pixels = np.pad(np.asarray(contained), ((top, _MODEL_SIDE - height - top),
-                    (left, _MODEL_SIDE - width - left), (0, 0)), mode="edge")
-    mapping = scene_geometry(image.size, face.box, {"x": left / _MODEL_SIDE, "y": top / _MODEL_SIDE,
-                                                    "width": width / _MODEL_SIDE, "height": height / _MODEL_SIDE})
-    logger.info("FlashHead portrait scene status=ready input={}x{} content={}x{} faces=1", *image.size, width, height)
-    return Image.fromarray(pixels), mapping
+    canvas, source = _contain_for_model(image, (_MODEL_SIDE, _MODEL_SIDE))
+    logger.info("FlashHead portrait scene status=ready input={}x{} content={}x{} faces=1", *image.size,
+                round(source["width"] * _MODEL_SIDE), round(source["height"] * _MODEL_SIDE))
+    return canvas, scene_geometry(image.size, face.box, source)

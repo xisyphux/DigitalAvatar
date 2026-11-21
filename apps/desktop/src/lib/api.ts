@@ -71,20 +71,21 @@ export async function createSession(
   return result.value;
 }
 
-async function rejectsSceneLayout(response: Response): Promise<boolean> {
+async function rejectsSceneLayout(response: Response, layout: "scene" | "whole_scene"): Promise<boolean> {
   const body: unknown = await response.clone().json().catch(() => null);
   if (!body || typeof body !== "object" || !("detail" in body) || !Array.isArray(body.detail)) return false;
   return body.detail.some((issue: unknown) => {
     if (!issue || typeof issue !== "object") return false;
     const { type, loc, input } = issue as Record<string, unknown>;
-    return type === "literal_error" && input === "scene" && Array.isArray(loc)
+    return type === "literal_error" && input === layout && Array.isArray(loc)
       && loc.length === 2 && loc[0] === "query" && loc[1] === "layout";
   });
 }
 
 /** Upload the explicitly selected portrait before WebRTC signaling. */
 type PortraitUploadOptions =
-  | { layout: "scene"; faceRegion?: NormalizedRect; renderer?: PortraitRenderer }
+  | { layout: "scene"; faceRegion?: NormalizedRect; renderer?: Exclude<PortraitRenderer, "whole_scene"> }
+  | { layout: "whole_scene" }
   | { layout?: "overlay" | "full"; framing?: "manual" };
 
 export async function setSessionPortrait(
@@ -105,7 +106,7 @@ export async function setSessionPortrait(
       const { x, y, width, height } = faceRegion;
       params.set("face_region", [x, y, width, height].join(","));
     }
-  } else if (options.framing) {
+  } else if (layout !== "whole_scene" && options.framing) {
     params.set("framing", options.framing);
   }
   const url = `${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait`;
@@ -116,7 +117,10 @@ export async function setSessionPortrait(
     signal: AbortSignal.timeout(15_000),
   });
   let res = await upload(params.size ? `?${params}` : "");
-  if (layout === "scene" && res.status === 422 && await rejectsSceneLayout(res)) res = await upload("");
+  if (layout === "scene" && res.status === 422 && await rejectsSceneLayout(res, layout)) res = await upload("");
+  if (layout === "whole_scene" && res.status === 422 && await rejectsSceneLayout(res, layout)) {
+    throw new ApiError("服务器版本暂不支持整图渲染，请更新服务端", 422, "WHOLE_SCENE_UNAVAILABLE");
+  }
   if (res.status === 404) {
     const err = await failure(res, "上传角色照片");
     if (err.code === "Not Found") throw new ApiError("服务器尚未接入照片角色，请升级服务端", 404, err.code);

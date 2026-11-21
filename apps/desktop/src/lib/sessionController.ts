@@ -6,7 +6,9 @@ import type { Shell } from "./desktopBridge.js";
 import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
 import { EMPTY_LATENCY, latencyReducer, type LatencyState } from "./latency.js";
 import type { OacMessage } from "./oacChannel.js";
-import { isPortraitScene, type PortraitCrop, type PortraitOverlay, type PortraitRenderer } from "./portraitCrop.js";
+import {
+  isPortraitScene, type PortraitCrop, type PortraitOverlay, type PortraitRenderer, type WholePortraitOverlay,
+} from "./portraitCrop.js";
 import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
 import type { Settings } from "./settings.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
@@ -51,7 +53,7 @@ export interface SessionState {
   fusionSummary: string | null;
   remoteStream: MediaStream | null;
   /** Undefined until the current peer provides scene metadata. Null means no face was located. */
-  portraitOverlay: PortraitOverlay | null | undefined;
+  portraitOverlay: PortraitOverlay | WholePortraitOverlay | null | undefined;
   /** The renderer explicitly acknowledged by the current peer. */
   portraitRenderer: PortraitRenderer | undefined;
   portraitMotion: PortraitMotionCue | null;
@@ -194,7 +196,8 @@ export class SessionController {
       transcript: this.state.transcript,
     });
     try {
-      const prepared = portrait ? await prepareSessionPortrait(portrait, portraitCrop) : undefined;
+      const wholeScene = portraitRenderer === "whole_scene";
+      const prepared = portrait ? await prepareSessionPortrait(portrait, wholeScene ? undefined : portraitCrop) : undefined;
       if (generation !== this.generation) return;
       await this.reconcileCamera();
       if (generation !== this.generation) return;
@@ -212,7 +215,9 @@ export class SessionController {
       }
       this.session = session;
       if (prepared) {
-        await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared.jpeg, undefined, {
+        await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared.jpeg, undefined, wholeScene ? {
+          layout: "whole_scene",
+        } : {
           layout: "scene", faceRegion: prepared.faceRegion, renderer: portraitRenderer,
         });
         if (generation !== this.generation) return;
@@ -553,8 +558,10 @@ export class SessionController {
           || (scene.renderer === "painting_layers" && renderer === "painting");
         let sceneOverlay = matchesRenderer ? overlay : undefined;
         if (sceneOverlay && !isPortraitScene(sceneOverlay)) sceneOverlay = undefined;
-        if (renderer && sceneOverlay && !sceneOverlay.regions) sceneOverlay = null;
-        const actualRenderer = renderer === "painting_layers" && !sceneOverlay?.layers ? "painting" : renderer;
+        if ((renderer === "painting" || renderer === "painting_layers") && sceneOverlay
+          && (!("face" in sceneOverlay) || !sceneOverlay.regions)) sceneOverlay = null;
+        const actualRenderer = renderer === "painting_layers" && (!sceneOverlay || !("face" in sceneOverlay) || !sceneOverlay.layers)
+          ? "painting" : renderer;
         this.update({
           portraitOverlay: sceneOverlay,
           portraitRenderer: matchesRenderer ? actualRenderer : undefined,
@@ -580,7 +587,8 @@ export class SessionController {
       const message = err instanceof Error ? err.message : String(err);
       this.note(message);
       if (err instanceof AvatarSignalingError &&
-          (err.code === "PORTRAIT_AVATAR_UNAVAILABLE" || err.code === "INVALID_AVATAR_PORTRAIT")) {
+          (err.code === "PORTRAIT_AVATAR_UNAVAILABLE" || err.code === "INVALID_AVATAR_PORTRAIT"
+            || err.code === "WHOLE_SCENE_UNAVAILABLE")) {
         const generation = this.generation;
         this.update({ phase: "ending" });
         await this.teardown();

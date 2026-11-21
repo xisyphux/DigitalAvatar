@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from copy import copy, deepcopy
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
 from tempfile import TemporaryFile
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import handlers.avatar.flashhead.avatar_handler_flashhead as upstream
 import numpy as np
@@ -21,14 +22,20 @@ from chat_engine.data_models.chat_signal import ChatSignal
 from chat_engine.data_models.chat_signal_type import ChatSignalType
 from handlers.avatar.flashhead.flashhead_config import FlashHeadConfig
 from handlers.avatar.flashhead.flashhead_processor import FlashHeadProcessor, FrameQueueItem
+from loguru import logger
+from PIL import Image
 from pydantic import Field
 
+from da_bridge.ditto_portrait import HOP_SAMPLES, DittoPortrait, DittoRuntime
+from da_bridge.ditto_processor import DittoProcessor
 from da_bridge.painting_portrait import PaintingPortrait
 from da_bridge.painting_processor import PaintingProcessor
 from da_bridge.session_portraits import PendingPortraits
 
 if TYPE_CHECKING:
     from flash_head.src.pipeline.flash_head_pipeline import FlashHeadPipeline
+
+    from da_bridge.flashhead_portrait_framing import WholeScene
 
 _UPSTREAM_ROOT = str(Path(upstream.__file__).resolve().parent)
 
@@ -52,20 +59,61 @@ class _AudioClockQueue(Queue[FrameQueueItem]):
 
 class FlashHeadSessionPortraitConfig(FlashHeadConfig):
     session_portraits: bool = Field(default=False, description="Accept exact-RTC-ID portraits from the orchestrator.")
+    whole_scene_renderer: Literal["flashhead", "ditto"] = Field(
+        default="flashhead",
+        description="Whole-photo sessions: FlashHead repaints the canvas; Ditto moves the photo's own pixels.",
+    )
+    ditto_source_dir: str = Field(default="/opt/ditto", description="Pinned ditto-talkinghead checkout.")
+    ditto_model_dir: str = Field(default="models/ditto-talkinghead", description="Ditto cfg and PyTorch weights.")
 
 
 class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
     def __init__(self) -> None:
         super().__init__()
-        self.pending_portraits: PendingPortraits[FlashHeadPipeline | PaintingPortrait] = PendingPortraits()
+        self.pending_portraits: PendingPortraits[FlashHeadPipeline | PaintingPortrait | DittoPortrait] = (
+            PendingPortraits())
         # Session processors share GPU model weights. Include one-time preparation and the tail of a
         # previous context's inference in the same lock, including during a client reconnect.
         self._inference_lock = threading.Lock()
+        self.ditto: DittoRuntime | None = None
 
     def get_handler_info(self):
         info = super().get_handler_info()
         info.config_model = FlashHeadSessionPortraitConfig
         return info
+
+    def load(self, engine_config, handler_config: FlashHeadConfig | None = None) -> None:
+        super().load(engine_config, handler_config)
+        if (isinstance(handler_config, FlashHeadSessionPortraitConfig) and handler_config.session_portraits
+                and handler_config.whole_scene_renderer == "ditto"):
+            self.ditto = self._load_ditto(handler_config)
+
+    @staticmethod
+    def _load_ditto(config: FlashHeadSessionPortraitConfig) -> DittoRuntime | None:
+        model_dir = Path(config.ditto_model_dir)
+        if not model_dir.is_absolute():
+            model_dir = Path(os.getcwd()) / model_dir
+        try:
+            runtime = DittoRuntime(config.ditto_source_dir, model_dir)
+            # The first registration and audio hop initialise ONNX Runtime and cuDNN (~25 s); pay that here.
+            if config.cond_image_path:
+                with Image.open(config.cond_image_path) as photo:
+                    portrait = runtime.prepare(photo)
+                if portrait is not None:
+                    session = portrait.session()
+                    for motion in session.push(np.zeros(HOP_SAMPLES * 6, dtype=np.float32)):
+                        portrait.compositor(session.render(motion))
+            return runtime
+        except Exception:
+            # Whole-photo sessions keep working with FlashHead when the optional Ditto install is broken.
+            logger.exception("Ditto whole-scene renderer unavailable; falling back to FlashHead")
+            return None
+
+    def prepare_ditto_whole_scene(self, image: Image.Image) -> tuple[DittoPortrait, WholeScene] | None:
+        if self.ditto is None:
+            return None
+        portrait = self.ditto.prepare(image)
+        return None if portrait is None else (portrait, portrait.scene)
 
     def prepare_session_portrait(self, content: bytes) -> FlashHeadPipeline:
         from flash_head.inference import get_base_data
@@ -104,6 +152,9 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
             if isinstance(portrait, PaintingPortrait):
                 processor = PaintingProcessor(portrait, fps=config.fps, sample_rate=config.algo_audio_sample_rate,
                                               output_audio_sample_rate=config.output_audio_sample_rate)
+            elif isinstance(portrait, DittoPortrait):
+                processor = DittoProcessor(portrait, fps=config.fps, sample_rate=config.algo_audio_sample_rate,
+                                           output_audio_sample_rate=config.output_audio_sample_rate)
             else:
                 with self._inference_lock:
                     processor = FlashHeadProcessor(pipeline=portrait, infer_params=deepcopy(self.infer_params),
@@ -113,7 +164,7 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
             context.config = config
             context.output_data_definitions = self.output_data_definitions
             processor.set_callbacks(context._build_callbacks())
-        if not isinstance(context.processor, PaintingProcessor):
+        if not isinstance(context.processor, (PaintingProcessor, DittoProcessor)):
             context.processor._inference_lock = self._inference_lock
             context.processor._output_queue = _AudioClockQueue(context.processor._original_audio_per_frame)
         context.da_cancelled_tts = set()

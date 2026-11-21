@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PortraitOverlay, PortraitRenderer } from "../src/lib/portraitCrop.js";
+import type { PortraitRenderer } from "../src/lib/portraitCrop.js";
 import { SessionController } from "../src/lib/sessionController.js";
 import { diagnosticsRows } from "../src/lib/status.js";
 import { LIMITS } from "./fakes.js";
@@ -142,6 +142,7 @@ const paintingScene = {
   ...validScene,
   regions: [{ x: 0.4, y: 0.6, width: 0.2, height: 0.1 }],
 };
+const wholeScene = { crop: validScene.crop, source: validScene.source };
 
 it.each([
   { description: "explicitly absent", nextOverlay: null, expectedOverlay: null },
@@ -170,13 +171,20 @@ it.each([
     nextOverlay: validScene,
     expectedOverlay: null,
   },
+  {
+    description: "whole-scene ACK contains the current full-frame geometry",
+    renderer: "whole_scene" as const,
+    nextRenderer: "whole_scene" as const,
+    nextOverlay: { ...wholeScene, source: { x: 0, y: 0.2, width: 1, height: 0.6 } },
+    expectedOverlay: { ...wholeScene, source: { x: 0, y: 0.2, width: 1, height: 0.6 } },
+  },
 ])("pairs scene geometry with the peer before tracks and falls back when $description after reconnect", async ({
   nextOverlay, expectedOverlay, renderer, nextRenderer,
 }) => {
   vi.useFakeTimers();
   const session = controller();
   const secondOffer = deferred<Response>();
-  const rectanglesAtAnswer: Array<PortraitOverlay | null | undefined> = [];
+  const rectanglesAtAnswer: Array<ReturnType<SessionController["getSnapshot"]>["portraitOverlay"]> = [];
   const renderersAtAnswer: Array<PortraitRenderer | undefined> = [];
   const connections: FakePeer[] = [];
   const track = { kind: "video", stop: vi.fn() } as unknown as MediaStreamTrack;
@@ -217,7 +225,7 @@ it.each([
   const offerUrl = "/v1/sessions/sess_fixture/avatar/offer";
   const answer = { type: "answer", sdp: "answer-sdp" };
   const offers: string[] = [];
-  const firstOverlay = renderer === "painting" ? paintingScene : validScene;
+  const firstOverlay = renderer === "whole_scene" ? wholeScene : renderer === "painting" ? paintingScene : validScene;
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
     if (path === offerUrl) {
@@ -243,7 +251,8 @@ it.each([
     await session.start(settings, new Blob(["source"]), { x: 0.5, y: 0.5, size: 0.5 }, renderer);
     const faceRegion = encodeURIComponent([0.25, 1 / 3, 0.5, 1 / 3].join(","));
     const rendererQuery = renderer ? "&renderer=painting" : "";
-    expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + "?layout=scene" + rendererQuery + "&face_region=" + faceRegion,
+    const query = renderer === "whole_scene" ? "?layout=whole_scene" : "?layout=scene" + rendererQuery + "&face_region=" + faceRegion;
+    expect(fetch).toHaveBeenCalledWith(settings.baseUrl + portraitUrl + query,
       expect.objectContaining({ method: "PUT" }));
     expect(rectanglesAtAnswer).toEqual([firstOverlay]);
     expect(renderersAtAnswer).toEqual([renderer]);

@@ -17,6 +17,7 @@ from da_avatar_adapter.config_render import (
     DEFAULT_TTS_SPLIT_ON_COMMAS,
     DEFAULT_TTS_VOICE,
     OAC_HANDLERS_DIR,
+    WHOLE_SCENE_RENDERERS,
     ConfigRenderError,
     RenderOptions,
     dump,
@@ -44,6 +45,7 @@ def _render(args: argparse.Namespace) -> int:
             avatar_name=args.avatar_name,
             avatar_engine=args.avatar_engine,
             avatar_image=args.avatar_image,
+            whole_scene_renderer=args.whole_scene_renderer,
             fps=args.fps,
             use_gpu=not args.cpu,
             tts_voice=args.voice,
@@ -94,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--avatar-name", default="20250408/sample_data")
     r.add_argument("--avatar-engine", choices=AVATAR_ENGINES, default="liteavatar")
     r.add_argument("--avatar-image", help="conditioning photo path as seen by the FlashHead Lite process")
+    r.add_argument("--whole-scene-renderer", choices=WHOLE_SCENE_RENDERERS, default="flashhead",
+                   help="renderer for whole-photo album sessions (FlashHead Lite engine only)")
     r.add_argument("--fps", type=int, default=25)
     r.add_argument("--voice", default=os.environ.get("DA_TTS_VOICE", DEFAULT_TTS_VOICE),
                    help="Edge TTS voice (DA_TTS_VOICE)")
