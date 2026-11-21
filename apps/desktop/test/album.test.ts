@@ -10,6 +10,7 @@ import {
   selectAlbumPhoto,
   setAlbumInterval,
   setAlbumPaintingMode,
+  setAlbumPaintingMotion,
   setAlbumPhotoInteractive,
   setAlbumPortraitCrop,
 } from "../src/lib/album.js";
@@ -75,6 +76,23 @@ describe("album selection", () => {
     expect(enabled.currentPhotoId).toBe(original.currentPhotoId);
     expect(setAlbumPaintingMode(enabled, "b", true)).toBe(enabled);
     expect(setAlbumPaintingMode(enabled, "b", false).photos[1]?.paintingMode).toBe(false);
+  });
+
+  it("opts in to painting motion per photo and keeps the choice available after switching renderers", () => {
+    const original = threePhotos();
+    expect(original.photos[0]?.paintingMotion).toBeUndefined();
+    expect(setAlbumPaintingMotion(original, "a", true)).toBe(original);
+
+    const layered = setAlbumPaintingMode(original, "a", true, true);
+    expect(layered.photos[0]).toMatchObject({ paintingMode: true, paintingMotion: true });
+    expect(layered.photos[1]).toBe(original.photos[1]);
+    expect(setAlbumPaintingMotion(layered, "a", true)).toBe(layered);
+
+    const flashhead = setAlbumPaintingMode(layered, "a", false);
+    expect(setAlbumPaintingMotion(flashhead, "a", false)).toBe(flashhead);
+    const painting = setAlbumPaintingMode(flashhead, "a", true);
+    expect(painting.photos[0]).toMatchObject({ paintingMode: true, paintingMotion: true });
+    expect(setAlbumPaintingMotion(painting, "a", false).photos[0]?.paintingMotion).toBe(false);
   });
 });
 

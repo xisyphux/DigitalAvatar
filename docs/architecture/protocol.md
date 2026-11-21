@@ -133,6 +133,10 @@
 
 画作模式成功协商后，`portrait_overlay.regions` 可包含 1–3 个需要显示动画的局部矩形。每个矩形采用现有 `x,y,width,height` 格式，相对于已校正 EXIF 朝向且未补边的整张上传图归一化。编排器仅接受在同一次已确认的画作应答中出现的区域。旧画作应答可省略 `regions`，客户端保留原图和会话音频。非法区域和其它模式附带区域返回 502，并清理暂存角色。
 
+`layout=scene&renderer=painting_layers` 选择画作口型的分层头肩动作。服务端验证单脸、人像边缘和双肩后，在 SDP 应答确认 `portrait_renderer: "painting_layers"`，并附带 `portrait_overlay.layers`。其中 `width`、`height` 是未补边画面的像素尺寸，`pivot_x`、`pivot_y`、`shoulder_y` 采用同一画面的归一化坐标。`atlas` 是 Base64 编码的 8 位 RGB PNG，编码后至多 512 KiB，尺寸为 `2 * width × height`。左半的红色通道表示人物透明度，绿色通道标记可使用补背景的像素。右半保存同坐标的固定背景窄带。只有明确请求分层且含有效动区的应答可使用该字段。分层条件不足时应答 `portrait_renderer: "painting"`，继续使用普通画作口型；没有可靠的人脸时保留原图和语音。
+
+分层的 SDP 应答沿用普通画作口型的原始 WebRTC 音视频轨和 `regions`。客户端读取同一连接里的助手文本识别肯定、否定和澄清，在听到实际回复后触发一次对应动作。客户端在本地原图坐标合并嘴眼视频、头发和人物前景，再共同移动它们。播放打断会丢弃当前动作和余下文本触发。
+
 OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC 仍可返回 HTTP 204，此时 SDP 应答没有该字段。新版客户端遇到两种情况均展示原图并播放会话音频。非法矩形或缺少元数据的 HTTP 200 返回 502，并尝试清理本次暂存角色。默认 `layout=full` 沿用原有完整视频显示。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。

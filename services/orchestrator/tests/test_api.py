@@ -300,6 +300,42 @@ def test_unrequested_renderer_acknowledgment_is_omitted(client: TestClient, fake
     assert reply.json() == {"type": "answer", "sdp": "v=0 answer", "portrait_overlay": SCENE_SAMPLE}
 
 
+@pytest.mark.parametrize(("request_renderer", "answer_renderer", "atlas_width", "expected_status"), [
+    ("painting_layers", "painting_layers", 32, 200),
+    ("painting_layers", "painting", None, 200),
+    ("painting_layers", "painting_layers", 33, 502),
+    ("painting_layers", "painting", 32, 502),
+    ("painting_layers", "painting_layers", None, 502),
+    ("painting", "painting_layers", 32, 502),
+])
+def test_layered_painting_negotiates_bound_atlas_or_mouth_only(
+    client: TestClient, fake_oac: FakeOac, request_renderer: str, answer_renderer: str,
+    atlas_width: int | None, expected_status: int,
+) -> None:
+    session = create_session(client)
+    base = f"/v1/sessions/{session['session_id']}/avatar"
+    headers = auth(session["session_token"])
+    query = f"layout=scene&renderer={request_renderer}"
+    assert client.put(f"{base}/portrait?{query}", content=JPEG_SAMPLE,
+                      headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
+    overlay = dict(PAINTING_SCENE_SAMPLE)
+    if atlas_width is not None:
+        overlay["layers"] = {
+            "atlas": ("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAHElEQVR4"
+                      "nO3BAQEAAACCIP+vbkhAAQAAAAAAbwYYIAAB9mAlHQAAAABJRU5ErkJggg=="),
+            "width": atlas_width, "height": 32, "pivot_x": 0.5, "pivot_y": 0.4, "shoulder_y": 0.5,
+        }
+    metadata = {"portrait_overlay": overlay, "portrait_renderer": answer_renderer}
+    fake_oac.portrait_responses.append(httpx.Response(200, json=metadata))
+    reply = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=headers)
+    assert reply.status_code == expected_status
+    assert dict(fake_oac.portraits[0].url.params) == {"layout": "scene", "renderer": request_renderer}
+    if expected_status == 200:
+        assert reply.json() == {"type": "answer", "sdp": "v=0 answer", **metadata}
+    else:
+        assert [request.method for request in fake_oac.portraits] == ["PUT", "DELETE"]
+
+
 @pytest.mark.parametrize(("stage_status", "stage_body", "detail"), [
     (200, b"not JSON", "INVALID_PORTRAIT_OVERLAY_RESPONSE"),
     (200, b"{}", "INVALID_PORTRAIT_OVERLAY_RESPONSE"),

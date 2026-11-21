@@ -2,14 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AV_SPEECH_RMS } from "../lib/avSync.js";
 import type { PortraitOverlay, PortraitRenderer } from "../lib/portraitCrop.js";
 import { fitAlbumPhoto, paintingSceneMask, portraitSceneMask } from "../lib/portraitLayout.js";
+import type { PortraitMotionCue } from "../lib/portraitMotion.js";
 import { MediaView } from "./MediaView.js";
+import { PaintingMotionLayer } from "./PaintingMotionLayer.js";
 
 const SPEECH_HOLD_MS = 240;
 const SPEECH_SAMPLE_MS = 25;
 
-/** Tap the received audio without changing this call's normal audio playback. */
-function useAvatarSpeaking(stream: MediaStream | null): boolean {
-  const [speaking, setSpeaking] = useState<MediaStream | null>(null);
+/** Tap received audio without changing playback. Keep lip video available when Web Audio fails. */
+function useAvatarSpeaking(stream: MediaStream | null) {
+  const [speech, setSpeech] = useState<{ stream: MediaStream; audible: boolean } | null>(null);
   useEffect(() => {
     if (!stream) return;
     let context: AudioContext | undefined;
@@ -31,7 +33,7 @@ function useAvatarSpeaking(stream: MediaStream | null): boolean {
         void audio.resume().catch(() => undefined);
         const startedAt = performance.now();
         let lastSpeech = -Infinity;
-        let visible = false;
+        let previous = 0;
         timer = window.setInterval(() => {
           const now = performance.now();
           if (audio.state === "running") {
@@ -41,13 +43,15 @@ function useAvatarSpeaking(stream: MediaStream | null): boolean {
             if (energy > AV_SPEECH_RMS ** 2 * samples.length) lastSpeech = now;
           }
           // If Web Audio is unavailable, leave the face layer available to the playing video.
-          const next = now - lastSpeech < SPEECH_HOLD_MS || (audio.state !== "running" && now - startedAt > 1000);
-          if (next === visible) return;
-          visible = next;
-          setSpeaking(next ? stream : null);
+          const audible = audio.state === "running" && now - lastSpeech < SPEECH_HOLD_MS;
+          const fallback = audio.state !== "running" && now - startedAt > 1000;
+          const next = audible ? 2 : fallback ? 1 : 0;
+          if (next === previous) return;
+          previous = next;
+          setSpeech(next ? { stream, audible } : null);
         }, SPEECH_SAMPLE_MS);
       } catch {
-        setSpeaking(stream);
+        setSpeech({ stream, audible: false });
       }
     };
     stream.addEventListener("addtrack", attach);
@@ -59,7 +63,7 @@ function useAvatarSpeaking(stream: MediaStream | null): boolean {
       void context?.close().catch(() => undefined);
     };
   }, [stream]);
-  return stream !== null && speaking === stream;
+  return speech?.stream === stream ? speech : null;
 }
 
 interface Props {
@@ -67,10 +71,12 @@ interface Props {
   stream: MediaStream | null;
   overlay: PortraitOverlay | null | undefined;
   renderer?: PortraitRenderer;
+  motionCue?: PortraitMotionCue | null;
+  onLayerUnavailable?(): void;
   onVideoElement(el: HTMLVideoElement | null): void;
 }
 
-export function AlbumPhotoStage({ photo, stream, overlay, renderer, onVideoElement }: Props) {
+export function AlbumPhotoStage({ photo, stream, overlay, renderer, motionCue = null, onLayerUnavailable, onVideoElement }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [photoSize, setPhotoSize] = useState<{ url: string; width: number; height: number } | null>(null);
@@ -118,7 +124,7 @@ export function AlbumPhotoStage({ photo, stream, overlay, renderer, onVideoEleme
   const source = overlay?.source;
   const maskImage = useMemo(() => {
     if (!overlay || !photoSize || photoSize.url !== photo.url) return undefined;
-    if (renderer === "painting") {
+    if (renderer) {
       return overlay.regions && paintingSceneMask(overlay.regions, photoSize);
     }
     return portraitSceneMask(overlay.face);
@@ -145,6 +151,11 @@ export function AlbumPhotoStage({ photo, stream, overlay, renderer, onVideoEleme
           <MediaView stream={stream} className="avatar" onVideoElement={handleVideo} />
         </div>
       </div>
+      {renderer === "painting_layers" && bounds && overlay?.layers && image.current && video && readyStream === stream && (
+        <PaintingMotionLayer image={image.current} video={video} overlay={overlay} layers={overlay.layers}
+          style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
+          speaking={showScene && speaking?.audible === true} cue={motionCue} onUnavailable={onLayerUnavailable} />
+      )}
     </div>
   );
 }

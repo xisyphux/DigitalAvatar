@@ -40,9 +40,19 @@ class PortraitOverlay(TypedDict):
     face: OverlayRectangle
 
 
+class PaintingLayerGeometry(TypedDict):
+    atlas: str
+    width: int
+    height: int
+    pivot_x: float
+    pivot_y: float
+    shoulder_y: float
+
+
 class PortraitScene(PortraitOverlay):
     source: OverlayRectangle
     regions: NotRequired[list[OverlayRectangle]]
+    layers: NotRequired[PaintingLayerGeometry]
 
 
 @dataclass(frozen=True)

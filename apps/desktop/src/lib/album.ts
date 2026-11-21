@@ -22,6 +22,7 @@ export interface AlbumPhotoRecord {
   readonly interactive: boolean;
   readonly portraitCrop?: PortraitCrop;
   readonly paintingMode?: boolean;
+  readonly paintingMotion?: boolean;
   readonly order: number;
 }
 
@@ -100,10 +101,24 @@ export function setAlbumPhotoInteractive(album: AlbumSnapshot, id: string, inter
   return { ...album, photos };
 }
 
-export function setAlbumPaintingMode(album: AlbumSnapshot, id: string, paintingMode: boolean): AlbumSnapshot {
-  if (!album.photos.some((photo) => photo.id === id && photo.paintingMode !== paintingMode)) return album;
-  const photos = album.photos.map((photo) => photo.id === id ? { ...photo, paintingMode } : photo);
+export function setAlbumPaintingMode(
+  album: AlbumSnapshot,
+  id: string,
+  paintingMode: boolean,
+  paintingMotion?: boolean,
+): AlbumSnapshot {
+  const current = album.photos.find((photo) => photo.id === id);
+  if (!current || (current.paintingMode === paintingMode
+    && (paintingMotion === undefined || current.paintingMotion === paintingMotion))) return album;
+  const updated = { ...current, paintingMode };
+  if (paintingMotion !== undefined) updated.paintingMotion = paintingMotion;
+  const photos = album.photos.map((photo) => photo === current ? updated : photo);
   return { ...album, photos };
+}
+
+export function setAlbumPaintingMotion(album: AlbumSnapshot, id: string, enabled: boolean): AlbumSnapshot {
+  const photo = album.photos.find((item) => item.id === id);
+  return photo?.paintingMode === true ? setAlbumPaintingMode(album, id, true, enabled) : album;
 }
 
 export function setAlbumPortraitCrop(album: AlbumSnapshot, id: string, crop?: PortraitCrop): AlbumSnapshot {

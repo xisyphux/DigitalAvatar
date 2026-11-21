@@ -962,6 +962,14 @@ button:disabled {
   margin: 0;
   accent-color: var(--yellow);
 }
+.portrait-renderer-options .portrait-motion-option {
+  padding-inline-start: 20px;
+  font-size: 13px;
+}
+.portrait-motion-option:has(input:disabled) {
+  color: var(--label-2);
+  cursor: default;
+}
 .alert-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

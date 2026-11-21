@@ -3,6 +3,7 @@ import { currentCaption } from "../lib/captions.js";
 import { currentShell, desktopApi, uiPlatform } from "../lib/desktopBridge.js";
 import { adjacentMode, modeSpec, planModeChange, type ModeId } from "../lib/modes.js";
 import { loadPreferences, savePreferences, type Preferences } from "../lib/preferences.js";
+import type { PortraitRenderer } from "../lib/portraitCrop.js";
 import { SessionController } from "../lib/sessionController.js";
 import {
   browserStore,
@@ -43,6 +44,13 @@ interface PortraitConsent {
   photo: AlbumPhoto;
   settings: Settings;
   renderer: typeof portraitModes[number]["value"];
+  paintingMotion: boolean;
+}
+
+interface ConversationPortrait {
+  name: string;
+  url: string;
+  renderer?: PortraitRenderer;
 }
 
 function mediapipeModels() {
@@ -84,7 +92,7 @@ export function App() {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [pendingMode, setPendingMode] = useState<ModeId | null>(null);
   const [pendingPortrait, setPendingPortrait] = useState<PortraitConsent | null>(null);
-  const [conversationPortrait, setConversationPortrait] = useState<Pick<AlbumPhoto, "name" | "url" | "paintingMode"> | null>(null);
+  const [conversationPortrait, setConversationPortrait] = useState<ConversationPortrait | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [tokenNote, setTokenNote] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -104,6 +112,7 @@ export function App() {
   const now = useNow(state.startedAtMs !== null);
   const [avatarVideo, setAvatarVideo] = useState<HTMLVideoElement | null>(null);
   const avatarStats = useCallback(() => controller.avatarStats(), [controller]);
+  const fallbackPaintingLayers = useCallback(() => controller.fallbackPaintingLayers(), [controller]);
 
   // Restores a remembered token once at launch.
   useEffect(() => {
@@ -180,14 +189,14 @@ export function App() {
     }
   };
 
-  const startConversation = (next: Settings, portrait?: AlbumPhoto) => {
+  const startConversation = (next: Settings, portrait?: AlbumPhoto, renderer?: PortraitRenderer) => {
     setSheet(null);
     setFormError(null);
     setDismissedError(null);
     setPortraitPreferenceFailed(false);
     setSettings(next);
-    setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, paintingMode: portrait.paintingMode } : null);
-    void controller.start(next, portrait?.blob, portrait?.portraitCrop, portrait?.paintingMode === true ? "painting" : undefined);
+    setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, renderer } : null);
+    void controller.start(next, portrait?.blob, portrait?.portraitCrop, renderer);
     void saveSettings(store, tokens, next)
       .then((saved) => setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null))
       .catch((err: unknown) => setTokenNote(`保存设置失败：${message(err)}`));
@@ -205,7 +214,12 @@ export function App() {
     }
     const next = settingsForStart();
     if (!next) return;
-    if (photo) setPendingPortrait({ photo, settings: next, renderer: photo.paintingMode === true ? "painting" : "flashhead" });
+    if (photo) setPendingPortrait({
+      photo,
+      settings: next,
+      renderer: photo.paintingMode === true ? "painting" : "flashhead",
+      paintingMotion: photo.paintingMotion === true,
+    });
     else startConversation(next);
   };
 
@@ -252,12 +266,27 @@ export function App() {
   const detectionKey = detection ? `${detection}:${state.perception.detectedAtMs ?? 0}` : null;
   const gesture = useTransient(detection, detectionKey, 2200);
   const errorText = state.error && state.error !== dismissedError ? state.error : null;
-  const negotiatedRenderer = running && conversationPortrait && state.remoteStream
-    ? state.portraitOverlay == null ? "仅语音" : state.portraitRenderer === "painting" ? "画作口型" : "FlashHead Lite"
-    : undefined;
-  const paintingFallback = state.portraitRenderer === "painting"
-    ? "服务器未提供可用的画作动画，当前仅语音"
-    : "服务器未启用画作口型，当前仅语音";
+  let negotiatedRenderer: "FlashHead Lite" | "画作口型" | "画作口型 · 头肩动作" | "仅语音" | undefined;
+  let animationStatus: string | undefined;
+  if (running && conversationPortrait && state.remoteStream) {
+    if (state.portraitOverlay == null) {
+      negotiatedRenderer = "仅语音";
+      if (conversationPortrait.renderer) {
+        animationStatus = state.portraitRenderer === undefined
+          ? "服务器未启用画作口型，当前仅语音"
+          : "服务器未提供可用的画作动画，当前仅语音";
+      } else {
+        animationStatus = state.portraitOverlay === null ? "未定位到可渲染的单张人脸，当前仅语音" : "服务器未提供整图动画，当前仅语音";
+      }
+    } else if (state.portraitRenderer === "painting_layers") {
+      negotiatedRenderer = "画作口型 · 头肩动作";
+    } else if (state.portraitRenderer === "painting") {
+      negotiatedRenderer = "画作口型";
+      if (conversationPortrait.renderer === "painting_layers") animationStatus = "分层头肩动作当前不可用，已保留画作口型";
+    } else {
+      negotiatedRenderer = "FlashHead Lite";
+    }
+  }
   const hudVisible = preferences.hud && active;
   const avDiagnostics = useAvSync(hudVisible, avatarVideo, state.remoteStream, avatarStats);
 
@@ -267,18 +296,14 @@ export function App() {
         {stagePhoto ? (
           <AlbumPhotoStage photo={stagePhoto} stream={locked ? state.remoteStream : null}
             renderer={locked ? state.portraitRenderer : undefined}
+            motionCue={state.portraitMotion}
+            onLayerUnavailable={fallbackPaintingLayers}
             overlay={locked ? state.portraitOverlay : undefined} onVideoElement={setAvatarVideo} />
         ) : (
           <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
         )}
         {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
-        {negotiatedRenderer === "仅语音" && conversationPortrait && (
-          <div className="album-animation-status" role="status">
-            {conversationPortrait.paintingMode === true
-              ? paintingFallback
-              : state.portraitOverlay === null ? "未定位到可渲染的单张人脸，当前仅语音" : "服务器未提供整图动画，当前仅语音"}
-          </div>
-        )}
+        {animationStatus && <div className="album-animation-status" role="status">{animationStatus}</div>}
       </main>
 
       <TopBar
@@ -372,11 +397,12 @@ export function App() {
           allowLabel="与这张照片对话"
           denyLabel="取消"
           onAllow={() => {
-            const { photo, settings, renderer } = pendingPortrait;
+            const { photo, settings, renderer, paintingMotion } = pendingPortrait;
             const paintingMode = renderer === "painting";
+            const requested = paintingMode ? paintingMotion ? "painting_layers" : "painting" : undefined;
             setPendingPortrait(null);
-            startConversation(settings, { ...photo, paintingMode });
-            void album.setPaintingMode(photo.id, paintingMode).then((saved) => {
+            startConversation(settings, photo, requested);
+            void album.setPaintingMode(photo.id, paintingMode, paintingMode ? paintingMotion : undefined).then((saved) => {
               if (!saved) setPortraitPreferenceFailed(true);
             });
           }}
@@ -396,6 +422,16 @@ export function App() {
                 {label}
               </label>
             ))}
+            <label className="portrait-motion-option">
+              <input
+                type="checkbox"
+                name="portrait-motion"
+                checked={pendingPortrait.renderer === "painting" && pendingPortrait.paintingMotion}
+                disabled={pendingPortrait.renderer !== "painting"}
+                onChange={(event) => setPendingPortrait({ ...pendingPortrait, paintingMotion: event.currentTarget.checked })}
+              />
+              分层头肩动作
+            </label>
           </fieldset>
         </ConsentAlert>
       )}

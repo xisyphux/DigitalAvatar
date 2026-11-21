@@ -141,7 +141,7 @@ class Api:
                 raise HTTPException(status_code=415, detail="INVALID_AVATAR_PORTRAIT")
             if layout == "scene" and framing == "manual":
                 raise HTTPException(status_code=422, detail="INVALID_AVATAR_PORTRAIT")
-            if renderer == "painting" and layout != "scene":
+            if renderer != "flashhead" and layout != "scene":
                 raise HTTPException(status_code=422, detail="INVALID_PORTRAIT_RENDERER")
             region = None
             if face_region is not None:

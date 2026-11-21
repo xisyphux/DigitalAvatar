@@ -21,9 +21,19 @@ export interface PortraitOverlay {
   readonly source?: NormalizedRect;
   /** Animated patches in unpadded photo coordinates, for the painting renderer. */
   readonly regions?: readonly NormalizedRect[];
+  readonly layers?: PaintingLayers;
 }
 
-export type PortraitRenderer = "painting";
+export interface PaintingLayers {
+  readonly atlas: string;
+  readonly width: number;
+  readonly height: number;
+  readonly pivotX: number;
+  readonly pivotY: number;
+  readonly shoulderY: number;
+}
+
+export type PortraitRenderer = "painting" | "painting_layers";
 
 export const MIN_PORTRAIT_CROP_SIZE = 0.05;
 export const DEFAULT_PORTRAIT_CROP: PortraitCrop = { x: 0.5, y: 0.5, size: 1 };
@@ -51,6 +61,18 @@ function parseNormalizedRect(value: unknown): NormalizedRect | undefined {
   return { x, y, width, height };
 }
 
+function parsePaintingLayers(value: unknown): PaintingLayers | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { atlas, width, height, pivot_x, pivot_y, shoulder_y } = value as Record<string, unknown>;
+  const dimension = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 32 && n <= 768;
+  const normalized = (n: unknown): n is number => typeof n === "number" && n > 0 && n < 1;
+  if (typeof atlas !== "string" || atlas.length < 44 || atlas.length > 512 * 1024
+    || !/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(atlas)
+    || !dimension(width) || !dimension(height)
+    || !normalized(pivot_x) || !normalized(pivot_y) || !normalized(shoulder_y)) return undefined;
+  return { atlas, width, height, pivotX: pivot_x, pivotY: pivot_y, shoulderY: shoulder_y };
+}
+
 export function parsePortraitOverlay(value: unknown): PortraitOverlay | null | undefined {
   if (value === null) return null;
   if (!value || typeof value !== "object") return undefined;
@@ -58,10 +80,10 @@ export function parsePortraitOverlay(value: unknown): PortraitOverlay | null | u
   const crop = parseNormalizedRect(record.crop);
   const face = parseNormalizedRect(record.face);
   if (!crop || !face) return undefined;
-  if (record.source === undefined) return record.regions === undefined ? { crop, face } : undefined;
+  if (record.source === undefined) return record.regions === undefined && record.layers === undefined ? { crop, face } : undefined;
   const source = parseNormalizedRect(record.source);
   if (!source) return undefined;
-  if (record.regions === undefined) return { crop, face, source };
+  if (record.regions === undefined) return record.layers === undefined ? { crop, face, source } : undefined;
   if (!Array.isArray(record.regions) || record.regions.length < 1 || record.regions.length > 3) return undefined;
   const regions: NormalizedRect[] = [];
   for (const value of record.regions) {
@@ -69,7 +91,9 @@ export function parsePortraitOverlay(value: unknown): PortraitOverlay | null | u
     if (!region) return undefined;
     regions.push(region);
   }
-  return { crop, face, source, regions };
+  if (record.layers === undefined) return { crop, face, source, regions };
+  const layers = parsePaintingLayers(record.layers);
+  return layers ? { crop, face, source, regions, layers } : undefined;
 }
 
 /** Only a full-photo scene with known video padding can be placed over the original. */

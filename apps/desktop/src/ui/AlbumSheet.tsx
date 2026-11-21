@@ -133,6 +133,22 @@ export function AlbumSheet({ album, locked, onStartDefault, onClose }: Props) {
                     />
                   </label>
                 </div>
+                {photo.paintingMode === true && (
+                  <div className="album-card-controls">
+                    <label className="album-role" title="识别可靠时让头发和披纱跟随头肩动作">
+                      <span>分层头肩动作</span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        className="switch"
+                        aria-label={`${photo.name}的分层头肩动作`}
+                        checked={photo.paintingMotion === true}
+                        disabled={disabled}
+                        onChange={(event) => void album.setPaintingMotion(photo.id, event.currentTarget.checked)}
+                      />
+                    </label>
+                  </div>
+                )}
               </>
             )}
           </li>

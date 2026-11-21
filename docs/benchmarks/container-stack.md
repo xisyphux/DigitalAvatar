@@ -152,3 +152,21 @@ third_party/OpenAvatarChat/.venv/bin/python services/avatar-adapter/bench/rtc_be
 隔离 OAC 与 Linux Electron 的实际 WebRTC 测试启用了该画作模式。500×745 的原画自动等比贴边，接收到的 500×746 视频去掉底部 1 px 编码补边，抽查的腹部和背景像素与静音时一致。采样了第一段回复的 32 帧，打断后恢复原画，第二段回复重新出现动画。该通话使用模拟 LLM 和真实 Edge TTS。Mac 实机仍需复测。
 
 进一步用同一张画验证局部叠加。嘴部与两处眼睑的矩形共覆盖原画约 1.8%，客户端只在这些矩形内融合 WebRTC 视频。在 Ubuntu 的 Electron 端对比通话前与实际回复期间的 PNG 截图，额头、躯干、背景的采样区域逐像素相同，嘴部的 10 次采样分别显示不同画面。全图比例、打断后恢复原画及下一轮回复重新播放动画也通过验证。
+
+### 画作自动分层与低对比度边缘
+
+在 Ubuntu 的 OAC 隔离 CPU 容器，用 MediaPipe 0.10.21 验证人脸和肩部，并调用 `da_bridge.painting_layers.prepare_painting_layers` 与 `encode_layer_atlas`。五幅公开画作均按原比例定向和缩放。除保留上一节的《蒙娜丽莎》JPEG，其余样本由以下公开图源用 Pillow LANCZOS 缩至长边至多 750 px，再存为 RGB PNG。自动分层使用原图和检测点，**本次五幅画均未手工修边**。
+
+| 样本 | 输入尺寸 | 分层结果 | CPU 一次性准备耗时 | Base64 图层图集 |
+| --- | ---: | --- | ---: | ---: |
+| [达·芬奇《蒙娜丽莎》](https://commons.wikimedia.org/wiki/File:Mona_Lisa,_by_Leonardo_da_Vinci,_from_C2RMF_retouched.jpg) | 500×745 | 通过，带入左侧头发和披纱 | 1.06 s | 152,136 B |
+| [委拉斯开兹《胡安·德·帕雷哈》](https://www.metmuseum.org/art/collection/search/437869) | 647×750 | 通过，暗色卷发跟随 | 1.11 s | 124,352 B |
+| [达·芬奇《抱银貂的女子》](https://commons.wikimedia.org/wiki/File:The_Lady_with_an_Ermine.jpg) | 500×654 | 通过，黑色背景和暗边 | 0.57 s | 89,836 B |
+| [维米尔《年轻女子习作》（Study of a Young Woman）](https://www.metmuseum.org/art/collection/search/437879) | 670×750 | 回退到画作口型 | 0.06 s | — |
+| [伦勃朗《自画像》（1659）](https://www.nga.gov/artworks/79-self-portrait) | 586×750 | 回退到画作口型 | 0.07 s | — |
+
+输入文件 SHA-256 按表顺序为上一节的 JPEG 哈希，以及 `8c0c8874cfd0c2080ddd7e809313e3a3eb965871de7a1b0c5f6f82fc6d4695aa`、`2e8f13d6a66d8a5a376725f7203b03ac3e3a25224d5dcd93023ce9ce01163354`、`7191e4af79ffab5344c04fb7d829ff669b25f9101e43f50c4888992d4f3e391f`、`757cb0f8846e54228fbcc611bb56a7eb0d139a47564544e7eeeab6fe631a8b62`。这两幅偏侧构图的人脸通过复核，双肩在画面上的间距仅为外眼角间距的 0.62 倍和 0.88 倍，低于 1.08 倍的分层门槛。
+
+对三幅通过的画作分别离线合成 50 帧、25 FPS，左右施加约 ±2.3° 头部倾斜和小幅肩部动作。初版仅用邻近纹理延展时，在《蒙娜丽莎》披纱和《胡安·德·帕雷哈》卷发边缘出现亮块。将背景窄条补色改为一次性边缘延续并加回邻近笔触后，对照未见原有突兀亮块。编码前比对的 28,661,736 个前景覆盖之外的像素样本无变化，三幅画的背景和手部固定采样区域也无变化，动作没有露出准备范围以外的背景。这组同强度压力动作只用于检查抠图质量和背景稳定性，语言动作时序需通过桌面客户端通话验证。
+
+将五幅画用 Pillow 以 JPEG 质量 88 转码后复测，三幅通过和两幅回退的结论一致，固定背景和手部的采样仍逐像素相同。压缩前后的头肩二值遮罩交并比依次为 0.998、0.874 和 0.994。帕雷哈的低对比度边缘对输入压缩较敏感，结论适用于这组画和小幅动作。

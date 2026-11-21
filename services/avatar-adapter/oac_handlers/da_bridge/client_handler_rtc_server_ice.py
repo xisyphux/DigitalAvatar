@@ -120,11 +120,13 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                            if isinstance(entry.handler, HandlerAvatarFlashHeadInterruptible)
                            and entry.handler_config.session_portraits), None)
             if avatar is not None:
+                layered_painting = functools.partial(prepare_painting_portrait, layered=True)
                 mount_portrait_routes(app, os.environ.get("DA_INTERNAL_LLM_KEY", ""),
                                      store=avatar.pending_portraits, prepare=avatar.prepare_session_portrait,
                                      frame_image=frame_session_portrait, frame_overlay=frame_session_portrait_overlay,
                                      frame_scene=frame_session_portrait_scene,
-                                     prepare_painting=prepare_painting_portrait)
+                                     prepare_painting=prepare_painting_portrait,
+                                     prepare_layered_painting=layered_painting)
         return super().on_setup_app(app, ui, parent_block)
 
     def setup_rtc_ui(self, ui, parent_block, fastapi, avatar_config):

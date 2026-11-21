@@ -133,6 +133,9 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
                          frame_scene: SceneFramer | None = None,
                          prepare_painting: Callable[
                              [Image.Image, FaceRegion | None], tuple[Portrait, PortraitScene | None],
+                         ] | None = None,
+                         prepare_layered_painting: Callable[
+                             [Image.Image, FaceRegion | None], tuple[Portrait, PortraitScene | None],
                          ] | None = None) -> None:
     if not token:
         raise ValueError("DA_INTERNAL_LLM_KEY is required for session portraits")
@@ -155,13 +158,14 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
     async def put_portrait(webrtc_id: str, request: Request, framing: Literal["auto", "manual"] = "auto",
                            layout: Literal["full", "overlay", "scene"] = "full",
                            face_region: str | None = None,
-                           renderer: Literal["flashhead", "painting"] = "flashhead") -> Response:
+                           renderer: Literal["flashhead", "painting", "painting_layers"] = "flashhead") -> Response:
         authorize(request, webrtc_id)
-        if renderer == "painting" and layout != "scene":
+        if renderer != "flashhead" and layout != "scene":
             raise HTTPException(status_code=422, detail="painting renderer requires scene layout")
+        painting = (prepare_layered_painting or prepare_painting) if renderer == "painting_layers" else prepare_painting
         if ((layout == "overlay" and frame_overlay is None)
                 or (layout == "scene" and renderer == "flashhead" and frame_scene is None)
-                or (renderer == "painting" and prepare_painting is None)):
+                or (renderer != "flashhead" and painting is None)):
             raise HTTPException(status_code=404)
         manual = framing == "manual"
         if layout == "scene" and manual:
@@ -181,13 +185,13 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             if len(data) + len(chunk) > MAX_PORTRAIT_BYTES:
                 raise HTTPException(status_code=413, detail="portrait is larger than 5 MiB")
             data.extend(chunk)
-        overlay: PortraitOverlay | None = None
+        overlay: PortraitOverlay | PortraitScene | None = None
         normalized: bytes | None = None
         prepared: Portrait | None = None
         try:
-            if renderer == "painting" and prepare_painting is not None:
+            if renderer != "flashhead" and painting is not None:
                 def decode_painting() -> tuple[Portrait, PortraitScene | None]:
-                    return prepare_painting(_decode_portrait(bytes(data), format_name, require_square=False), region)
+                    return painting(_decode_portrait(bytes(data), format_name, require_square=False), region)
 
                 prepared, overlay = await run_in_threadpool(decode_painting)
             elif layout == "scene" and frame_scene is not None:
@@ -214,8 +218,10 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             raise HTTPException(status_code=502, detail="could not prepare portrait") from exc
         if not store.put(webrtc_id, prepared):
             raise HTTPException(status_code=409, detail="portrait registration is busy")
-        if renderer == "painting":
-            return JSONResponse({"portrait_overlay": overlay, "portrait_renderer": "painting"})
+        if renderer != "flashhead":
+            has_layers = renderer == "painting_layers" and overlay is not None and "layers" in overlay
+            actual_renderer = "painting_layers" if has_layers else "painting"
+            return JSONResponse({"portrait_overlay": overlay, "portrait_renderer": actual_renderer})
         if layout in {"overlay", "scene"}:
             return JSONResponse({"portrait_overlay": overlay})
         return Response(status_code=204)

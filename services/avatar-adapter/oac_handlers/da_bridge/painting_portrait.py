@@ -221,7 +221,7 @@ class PaintingPortrait:
 
 
 def prepare_painting_portrait(
-    image: Image.Image, region: FaceRegion | None,
+    image: Image.Image, region: FaceRegion | None, *, layered: bool = False,
 ) -> tuple[PaintingPortrait, PortraitScene | None]:
     output_side = min(max(image.size), _MAX_FRAME_SIDE)
     face = verify_scene_face(image, region, output_side=output_side, renderer="Painting")
@@ -243,6 +243,17 @@ def prepare_painting_portrait(
                 source = {"x": 0.0, "y": 0.0, "width": width / pixels.shape[1], "height": height / pixels.shape[0]}
                 geometry = scene_geometry(image.size, face.box, source)
                 geometry["regions"] = regions
+                if layered:
+                    from da_bridge.painting_layers import encode_layer_atlas, prepare_painting_layers
+
+                    layers = prepare_painting_layers(bgr, landmarks)
+                    atlas = encode_layer_atlas(layers) if layers is not None else None
+                    if atlas is not None and layers is not None:
+                        geometry["layers"] = {
+                            "atlas": atlas, "width": width, "height": height,
+                            "pivot_x": layers.pivot[0] / width, "pivot_y": layers.pivot[1] / height,
+                            "shoulder_y": (layers.shoulders[0][1] + layers.shoulders[1][1]) / (2 * height),
+                        }
                 logger.info("Painting portrait scene status=ready input={}x{} content={}x{} regions={}",
                             *image.size, width, height, len(regions))
                 return portrait, geometry

@@ -7,6 +7,7 @@ import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
 import { EMPTY_LATENCY, latencyReducer, type LatencyState } from "./latency.js";
 import type { OacMessage } from "./oacChannel.js";
 import { isPortraitScene, type PortraitCrop, type PortraitOverlay, type PortraitRenderer } from "./portraitCrop.js";
+import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
 import type { Settings } from "./settings.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
@@ -53,6 +54,7 @@ export interface SessionState {
   portraitOverlay: PortraitOverlay | null | undefined;
   /** The renderer explicitly acknowledged by the current peer. */
   portraitRenderer: PortraitRenderer | undefined;
+  portraitMotion: PortraitMotionCue | null;
   cameraStream: MediaStream | null;
   perception: PerceptionStatus;
   framesSent: number;
@@ -83,6 +85,7 @@ const INITIAL_STATE: SessionState = {
   remoteStream: null,
   portraitOverlay: undefined,
   portraitRenderer: undefined,
+  portraitMotion: null,
   cameraStream: null,
   perception: PERCEPTION_OFF,
   framesSent: 0,
@@ -128,6 +131,7 @@ export class SessionController {
   private channel: ControlChannel | null = null;
   private peer: AvatarPeer | null = null;
   private portraitScene: { renderer?: PortraitRenderer } | null = null;
+  private portraitMotion = new PortraitMotionPlanner();
   private perception: MediaPipePerception | null = null;
   private perceptionLoad: Promise<MediaPipePerception> | null = null;
   /** Video element perception was (or is being) started for; prevents double starts. */
@@ -252,7 +256,7 @@ export class SessionController {
     this.peer?.dispose();
     this.peer = null;
     this.portraitScene = null;
-    this.update({ remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
+    this.update({ remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null });
     this.channel?.close();
     this.channel = null;
 
@@ -545,24 +549,29 @@ export class SessionController {
     if (scene) {
       peer.on("portrait", ({ overlay, renderer }) => {
         if (this.peer !== peer) return;
-        const matchesRenderer = renderer === scene.renderer;
+        const matchesRenderer = renderer === scene.renderer
+          || (scene.renderer === "painting_layers" && renderer === "painting");
         let sceneOverlay = matchesRenderer ? overlay : undefined;
         if (sceneOverlay && !isPortraitScene(sceneOverlay)) sceneOverlay = undefined;
-        if (renderer === "painting" && sceneOverlay && !sceneOverlay.regions) sceneOverlay = null;
+        if (renderer && sceneOverlay && !sceneOverlay.regions) sceneOverlay = null;
+        const actualRenderer = renderer === "painting_layers" && !sceneOverlay?.layers ? "painting" : renderer;
         this.update({
           portraitOverlay: sceneOverlay,
-          portraitRenderer: matchesRenderer ? renderer : undefined,
+          portraitRenderer: matchesRenderer ? actualRenderer : undefined,
         });
       });
     }
     peer.on("dataChannelOpen", (dataChannelOpen) => this.update({ dataChannelOpen }));
-    peer.on("message", (message) => this.handleOacMessage(message));
+    peer.on("message", (message) => {
+      if (this.peer === peer) this.handleOacMessage(message);
+    });
     peer.on("state", (avatar) => {
       this.update({ avatar });
       if (avatar === "failed" || avatar === "disconnected") this.scheduleAvatarReconnect(peer);
       if (avatar === "connected") this.avatarAttempt = 0;
     });
-    this.update({ avatar: "signaling", remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
+    this.portraitMotion = new PortraitMotionPlanner();
+    this.update({ avatar: "signaling", remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null });
     const webrtcId = makeWebrtcId(session.avatar.webrtc_id, this.avatarAttempt);
     try {
       await peer.connect(webrtcId, this.audioTrackForAvatar(), this.videoTrackForAvatar());
@@ -602,6 +611,25 @@ export class SessionController {
   private handleOacMessage(message: OacMessage): void {
     if (message.kind === "error") this.note(`数字人错误：${message.message}`);
     this.transcript({ type: "oac", message, atMs: Date.now() });
+    if (this.state.portraitRenderer !== "painting_layers") return;
+    if (message.kind === "avatar_text" && message.streamKey) {
+      const cue = this.portraitMotion.update(message.streamKey, message.text, message.mode === "full_text",
+        message.endOfSpeech, Date.now());
+      if (cue !== undefined && cue !== this.state.portraitMotion) this.update({ portraitMotion: cue });
+    }
+    if (message.kind === "chat_signal" && message.signalType === "stream_cancel") this.clearPortraitMotion();
+  }
+
+  private clearPortraitMotion(): void {
+    this.portraitMotion.cancel();
+    if (this.state.portraitMotion) this.update({ portraitMotion: null });
+  }
+
+  fallbackPaintingLayers(): void {
+    if (this.state.portraitRenderer === "painting_layers") {
+      this.clearPortraitMotion();
+      this.update({ portraitRenderer: "painting" });
+    }
   }
 
   // ------------------------------------------------------------------------------------------ user actions
@@ -617,6 +645,7 @@ export class SessionController {
 
   /** Interrupt button: tells the orchestrator (cancels LLM turns) and the avatar (stops speech). */
   interrupt(): void {
+    this.clearPortraitMotion();
     this.channel?.send("control.interrupt", { reason: "user_button" });
     this.peer?.interrupt();
   }

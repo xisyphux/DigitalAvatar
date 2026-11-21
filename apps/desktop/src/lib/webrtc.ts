@@ -93,7 +93,8 @@ export function parseOfferAnswer(status: number, body: string, onPortrait?: Port
   if (typeof record.sdp !== "string" || !record.sdp) throw new AvatarSignalingError("数字人信令缺少 SDP 应答", status);
   onPortrait?.({
     overlay: parsePortraitOverlay(record.portrait_overlay),
-    renderer: record.portrait_renderer === "painting" ? "painting" : undefined,
+    renderer: record.portrait_renderer === "painting" || record.portrait_renderer === "painting_layers"
+      ? record.portrait_renderer : undefined,
   });
   return { type: "answer", sdp: record.sdp };
 }

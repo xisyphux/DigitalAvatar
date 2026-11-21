@@ -9,7 +9,9 @@ Why proxy instead of letting clients hit OAC directly?
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import struct
 from dataclasses import dataclass
 from typing import Any, Literal, Self
 
@@ -20,7 +22,7 @@ PORTRAIT_CONTENT_TYPES = frozenset({"image/jpeg", "image/png"})
 MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
 PortraitFraming = Literal["auto", "manual"]
 PortraitLayout = Literal["full", "overlay", "scene"]
-PortraitRenderer = Literal["flashhead", "painting"]
+PortraitRenderer = Literal["flashhead", "painting", "painting_layers"]
 
 
 @dataclass(frozen=True)
@@ -76,11 +78,31 @@ class _PortraitScene(_PortraitOverlay):
 class _PortraitSceneResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     portrait_overlay: _PortraitScene | None
-    portrait_renderer: Literal["painting"] | None = None
+    portrait_renderer: Literal["painting", "painting_layers"] | None = None
+
+
+class _PaintingLayers(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    atlas: str = Field(min_length=44, max_length=512 * 1024, pattern=r"^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$")
+    width: int = Field(ge=32, le=768)
+    height: int = Field(ge=32, le=768)
+    pivot_x: float = Field(gt=0, lt=1)
+    pivot_y: float = Field(gt=0, lt=1)
+    shoulder_y: float = Field(gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def check_atlas_header(self) -> Self:
+        header = base64.b64decode(self.atlas[:44], validate=True)
+        if (len(header) < 29 or header[12:16] != b"IHDR"
+                or struct.unpack(">II", header[16:24]) != (2 * self.width, self.height)
+                or header[24:26] != b"\x08\x02"):
+            raise ValueError("invalid portrait layer atlas dimensions or pixel format")
+        return self
 
 
 class _PaintingPortraitScene(_PortraitScene):
     regions: list[_NormalizedRect] = Field(default_factory=list, min_length=1, max_length=3)
+    layers: _PaintingLayers | None = None
 
 
 class _PaintingSceneResponse(_PortraitSceneResponse):
@@ -88,8 +110,13 @@ class _PaintingSceneResponse(_PortraitSceneResponse):
 
     @model_validator(mode="after")
     def require_renderer_for_regions(self) -> Self:
-        if self.portrait_overlay and self.portrait_overlay.regions and self.portrait_renderer != "painting":
+        overlay = self.portrait_overlay
+        if overlay and overlay.regions and self.portrait_renderer is None:
             raise ValueError("portrait regions require painting renderer acknowledgment")
+        has_layers = bool(overlay and overlay.layers)
+        if ((self.portrait_renderer == "painting_layers") != has_layers
+                or (overlay and overlay.layers and not overlay.regions)):
+            raise ValueError("layered renderer requires motion patches and a matching atlas")
         return self
 
 
@@ -160,7 +187,7 @@ class OacSignalingClient:
         if portrait.layout == "scene" and portrait.face_region is not None:
             region = portrait.face_region
             params["face_region"] = f"{region.x},{region.y},{region.width},{region.height}"
-        if portrait.renderer == "painting":
+        if portrait.renderer != "flashhead":
             params["renderer"] = portrait.renderer
         try:
             response = await self._client.put(
@@ -186,7 +213,7 @@ class OacSignalingClient:
                 response_model: type[_PortraitOverlayResponse | _PortraitSceneResponse]
                 if portrait.layout == "overlay":
                     response_model = _PortraitOverlayResponse
-                elif portrait.renderer == "painting":
+                elif portrait.renderer != "flashhead":
                     response_model = _PaintingSceneResponse
                 else:
                     response_model = _PortraitSceneResponse
@@ -194,6 +221,9 @@ class OacSignalingClient:
                     overlay = response_model.model_validate_json(response.content, strict=True)
                 except ValidationError as exc:
                     raise AvatarEngineError("INVALID_PORTRAIT_OVERLAY_RESPONSE") from exc
+                if (isinstance(overlay, _PortraitSceneResponse) and overlay.portrait_renderer == "painting_layers"
+                        and portrait.renderer != "painting_layers"):
+                    raise AvatarEngineError("INVALID_PORTRAIT_OVERLAY_RESPONSE")
             elif response.status_code != 204:
                 raise AvatarEngineError("PORTRAIT_ENGINE_UNREACHABLE")
 
@@ -205,8 +235,8 @@ class OacSignalingClient:
                 if result.get("type") != "answer" or not isinstance(sdp, str) or not sdp:
                     raise AvatarEngineError("avatar engine returned invalid SDP answer")
                 result.update(overlay.model_dump(exclude={"portrait_renderer"}, exclude_unset=True))
-                if portrait.renderer == "painting" and isinstance(overlay, _PortraitSceneResponse):
-                    if overlay.portrait_renderer == "painting":
+                if portrait.renderer != "flashhead" and isinstance(overlay, _PortraitSceneResponse):
+                    if overlay.portrait_renderer is not None:
                         result["portrait_renderer"] = overlay.portrait_renderer
                     else:
                         # A scene-capable old engine may have ignored the renderer parameter.
