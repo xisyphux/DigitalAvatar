@@ -136,7 +136,9 @@ DA_MAX_SESSIONS=1
 
 FlashHead Lite 已在 Ubuntu 单张 RTX 5090 的隔离容器中通过 WebRTC 语音、打断和重新建会话测试。Mac 独立客户端与真实麦克风需复测。模型和照片的许可见[许可证清单](licenses.md)，数据和测试方法见[单图形象基准](benchmarks/container-stack.md#flashhead-lite-单图形象)。
 
-**相册「整图渲染」默认使用 Ditto。** Ditto 在 FlashHead 镜像和进程内运行，由音频驱动头部、口型和眨眼。合成时移动原照片的像素，只有张嘴后露出的口腔等原图没有的内容取自模型渲染。视频按照片原始比例输出，长边最多 1024 像素，背景与身体保持原图像素。首次使用前运行 `scripts/oac_setup_ditto.sh`，它按 `third_party/LOCK.json` 拉取锁定的代码，下载并校验约 2.3 GB 权重，然后用 `--build` 重建 OAC。若要退回 FlashHead 整幅重绘，在 `deploy/.env` 设置 `DA_WHOLE_SCENE_RENDERER=flashhead` 后重启 `oac`。OAC 启动时会用 `DA_FLASHHEAD_PHOTO` 预热 Ditto，约增加 25 秒。日志出现 `Ditto portrait status=ready` 表示该照片走 Ditto。照片中没有可用人脸或 Ditto 加载失败时，自动回退 FlashHead 整图画布。Ditto 随附的两个人脸模型仅限非商业研究，商用前见[许可证清单](licenses.md)。测试数据见[Ditto 整图出画](benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)。
+**相册「整图渲染」默认使用 Ditto。** Ditto 在 FlashHead 镜像和进程内运行，由音频驱动头部、口型和眨眼。合成时移动原照片的像素，只有张嘴后露出的口腔等原图没有的内容取自模型渲染。视频按照片原始比例输出，长边最多 1024 像素，背景与身体保持原图像素。首次使用前运行 `scripts/oac_setup_ditto.sh`，它按 `third_party/LOCK.json` 拉取锁定的代码，下载并校验约 2.3 GB 权重，然后用 `--build` 重建 OAC。若要退回 FlashHead 整幅重绘，在 `deploy/.env` 设置 `DA_WHOLE_SCENE_RENDERER=flashhead` 后重启 `oac`。OAC 启动时会用 `DA_FLASHHEAD_PHOTO` 预热 Ditto，约增加 25 秒。日志出现 `Ditto portrait status=ready` 表示该照片走 Ditto。照片中没有可用人脸或 Ditto 加载失败时，自动回退 FlashHead 整图画布。
+
+同一脚本还会准备动物照片所需的 LivePortrait 动物模型、X-Pose 和 COCO 物体检测器，约 1 GB。注册照片时依次判断：人脸经 InsightFace 和 MediaPipe 人脸网格确认，并且不位于没有人物框的动物框内，判为人；否则若检测到哺乳动物，并且 X-Pose 关键点是足够大的正脸，判为动物，由 LivePortrait 动物网络渲染；其余照片回退。日志中的 `subject=human`、`subject=animal label=…` 或 `status=no_subject reason=…` 记录判定结果。要关闭动物路由，在生成的 OAC 配置中将 `ditto_animals` 设为 `false`。X-Pose 仅限非商业科研，见[许可证清单](licenses.md)。Ditto 随附的两个人脸模型仅限非商业研究，商用前见[许可证清单](licenses.md)。测试数据见[Ditto 整图出画](benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)。
 
 **桌面相册的照片角色**由这个引擎提供。保留 `DA_FLASHHEAD_PHOTO` 作为服务端默认形象。升级时重建编排器和 OAC（`./simple_run.py restart --build`），再更新桌面端。之后可从相册直接选择其他人物发起通话，每次通话可以使用不同的照片。照片角色仍使用单 GPU、单会话配置。普通相册与照片轮播只依赖桌面端。
 

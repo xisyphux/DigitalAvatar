@@ -7,6 +7,9 @@
 !third_party/OpenAvatarChat/src/**
 !third_party/ditto-talkinghead/LICENSE
 !third_party/ditto-talkinghead/core/**
+!third_party/liveportrait/LICENSE
+!third_party/liveportrait/src/modules/**
+!third_party/liveportrait/src/utils/**
 !services/avatar-adapter/oac_handlers/**
 # Large / runtime data is bind-mounted, never baked in.
 third_party/OpenAvatarChat/src/handlers/avatar/liteavatar/algo/liteavatar/weights

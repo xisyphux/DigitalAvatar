@@ -90,9 +90,13 @@ PY
       if [[ "$whole_scene" == ditto ]]; then
         setup_script="$setup_script and scripts/oac_setup_ditto.sh"
         weights+=("$OAC/models/ditto-talkinghead/ditto_pytorch/models/decoder.pth"
-                  "$OAC/models/ditto-talkinghead/ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx")
+                  "$OAC/models/ditto-talkinghead/ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx"
+                  "$OAC/models/liveportrait-animals/base_models_v1.1/spade_generator.pth"
+                  "$OAC/models/liveportrait-animals/xpose.pth"
+                  "$OAC/models/liveportrait-animals/efficientdet_lite2.tflite")
         if [[ "$build" == true ]]; then
-          weights+=("$ROOT/third_party/ditto-talkinghead/core/atomic_components/audio2motion.py")
+          weights+=("$ROOT/third_party/ditto-talkinghead/core/atomic_components/audio2motion.py"
+                    "$ROOT/third_party/liveportrait/src/utils/animal_landmark_runner.py")
         fi
       fi
       if [[ "$build" == true ]]; then

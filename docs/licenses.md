@@ -38,6 +38,10 @@
 | FlashHead Lite DiT、LTX VAE 与 wav2vec2 | [FlashHead 组件许可](https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B#component-licenses) | DiT 和 wav2vec2 为 Apache-2.0，LTX VAE 为 Open‑RAIL‑M | 官方示例图用于本机验证。部署自定义照片需获得肖像授权，分发前核查各组件条款 |
 | MediaPipe `.task` 模型 | Google | Apache-2.0（以模型卡为准） | 客户端运行时下载 |
 | Ditto 代码（`antgroup/ditto-talkinghead` `c3e47ee`） | GitHub | Apache-2.0 | 仅 `core/` 推理模块进入 FlashHead 镜像 |
+| LivePortrait 代码（`KlingAIResearch/LivePortrait` `9b294b3`） | GitHub | MIT | 仅 `src/modules`、`src/utils` 进入 FlashHead 镜像，用于动物照片 |
+| LivePortrait 动物模型 v1.1（`KlingTeam/LivePortrait` `82a4fa6`） | Hugging Face | 模型卡标注 MIT | 已下载（约 0.5 GB） |
+| X-Pose 动物关键点（`xpose.pth` 及 LivePortrait 内置的 X-Pose 代码） | IDEA Research | **仅限非商业科研**（[LivePortrait 说明](https://github.com/KlingAIResearch/LivePortrait/blob/main/assets/docs/changelog/2024-08-02.md)） | 已下载（约 0.4 GB），仅用于本机研发验证。商用前须替换动物面部检测器 |
+| MediaPipe EfficientDet-Lite2 物体检测（COCO） | Google | Apache-2.0 | 已下载（23 MB），用于区分人和动物 |
 | Ditto PyTorch 权重（`digital-avatar/ditto-talkinghead` `e4a2f60`） | Hugging Face | **模型卡未声明许可**。其中人脸检测 `det_10g.onnx` 与关键点 `2d106det.onnx` 来自 InsightFace，[官方声明](https://github.com/deepinsight/insightface#license)仅限非商业研究；运动与渲染网络基于 LivePortrait | 已下载（约 2.3 GB），仅用于本机研发验证。商用前须替换这两个人脸模型并取得权重授权 |
 | 本地 LLM（可选） | — | 视所选模型 | 未下载 |
 

@@ -97,7 +97,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # used; its Cython blend helper and TensorRT paths are never imported. Weights come from the models mount.
 COPY third_party/ditto-talkinghead/core /opt/ditto/core
 COPY third_party/ditto-talkinghead/LICENSE /opt/ditto/LICENSE
-RUN /opt/oac/.venv/bin/python -m compileall -q /opt/ditto/core
+# Animal routing: LivePortrait's X-Pose keypoints and crop helper. The added __init__.py makes this `src` a
+# regular package so it wins over OpenAvatarChat's `src` during the isolated import in da_bridge.ditto_animals.
+COPY third_party/liveportrait/src/modules /opt/liveportrait/src/modules
+COPY third_party/liveportrait/src/utils /opt/liveportrait/src/utils
+COPY third_party/liveportrait/LICENSE /opt/liveportrait/LICENSE
+RUN touch /opt/liveportrait/src/__init__.py \
+ && /opt/oac/.venv/bin/python -m compileall -q /opt/ditto/core /opt/liveportrait/src
 LABEL org.opencontainers.image.description="OpenAvatarChat (FlashHead Lite route) for DigitalAvatar"
 USER oac
 

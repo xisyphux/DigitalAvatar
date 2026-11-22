@@ -26,7 +26,7 @@ from loguru import logger
 from PIL import Image
 from pydantic import Field
 
-from da_bridge.ditto_portrait import HOP_SAMPLES, DittoPortrait, DittoRuntime
+from da_bridge.ditto_portrait import HOP_SAMPLES, AnimalAssets, DittoPortrait, DittoRuntime
 from da_bridge.ditto_processor import DittoProcessor
 from da_bridge.painting_portrait import PaintingPortrait
 from da_bridge.painting_processor import PaintingProcessor
@@ -65,6 +65,11 @@ class FlashHeadSessionPortraitConfig(FlashHeadConfig):
     )
     ditto_source_dir: str = Field(default="/opt/ditto", description="Pinned ditto-talkinghead checkout.")
     ditto_model_dir: str = Field(default="models/ditto-talkinghead", description="Ditto cfg and PyTorch weights.")
+    ditto_animals: bool = Field(default=True,
+                                description="Route frontal mammal faces to LivePortrait animal networks.")
+    ditto_liveportrait_dir: str = Field(default="/opt/liveportrait", description="LivePortrait X-Pose and crop code.")
+    ditto_animal_model_dir: str = Field(default="models/liveportrait-animals",
+                                        description="Animal v1.1 weights, xpose.pth and the COCO detector.")
 
 
 class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
@@ -90,12 +95,21 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
 
     @staticmethod
     def _load_ditto(config: FlashHeadSessionPortraitConfig) -> DittoRuntime | None:
-        model_dir = Path(config.ditto_model_dir)
-        if not model_dir.is_absolute():
-            model_dir = Path(os.getcwd()) / model_dir
+        model_dir, animal_dir = (Path(d) if Path(d).is_absolute() else Path(os.getcwd()) / d
+                                 for d in (config.ditto_model_dir, config.ditto_animal_model_dir))
+        assets = (AnimalAssets(Path(config.ditto_liveportrait_dir), animal_dir / "base_models_v1.1",
+                               animal_dir / "xpose.pth", animal_dir / "efficientdet_lite2.tflite")
+                  if config.ditto_animals else None)
         try:
-            runtime = DittoRuntime(config.ditto_source_dir, model_dir)
-            # The first registration and audio hop initialise ONNX Runtime and cuDNN (~25 s); pay that here.
+            try:
+                runtime = DittoRuntime(config.ditto_source_dir, model_dir, animals=assets)
+            except Exception:
+                if assets is None:
+                    raise
+                logger.exception("Ditto animal routing unavailable; whole photos use the person renderer only")
+                runtime = DittoRuntime(config.ditto_source_dir, model_dir)
+            # First registrations and audio hops initialise ONNX Runtime, X-Pose and cuDNN (~50 s); pay that here.
+            runtime.warm_animals()
             if config.cond_image_path:
                 with Image.open(config.cond_image_path) as photo:
                     portrait = runtime.prepare(photo)

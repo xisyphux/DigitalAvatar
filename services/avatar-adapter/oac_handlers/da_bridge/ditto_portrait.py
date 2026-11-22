@@ -3,7 +3,8 @@
 Ditto (Apache-2.0) predicts LivePortrait head motion from streaming HuBERT features and renders a
 512 px head crop. The compositor moves the original photo along the optical flow between that render
 and a neutral render, so brushwork, background and body stay pixel-exact. Only content the photo does
-not contain (an open mouth, closing eyelids) comes from the render.
+not contain (an open mouth, closing eyelids) comes from the render. With ``AnimalAssets``, frontal cat and
+dog faces (and similar mammals) are rendered by LivePortrait's animal networks from the same motion.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import cv2
 import numpy as np
 from loguru import logger
 from PIL import Image
+
+from da_bridge.portrait_subject import MAMMAL_LABELS, FaceCandidate, SubjectDecision, decide, is_person
 
 if TYPE_CHECKING:
     from da_bridge.flashhead_portrait_framing import WholeScene
@@ -45,8 +48,18 @@ _NOSE_TIP, _CHIN = 2, 152
 @dataclass(frozen=True)
 class DittoSettings:
     expression_scale: float = 0.9
+    # Animal faces respond weakly to human expression deltas; LivePortrait's own animal demo multiplies by 1.75.
+    animal_expression_scale: float = 1.5
     sampling_timesteps: int = 10
     overlap_frames: int = 70
+
+
+@dataclass(frozen=True)
+class AnimalAssets:
+    liveportrait_dir: Path
+    weights_dir: Path
+    xpose_weights: Path
+    detector: Path
 
 
 class SourceWarpCompositor:
@@ -78,7 +91,16 @@ class SourceWarpCompositor:
         source_crop = cv2.warpAffine(source_rgb, to_crop, (_CROP, _CROP), flags=cv2.INTER_LINEAR).astype(np.float32)
         # Low-frequency colour the decoder does not reproduce; added back to rendered mouth content.
         self._colour = cv2.GaussianBlur(source_crop - self._neutral, (0, 0), 6)
-        self._mouth = None if mouth_box is None else _mouth_weight(self.box, *mouth_box)
+        self._mouth: np.ndarray | None = None
+        self._mouth_region: tuple[slice, slice] = (slice(0), slice(0))
+        if mouth_box is not None:
+            weight = _mouth_weight(self.box, *mouth_box)
+            rows, cols = np.nonzero(weight[..., 0] > 1e-3)
+            if rows.size:
+                margin = int(np.ceil(3 * detail_sigma)) + 2
+                self._mouth_region = (slice(max(0, rows.min() - margin), rows.max() + margin + 1),
+                                      slice(max(0, cols.min() - margin), cols.max() + margin + 1))
+                self._mouth = weight[self._mouth_region]
 
     def __call__(self, render_rgb: np.ndarray) -> np.ndarray:
         rendered = render_rgb.astype(np.float32)
@@ -106,8 +128,10 @@ class SourceWarpCompositor:
         if self._mouth is not None:
             # Optical flow under-follows wide lip motion; take mouth shape from the render and texture from the photo.
             sigma = self._detail_sigma
-            detail = moved - cv2.GaussianBlur(moved, (0, 0), sigma)
-            moved += (cv2.GaussianBlur(rendered_box, (0, 0), sigma) + detail - moved) * self._mouth
+            region = moved[self._mouth_region]
+            detail = region - cv2.GaussianBlur(region, (0, 0), sigma)
+            shape = cv2.GaussianBlur(rendered_box[self._mouth_region], (0, 0), sigma)
+            region += (shape + detail - region) * self._mouth
         frame = self.source.copy()
         bx0, by0, bx1, by1 = self.box
         frame[by0:by1, bx0:bx1] = np.clip(moved + (rendered_box - moved) * revealed_box, 0, 255).astype(np.uint8)
@@ -151,6 +175,7 @@ class DittoPortrait:
     source: dict[str, Any]
     compositor: SourceWarpCompositor
     size: tuple[int, int]
+    animal: bool = False
 
     @property
     def scene(self) -> WholeScene:
@@ -164,7 +189,7 @@ class DittoPortrait:
 class DittoRuntime:
     """Ditto weights shared by every session. GPU calls from all sessions go through ``lock``."""
 
-    def __init__(self, source_dir: str | Path, model_dir: str | Path, *,
+    def __init__(self, source_dir: str | Path, model_dir: str | Path, *, animals: AnimalAssets | None = None,
                  settings: DittoSettings | None = None, device: str = "cuda") -> None:
         source_dir, model_dir = Path(source_dir), Path(model_dir)
         if str(source_dir) not in sys.path:
@@ -192,56 +217,155 @@ class DittoRuntime:
         self.wav2feat = Wav2Feat(**wav2feat)
         self.audio2motion.lmdm.setup(self.settings.sampling_timesteps)
         self.device = device
-        logger.info("Ditto runtime loaded from {} (timesteps={}, expression={})", model_dir,
-                    self.settings.sampling_timesteps, self.settings.expression_scale)
+        self._crop = {k: self.defaults[k] for k in ("crop_scale", "crop_vx_ratio", "crop_vy_ratio", "crop_flag_do_rot")}
+        self._animal_faces: Any = None
+        self._animal_networks: Any = None
+        self._scene_objects: Any = None
+        if animals is not None:
+            from da_bridge.ditto_animals import AnimalFaces, AnimalNetworks, SceneObjects
 
-    def render(self, f_s: Any, x_s: np.ndarray, x_d: np.ndarray) -> np.ndarray:
+            self._animal_faces = AnimalFaces(animals.liveportrait_dir, animals.xpose_weights, device)
+            self._animal_networks = AnimalNetworks(animals.weights_dir, device)
+            self._scene_objects = SceneObjects(animals.detector)
+        logger.info("Ditto runtime loaded from {} (timesteps={}, expression={}, animals={})", model_dir,
+                    self.settings.sampling_timesteps, self.settings.expression_scale, animals is not None)
+
+    @property
+    def animals(self) -> bool:
+        return self._animal_networks is not None
+
+    def warm_animals(self) -> None:
+        if not self.animals:
+            return
+        from core.atomic_components.motion_stitch import transform_keypoint
+
+        blank = np.full((512, 512, 3), 127, np.uint8)
+        bchw = np.full((1, 3, 256, 256), 0.5, np.float32)
+        with self.lock:
+            self._scene_objects(blank)
+            self._animal_faces.keypoints(blank)
+            info = self._animal_networks.motion(bchw)
+            x_s = transform_keypoint(info)
+            self.render(self._torch.from_numpy(self._animal_networks.appearance(bchw)).to(self.device), x_s, x_s,
+                        animal=True)
+
+    def render(self, f_s: Any, x_s: np.ndarray, x_d: np.ndarray, *, animal: bool = False) -> np.ndarray:
         torch = self._torch
+        warp, decode = ((self._animal_networks.warp, self._animal_networks.decode) if animal
+                        else (self._warp, self._decode))
         with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
-            image = self._decode(self._warp(f_s, torch.from_numpy(x_s).to(self.device),
-                                            torch.from_numpy(x_d).to(self.device)))
+            image = decode(warp(f_s, torch.from_numpy(x_s).to(self.device), torch.from_numpy(x_d).to(self.device)))
         return (image[0].permute(1, 2, 0).clamp(0, 1) * 255).to(torch.uint8).cpu().numpy()
 
     def prepare(self, image: Image.Image) -> DittoPortrait | None:
-        """Register a photo; ``None`` when no face is usable for Ditto."""
-        from core.atomic_components.motion_stitch import transform_keypoint
-
+        """Register a photo; ``None`` when it shows neither a person nor a usable frontal mammal face."""
         image = image.convert("RGB")
         image.thumbnail((_MAX_SIDE, _MAX_SIDE), Image.Resampling.LANCZOS)
-        rgb = np.asarray(image)
-        crop = {k: self.defaults[k] for k in ("crop_scale", "crop_vx_ratio", "crop_vy_ratio", "crop_flag_do_rot")}
+        rgb = np.ascontiguousarray(np.asarray(image))
+        if not self.animals:
+            return self._prepare_person(rgb)
+        with self.lock:
+            decision, keypoints = self._classify(rgb)
+        if decision.subject == "human":
+            return self._prepare_person(rgb)
+        if decision.subject == "animal" and keypoints is not None:
+            return self._prepare_animal(rgb, keypoints, decision.label)
+        logger.info("Ditto portrait status=no_subject input={}x{} reason={} label={}", *image.size,
+                    decision.reason, decision.label)
+        return None
+
+    def _classify(self, rgb: np.ndarray) -> tuple[SubjectDecision, np.ndarray | None]:
+        detections, _ = self.source2info.insightface_det(rgb)
+        face = None
+        if len(detections):
+            x1, y1, x2, y2, score = (float(v) for v in detections[int(np.argmax(detections[:, 4]))][:5])
+            face = FaceCandidate(score, (x1, y1, x2, y2), _face_mesh_confirms(rgb, (x1, y1, x2, y2)))
+        objects = self._scene_objects(rgb)
+        keypoints = None
+        if not is_person(face, objects) and any(o.label in MAMMAL_LABELS for o in objects):
+            keypoints = self._animal_faces.keypoints(rgb)
+        return decide(face, objects, keypoints), keypoints
+
+    def _prepare_person(self, rgb: np.ndarray) -> DittoPortrait | None:
+        from core.atomic_components.motion_stitch import transform_keypoint
+
+        height, width = rgb.shape[:2]
+        crop = self._crop
         with self.lock:
             try:
                 info = self.source2info(rgb, None, **crop)
             except (AttributeError, TypeError, IndexError, ValueError, cv2.error) as exc:
-                logger.info("Ditto portrait status=no_face input={}x{} ({})", *image.size, type(exc).__name__)
+                logger.info("Ditto portrait status=no_face input={}x{} ({})", width, height, type(exc).__name__)
                 return None
             if info is None:
-                logger.info("Ditto portrait status=no_face input={}x{}", *image.size)
+                logger.info("Ditto portrait status=no_face input={}x{}", width, height)
                 return None
             f_s = self._torch.from_numpy(info["f_s"]).to(self.device)
             x_s = transform_keypoint(info["x_s_info"])
             neutral = self.render(f_s, x_s, x_s)
         crop_to_source = np.asarray(info["M_c2o"], dtype=np.float64)
-        rgb, crop_to_source = _limit_head_box(rgb, crop_to_source)
-        height, width = rgb.shape[0] - rgb.shape[0] % 2, rgb.shape[1] - rgb.shape[1] % 2
-        rgb = np.ascontiguousarray(rgb[:height, :width])
+        rgb, crop_to_source, _ = _limit_head_box(rgb, crop_to_source)
+        rgb = _even(rgb)
         compositor = SourceWarpCompositor(rgb, crop_to_source, neutral, _mouth_landmarks(rgb))
         source = {
             "x_s_info": info["x_s_info"], "f_s": f_s, "eye_open": info["eye_open"], "eye_ball": info["eye_ball"],
             "sc": info["x_s_info"]["kp"].flatten(),
         }
-        logger.info("Ditto portrait status=ready output={}x{} head_box={}", width, height, compositor.box)
-        return DittoPortrait(self, source, compositor, (width, height))
+        logger.info("Ditto portrait status=ready subject=human output={}x{} head_box={}", rgb.shape[1], rgb.shape[0],
+                    compositor.box)
+        return DittoPortrait(self, source, compositor, (rgb.shape[1], rgb.shape[0]))
+
+    def _prepare_animal(self, rgb: np.ndarray, keypoints: np.ndarray, label: str | None) -> DittoPortrait:
+        from core.atomic_components.motion_stitch import transform_keypoint
+
+        networks = self._animal_networks
+        crop = self._animal_faces.crop(rgb, keypoints, scale=self._crop["crop_scale"],
+                                       vx_ratio=self._crop["crop_vx_ratio"], vy_ratio=self._crop["crop_vy_ratio"],
+                                       flag_do_rot=self._crop["crop_flag_do_rot"])
+        small = cv2.resize(crop["img_crop"], (256, 256), interpolation=cv2.INTER_AREA)
+        bchw = (small.astype(np.float32) / 255.0)[None].transpose(0, 3, 1, 2)
+        with self.lock:
+            x_s_info = networks.motion(bchw)
+            f_s = self._torch.from_numpy(networks.appearance(bchw)).to(self.device)
+            x_s = transform_keypoint(x_s_info)
+            neutral = self.render(f_s, x_s, x_s, animal=True)
+        rgb, crop_to_source, scale = _limit_head_box(rgb, np.asarray(crop["M_c2o"], dtype=np.float64))
+        rgb = _even(rgb)
+        points = keypoints * scale
+        nose, lower_lip = points[4], points[8]
+        mouth = (points[5], points[6], nose, lower_lip + (lower_lip - nose) * 0.6)
+        compositor = SourceWarpCompositor(rgb, crop_to_source, neutral, mouth)
+        # Ditto conditions motion on its canonical character, so the source eye state is never read.
+        source = {"x_s_info": x_s_info, "f_s": f_s, "eye_open": np.zeros((1, 2), np.float32),
+                  "eye_ball": np.zeros((1, 6), np.float32), "sc": x_s_info["kp"].flatten()}
+        logger.info("Ditto portrait status=ready subject=animal label={} output={}x{} head_box={}", label,
+                    rgb.shape[1], rgb.shape[0], compositor.box)
+        return DittoPortrait(self, source, compositor, (rgb.shape[1], rgb.shape[0]), animal=True)
 
 
-def _limit_head_box(rgb: np.ndarray, crop_to_source: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _face_mesh_confirms(rgb: np.ndarray, box: tuple[float, float, float, float]) -> bool:
+    from mediapipe.python.solutions.face_mesh import FaceMesh
+
+    x1, y1, x2, y2 = box
+    cx, cy, side = (x1 + x2) / 2, (y1 + y2) / 2, max(x2 - x1, y2 - y1) * 1.8
+    crop = rgb[int(max(0, cy - side / 2)):int(cy + side / 2), int(max(0, cx - side / 2)):int(cx + side / 2)]
+    if crop.size == 0:
+        return False
+    with FaceMesh(static_image_mode=True, max_num_faces=1, min_detection_confidence=0.5) as mesh:
+        return mesh.process(np.ascontiguousarray(crop)).multi_face_landmarks is not None
+
+
+def _even(rgb: np.ndarray) -> np.ndarray:
+    return np.ascontiguousarray(rgb[:rgb.shape[0] - rgb.shape[0] % 2, :rgb.shape[1] - rgb.shape[1] % 2])
+
+
+def _limit_head_box(rgb: np.ndarray, crop_to_source: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     side = _CROP * float(np.hypot(crop_to_source[0, 0], crop_to_source[1, 0]))
     if side <= _MAX_BOX_SIDE:
-        return rgb, crop_to_source
+        return rgb, crop_to_source, 1.0
     scale = _MAX_BOX_SIDE / side
     small = cv2.resize(rgb, (round(rgb.shape[1] * scale), round(rgb.shape[0] * scale)), interpolation=cv2.INTER_AREA)
-    return small, np.diag([scale, scale, 1.0]) @ crop_to_source
+    return small, np.diag([scale, scale, 1.0]) @ crop_to_source, scale
 
 
 class DittoSession:
@@ -274,11 +398,13 @@ class DittoSession:
                            v_min_max_for_clip=defaults["v_min_max_for_clip"], smo_k_d=defaults["smo_k_d"])
         self._stitch = MotionStitch.__new__(MotionStitch)
         self._stitch.stitch_net = runtime.stitch.stitch_net
-        scale = settings.expression_scale
+        self._animal = portrait.animal
+        scale = settings.animal_expression_scale if portrait.animal else settings.expression_scale
+        # LivePortrait never trained its stitching network on animals.
         self._stitch.setup(N_d=-1, use_d_keys={"exp": scale, "pitch": 1, "yaw": 1, "roll": 1, "t": 1},
                            relative_d=True, drive_eye=True, delta_eye_arr=defaults["delta_eye_arr"],
                            delta_eye_open_n=0, fade_out_keys=defaults["fade_out_keys"], fade_type="",
-                           flag_stitching=True, is_image_flag=True, x_s_info=self._x_s_info, d0=None,
+                           flag_stitching=not portrait.animal, is_image_flag=True, x_s_info=self._x_s_info, d0=None,
                            ch_info=defaults["ch_info"], overall_ctrl_info={})
         self._stitch.set_Nd(-1)
 
@@ -342,4 +468,4 @@ class DittoSession:
         controls = {"vad_alpha": mouth} if mouth < 1 else {}
         x_s, x_d = self._stitch(self._x_s_info, copy.deepcopy(motion), **controls)
         with self.runtime.lock:
-            return self.runtime.render(self._f_s, x_s, x_d)
+            return self.runtime.render(self._f_s, x_s, x_d, animal=self._animal)

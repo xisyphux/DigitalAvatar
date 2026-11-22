@@ -70,5 +70,30 @@
         "ditto_pytorch/models/warp_network.pth": "2f61a6f265fe344f14132364859a78bdbbc2068577170693da57fb96d636e282"
       }
     }
+  },
+  "LivePortraitAnimals": {
+    "url": "https://github.com/KlingAIResearch/LivePortrait.git",
+    "commit": "9b294b3d0536135442ea73cb01e6cb3ca7029dd3",
+    "path": "third_party/liveportrait",
+    "license": "MIT (code). X-Pose (src/utils/dependencies/XPose and xpose.pth) is for non-commercial research only.",
+    "directory": "third_party/OpenAvatarChat/models/liveportrait-animals",
+    "model": {
+      "repo": "KlingTeam/LivePortrait",
+      "revision": "82a4fa6735ca58432b6ce39301b4b9ee066dea47",
+      "license": "MIT (model card)",
+      "files": {
+        "liveportrait_animals/base_models_v1.1/appearance_feature_extractor.pth": "7e320d545579caa83c7b094cef8b7b43fe92a2e410c219ffa97b08be549f45bf",
+        "liveportrait_animals/base_models_v1.1/motion_extractor.pth": "827d0ea4c56ff252dba50feece3bc62ced365ecae5edb86db07eb71b2f39a696",
+        "liveportrait_animals/base_models_v1.1/spade_generator.pth": "6ac31a9b608f3920ec41a402b1c4e29d22007dafd79a855f204aae9307039445",
+        "liveportrait_animals/base_models_v1.1/warping_module.pth": "7dfd251dc6b3a1baefebfc658f5bb2a2c565649cdb9aa75032591e824a0bfcee",
+        "liveportrait_animals/xpose.pth": "bf58e5a3c4a3a017198edc69e33f89c9a37adc856fe6b1776059b2d4a524a7dd"
+      }
+    },
+    "detector": {
+      "filename": "efficientdet_lite2.tflite",
+      "url": "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float32/1/efficientdet_lite2.tflite",
+      "license": "Apache-2.0",
+      "sha256": "ad2abbf2b4e10585e15176fd7b5ef03c28dda959ae26fc142549fdd1814db91d"
+    }
   }
 }
