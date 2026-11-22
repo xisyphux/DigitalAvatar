@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from da_bridge import ditto_processor
 from da_bridge.ditto_portrait import HOP_FRAMES, SAMPLES_PER_FRAME, SourceWarpCompositor
 from da_bridge.ditto_processor import DittoProcessor
 from handlers.avatar.flashhead.flashhead_processor import FlashHeadProcessorCallbacks
@@ -138,6 +139,7 @@ def test_idle_then_speech_keeps_frames_and_audio_paired_and_ends_once():
         _wait(lambda: len(frames) >= 10)
         assert all(not audio.any() and video == 0 for video, audio in frames)
         wave, original = _speech(30)
+        arrived = len(frames)
         processor.add_audio(wave[:9000], original[:13500], "reply-1", False)
         processor.add_audio(wave[9000:], original[13500:], "reply-1", True)
         _wait(lambda: ended == ["reply-1"])
@@ -146,11 +148,40 @@ def test_idle_then_speech_keeps_frames_and_audio_paired_and_ends_once():
         processor.stop()
     speaking = [i for i, (_, audio) in enumerate(frames) if audio.any()]
     assert len(speaking) == 30 and speaking == list(range(speaking[0], speaking[0] + 30))
+    assert speaking[0] - arrived <= _FakeSession.latency + ditto_processor._IDLE_KEEP + 2
     assert all(frames[i][0] == 100 for i in speaking)
     assert all(video == 0 for i, (video, _) in enumerate(frames) if i not in speaking)
     np.testing.assert_array_equal(np.concatenate([frames[i][1] for i in speaking]), original)
     assert all(len(audio) == _OUTPUT_PER_FRAME for _, audio in frames)
     assert processor.underruns <= 2
+
+
+def test_reply_start_skips_surplus_idle_frames_but_keeps_enough_to_render_the_next_hop():
+    processor, _, _, _ = _processor()
+    frame = np.zeros((4, 4, 3), np.uint8)
+    for _ in range(ditto_processor._READY_LIMIT - 1):
+        processor._ready.put_nowait((ditto_processor._Slot(np.zeros(960, np.float32), None, 0, False), frame))
+    processor._ready.put_nowait((ditto_processor._Slot(np.ones(960, np.float32), "late", 0, False), frame))
+    processor._drop_idle_ahead()
+    kept = [processor._ready.get_nowait()[0].speech_id for _ in range(processor._ready.qsize())]
+    assert kept == [None] * ditto_processor._IDLE_KEEP + ["late"]
+
+
+def test_streamed_tts_pieces_smaller_than_a_hop_play_without_silent_gaps():
+    processor, _, frames, ended = _processor()
+    processor.start()
+    try:
+        _wait(lambda: len(frames) >= 8)
+        wave, original = _speech(30)
+        for piece in range(15):  # 2 frames every 10 ms, as Edge TTS streams faster than real time
+            processor.add_audio(wave[piece * 1280:(piece + 1) * 1280], original[piece * 1920:(piece + 1) * 1920],
+                                "reply-1", piece == 14)
+            time.sleep(0.01)
+        _wait(lambda: ended == ["reply-1"])
+    finally:
+        processor.stop()
+    speaking = [i for i, (_, audio) in enumerate(frames) if audio.any()]
+    assert len(speaking) == 30 and speaking == list(range(speaking[0], speaking[0] + 30))
 
 
 def test_interrupt_mutes_queued_speech_and_eases_the_mouth_closed():

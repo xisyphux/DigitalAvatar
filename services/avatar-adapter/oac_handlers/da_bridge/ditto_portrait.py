@@ -50,8 +50,10 @@ class DittoSettings:
     expression_scale: float = 0.9
     # Animal faces respond weakly to human expression deltas; LivePortrait's own animal demo multiplies by 1.75.
     animal_expression_scale: float = 1.5
-    sampling_timesteps: int = 10
-    overlap_frames: int = 70
+    # 80-frame motion windows advance by 80 - overlap frames: 5 starts replies ~0.4 s sooner than upstream's 10.
+    # Twice the diffusion calls at 6 steps instead of 10 keep the GPU load (and lip sync) where it was.
+    sampling_timesteps: int = 6
+    overlap_frames: int = 75
 
 
 @dataclass(frozen=True)

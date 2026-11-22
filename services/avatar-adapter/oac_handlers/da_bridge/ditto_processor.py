@@ -22,6 +22,9 @@ _IDLE_AHEAD = 4
 _READY_LIMIT = 6
 # Per-frame step when easing a cancelled reply's mouth back to the photo's expression.
 _MOUTH_EASE = 0.34
+_SPEECH_WAIT_S = 0.12
+# Rendering the next hop takes ~0.1 s; fewer idle frames than this left at a reply start show as a stall.
+_IDLE_KEEP = 3
 _Item = TypeVar("_Item")
 
 
@@ -64,6 +67,7 @@ class DittoProcessor(FlashHeadProcessor):
         self._mouth = 1.0
         self._threads: list[threading.Thread] = []
         self.underruns = 0
+        self._speech_arrived: tuple[str | None, float] | None = None
         idle = cv2.cvtColor(portrait.compositor.source, cv2.COLOR_RGB2BGR)
         self._last_frame = np.ascontiguousarray(idle)
 
@@ -105,6 +109,9 @@ class DittoProcessor(FlashHeadProcessor):
             if self._speech_id != speech_id:
                 self._discard_pending()
                 self._speech_id = speech_id
+                self._speech_arrived = (speech_id, time.monotonic())
+                if not self._speech:
+                    self._drop_idle_ahead()
             self._pending_audio = np.concatenate((self._pending_audio, np.asarray(audio_data_16k).reshape(-1)))
             self._pending_original_audio = np.concatenate((
                 self._pending_original_audio, np.asarray(original_audio).reshape(-1)))
@@ -129,6 +136,19 @@ class DittoProcessor(FlashHeadProcessor):
                 self._frame_index += 1
             self._wake.notify_all()
 
+    def _drop_idle_ahead(self) -> None:
+        """A reply starts: skip surplus rendered idle frames, keeping enough to cover rendering the next hop."""
+        kept = []
+        while True:
+            try:
+                item = self._ready.get_nowait()
+            except Empty:
+                break
+            if item[0].speech_id is not None or len(kept) < _IDLE_KEEP:
+                kept.append(item)
+        for item in kept:
+            self._ready.put_nowait(item)
+
     def _next_hop(self) -> tuple[np.ndarray, list[_Slot]] | None:
         """One hop of speech frames padded with silence; waits while enough idle frames are rendered."""
         with self._wake:
@@ -136,6 +156,15 @@ class DittoProcessor(FlashHeadProcessor):
                 if self._speech or self._ready.qsize() + self._rendered.qsize() < _IDLE_AHEAD:
                     break
                 self._wake.wait(0.02)
+            # Streamed TTS arrives in ~0.1 s pieces, faster than real time: wait for a full hop rather than
+            # padding the middle of a reply with silence.
+            deadline = time.monotonic() + _SPEECH_WAIT_S
+            while (self._speech and len(self._speech) < HOP_FRAMES and not self._speech[-1][1].end_of_speech
+                   and self._speech[-1][1].generation == self._generation and not self._stop_event.is_set()):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._wake.wait(remaining)
             if self._stop_event.is_set():
                 return None
             waves, slots = [], []
@@ -205,6 +234,11 @@ class DittoProcessor(FlashHeadProcessor):
                 self._wake.notify_all()
                 if slot is not None and slot.speech_id is not None and slot.generation != self._generation:
                     slot = _Slot(np.zeros_like(slot.original), None, self._generation, False)
+                arrived = self._speech_arrived
+                if slot is not None and arrived is not None and slot.speech_id == arrived[0]:
+                    self._speech_arrived = None
+                    logger.info("Ditto speech start {:.0f} ms after its first audio (underruns so far {})",
+                                1000 * (time.monotonic() - arrived[1]), self.underruns)
             self._last_frame = frame
             callbacks = self.callbacks
             if callbacks is not None:

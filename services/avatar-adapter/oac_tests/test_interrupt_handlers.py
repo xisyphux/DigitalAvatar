@@ -93,6 +93,59 @@ def test_tts_respects_comma_boundaries_across_stream_chunks(tts_env, monkeypatch
     assert tts_env.submitted == [(10 * len(sentence), False) for sentence in expected] + [(240, True)]
 
 
+def test_tts_speaks_each_replys_opening_clause_early_when_splitting_on_sentences(tts_env, monkeypatch) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    monkeypatch.setattr(h, "_warm_up", lambda: None)
+    h.load(None, tts.TTSInterruptibleConfig(voice=h.voice, persistent_connections=False, split_on_commas=False))
+    h.handle(ctx, _text("text_1", "你好，"), out)
+    h.handle(ctx, _text("text_1", "今天天气"), out)
+    tts_env.idle()
+    assert tts_env.spoken == []  # "你好，" is too short to stand alone
+    h.handle(ctx, _text("text_1", "不错，我们出去走走吧，好吗？还有"), out)
+    tts_env.idle()
+    assert tts_env.spoken == ["你好，今天天气不错，", "我们出去走走吧，好吗？"]
+    h.handle(ctx, _text("text_1", "别的事，", last=True), out)
+    h.handle(ctx, _text("text_2", "好。下一个回答，接着说。", last=True), out)
+    tts_env.idle()
+    assert tts_env.spoken[2:] == ["还有别的事，", "好。", "下一个回答，接着说。"]
+
+
+@pytest.mark.parametrize(("text", "end"), [("嗯，", None), ("嗯，好的，", 5), ("好。", 2), ("Hello, world.", 6)])
+def test_first_clause_needs_five_characters_unless_the_sentence_ends(text, end) -> None:
+    assert tts.first_clause_end(text) == end
+
+
+def test_tts_streams_pooled_audio_in_order_across_sentences(tts_env, monkeypatch) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    release = threading.Event()
+
+    class Pool:
+        def synthesize_stream(self, text, on_audio):
+            if text == "第一句。":
+                on_audio(b"a")
+                assert release.wait(2.0)  # later pieces of this sentence are still on the way
+                on_audio(b"b")
+            else:
+                on_audio(b"c")
+
+    class Decoder:
+        def feed(self, data):
+            samples = {b"a": 3000, b"b": 2600, b"c": 2500, None: 1}[data]
+            return np.ones(samples, dtype=np.float32)
+
+    monkeypatch.setattr(tts, "_Mp3Stream", Decoder)
+    h.da_pool = Pool()
+    h.handle(ctx, _text("text_1", "第一句。第二句。", last=True), out)
+    _wait_for(lambda: tts_env.submitted == [(3000, False)])
+    time.sleep(0.1)
+    assert tts_env.submitted == [(3000, False)]  # the second sentence waits for the first to finish
+    release.set()
+    tts_env.idle()
+    # Pieces leave as soon as 0.1 s is decoded; the decoder flush at each sentence end follows separately.
+    assert tts_env.submitted == [(3000, False), (2600, False), (1, False), (2500, False), (1, False), (240, True)]
+    h.da_pool = None
+
+
 def test_tts_sends_configured_voice_rate_and_pitch_without_pool(monkeypatch) -> None:
     handler = tts.HandlerTTSInterruptible()
     calls: list[tuple[str, str, str, str]] = []

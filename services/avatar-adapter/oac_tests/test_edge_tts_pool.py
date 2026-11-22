@@ -130,6 +130,32 @@ def test_pool_retries_a_dead_pooled_connection_once(make_pool) -> None:
     assert len(service.sockets) == 2
 
 
+def test_pool_streams_fragments_and_never_replays_audio_already_delivered(make_pool) -> None:
+    class DiesMidSentence(FakeSocket):
+        def _reply(self, text: str) -> None:
+            super()._reply(text)
+            if text == "二":
+                start, audio, _end = (self.inbox.get_nowait() for _ in range(3))
+                for message in (start, audio, aiohttp.WSMessage(aiohttp.WSMsgType.CLOSED, None, None)):
+                    self.inbox.put_nowait(message)  # the connection drops after the first audio fragment
+
+    class Service(FakeService):
+        async def connect(self) -> FakeSocket:
+            socket = DiesMidSentence(self.delay_s)
+            self.sockets.append(socket)
+            return socket
+
+    service = Service()
+    pool = make_pool(service)
+    pieces: list[bytes] = []
+    pool.synthesize_stream("一", pieces.append)
+    assert pieces == ["一".encode()]
+    with pytest.raises(Exception, match="closed during synthesis"):
+        pool.synthesize_stream("二", pieces.append)
+    assert pieces == ["一".encode(), "二".encode()]
+    assert len(service.sockets) == 1
+
+
 def test_pool_does_not_retry_a_failing_fresh_connection(make_pool) -> None:
     class DeadOnSsml(FakeService):
         async def connect(self) -> FakeSocket:
