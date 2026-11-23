@@ -121,8 +121,13 @@ def split_codex_messages(messages: Sequence[ChatMessage]) -> CodexPrompt:
         history, current = dialog[:-1], dialog[-1][1]
     else:
         history, current = dialog, ""
-    return CodexPrompt(developer="\n\n".join([VOICE_RULES, *persona]), context="\n\n".join(context),
+    return CodexPrompt(developer=codex_developer(persona), context="\n\n".join(context),
                        history=tuple(history), current=current)
+
+
+def codex_developer(persona: Sequence[str]) -> str:
+    """Thread-level instructions for the given persona system prompts."""
+    return "\n\n".join([VOICE_RULES, *persona])
 
 
 def build_codex_prompt(messages: Sequence[ChatMessage]) -> tuple[str, str]:
@@ -337,7 +342,7 @@ class CodexAppServerLLM:
                  workdir: str = "", extra_args: Sequence[str] = (),
                  command: Sequence[str] | None = None, reuse_threads: bool = True,
                  prestart_threads: bool = True, thread_idle_s: float = 600.0,
-                 max_conversations: int = 16) -> None:
+                 max_conversations: int = 16, warm_persona: Sequence[str] | None = None) -> None:
         self._command = list(command) if command else [codex_bin, "app-server"]
         if os.sep in self._command[0] and not os.path.isabs(self._command[0]):
             self._command[0] = os.path.abspath(self._command[0])  # the child runs in the workdir
@@ -353,6 +358,7 @@ class CodexAppServerLLM:
         self._prestart_threads = prestart_threads
         self._thread_idle_s = thread_idle_s
         self._max_conversations = max(1, max_conversations)
+        self._warm_persona = None if warm_persona is None else tuple(warm_persona)
         self._conversations: dict[str, _Conversation] = {}  # insertion order = least recently used first
         self._spare: _Spare | None = None
         self._server: CodexAppServer | None = None
@@ -412,8 +418,16 @@ class CodexAppServerLLM:
             return self._server
 
     async def warmup(self) -> None:
-        """Start the app-server and check the login, so the first user turn does not pay for it."""
-        await self._ready()
+        """Start the app-server and check the login, so the first user turn does not pay for it.
+
+        With ``warm_persona`` it also pre-starts the spare thread for the first conversation: a turn on a
+        just-started thread waits ~2.5 s longer than one on a thread started a few seconds earlier.
+        """
+        server = await self._ready()
+        if self._warm_persona is None or not self._prestart_threads or self._spare is not None:
+            return
+        developer = codex_developer(self._warm_persona)
+        self._spare = _Spare(developer, server, self._spawn(self._start_thread(server, developer)))
 
     def _spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
         task = asyncio.ensure_future(coro)

@@ -57,6 +57,7 @@ default:
         system_prompt: "你是一个友好、简洁的实时数字人助手。用两三句口语化的中文回答，并使用正常的标点符号。"  # rendered
         api_url: "http://127.0.0.1:8100/llm/v1"   # rendered
         request_timeout_s: 30
+        filler_text: "嗯，"            # rendered; spoken while the reply is generated, "" = off
       LiteAvatar:
         # Interrupt-hardened subclass of upstream avatar/liteavatar (flushes in-flight audio).
         module: da_bridge/avatar_handler_liteavatar_interruptible

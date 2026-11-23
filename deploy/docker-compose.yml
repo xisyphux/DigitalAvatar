@@ -71,22 +71,34 @@ services:
     restart: unless-stopped
 
   vllm:
-    # Optional local LLM on GPU1 (OpenAI-compatible). Not started by default; the model is NOT
-    # downloaded by this repo — DA_LOCAL_LLM_MODEL and DA_LOCAL_LLM_API_KEY must be set (see .env.example).
-    # RTX 5090 (sm_120) needs a vLLM build with CUDA 12.8+; not verified in this repository yet.
+    # Optional local LLM (OpenAI-compatible), profile local-llm (COMPOSE_PROFILES=local-llm starts it with
+    # the stack). Weights are NOT downloaded by this repo: pre-fetch DA_LOCAL_LLM_MODEL at DA_LOCAL_LLM_REVISION
+    # into DA_HF_CACHE; the server loads them offline. v0.33.0 with Qwen3-32B-AWQ verified on an RTX 5090
+    # (sm_120), see docs/benchmarks/container-stack.md.
     profiles: ["local-llm"]
-    image: ${DA_VLLM_IMAGE:-vllm/vllm-openai:latest}
+    image: ${DA_VLLM_IMAGE:-vllm/vllm-openai:v0.33.0}
     network_mode: host
     ipc: host
+    environment:
+      HF_HUB_OFFLINE: "1"
     command:
       - "--model=${DA_LOCAL_LLM_MODEL:-}"
+      - "--revision=${DA_LOCAL_LLM_REVISION:-main}"
+      - "--served-model-name=${DA_LLM_MODEL:-local-llm}"
       - "--host=127.0.0.1"
       - "--port=8000"
       - "--api-key=${DA_LOCAL_LLM_API_KEY:-}"
-      - "--gpu-memory-utilization=0.85"
+      - "--gpu-memory-utilization=${DA_LOCAL_LLM_GPU_UTIL:-0.9}"
       - "--max-model-len=8192"
+      # Qwen3 thinks before answering unless told not to; other chat templates ignore this.
+      - '--default-chat-template-kwargs={"enable_thinking": false}'
     volumes:
       - ${DA_HF_CACHE:-~/.cache/huggingface}:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 300s
     restart: unless-stopped
     deploy:
       resources:

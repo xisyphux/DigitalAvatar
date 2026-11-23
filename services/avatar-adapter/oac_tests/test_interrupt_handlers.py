@@ -119,9 +119,11 @@ def test_first_clause_needs_five_characters_unless_the_sentence_ends(text, end) 
 def test_tts_streams_pooled_audio_in_order_across_sentences(tts_env, monkeypatch) -> None:
     h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
     release = threading.Event()
+    hedges: dict[str, object] = {}
 
     class Pool:
-        def synthesize_stream(self, text, on_audio):
+        def synthesize_stream(self, text, on_audio, *, voice, rate, pitch, hedge_after_s):
+            hedges[text] = hedge_after_s
             if text == "第一句。":
                 on_audio(b"a")
                 assert release.wait(2.0)  # later pieces of this sentence are still on the way
@@ -136,6 +138,7 @@ def test_tts_streams_pooled_audio_in_order_across_sentences(tts_env, monkeypatch
 
     monkeypatch.setattr(tts, "_Mp3Stream", Decoder)
     h.da_pool = Pool()
+    h.hedge_after_s = 0.25
     h.handle(ctx, _text("text_1", "第一句。第二句。", last=True), out)
     _wait_for(lambda: tts_env.submitted == [(3000, False)])
     time.sleep(0.1)
@@ -144,6 +147,7 @@ def test_tts_streams_pooled_audio_in_order_across_sentences(tts_env, monkeypatch
     tts_env.idle()
     # Pieces leave as soon as 0.1 s is decoded; the decoder flush at each sentence end follows separately.
     assert tts_env.submitted == [(3000, False), (2600, False), (1, False), (2500, False), (1, False), (240, True)]
+    assert hedges == {"第一句。": 0.25, "第二句。": None}  # only each reply's opening request is hedged
     h.da_pool = None
 
 
@@ -307,3 +311,27 @@ def test_avatar_follow_up_does_not_cut_new_reply(avatar_env) -> None:
     time.sleep(0.15)
     assert ctx.interrupts == 1
     assert avatar_env.passed == ["audio_1", "audio_2"]
+
+
+def _filler(key: str, text: str) -> SimpleNamespace:
+    data = SimpleNamespace(get_main_data=lambda: text,
+                           get_meta=lambda name, default=None: name == tts.FILLER_META or default)
+    return SimpleNamespace(type=ChatDataType.AVATAR_TEXT, stream_id=SimpleNamespace(stream_key_str=key), data=data,
+                           is_last_data=False)
+
+
+def test_tts_speaks_the_filler_first_and_reuses_its_audio_for_later_replies(tts_env, monkeypatch) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    monkeypatch.setattr(h, "_warm_up", lambda: None)
+    h.load(None, tts.TTSInterruptibleConfig(voice=h.voice, persistent_connections=False, split_on_commas=False))
+    h.handle(ctx, _filler("text_1", "嗯，"), out)
+    tts_env.idle()
+    assert tts_env.spoken == ["嗯，"] and tts_env.submitted == [(20, False)]  # before any reply text arrives
+    h.handle(ctx, _text("text_1", "你好呀朋友，今天想聊点什么？", last=True), out)
+    tts_env.idle()
+    h.handle(ctx, _filler("text_2", "嗯，"), out)
+    h.handle(ctx, _text("text_2", "好的。", last=True), out)
+    tts_env.idle()
+    assert tts_env.spoken.count("嗯，") == 1  # cached per voice after the first synthesis
+    assert "你好呀朋友，" in tts_env.spoken  # the reply's opening clause is still split off
+    assert [samples for samples, _ in tts_env.submitted] == [20, 60, 80, 240, 20, 30, 240]

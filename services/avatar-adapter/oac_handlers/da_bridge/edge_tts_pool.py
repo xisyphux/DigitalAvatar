@@ -124,6 +124,8 @@ class EdgeTTSPool:
         self._tasks: Set["asyncio.Task[None]"] = set()
         self._ssl = ssl.create_default_context(cafile=certifi.where())
         self.connects = 0  # diagnostics/tests: websocket handshakes so far
+        self.hedges = 0  # repeated requests, and how many of them delivered first
+        self.hedge_wins = 0
 
         self._closed = False
         self._loop = asyncio.new_event_loop()
@@ -141,11 +143,13 @@ class EdgeTTSPool:
         return bytes(audio)
 
     def synthesize_stream(self, text: str, on_audio: Callable[[bytes], None], *, voice: Optional[str] = None,
-                          rate: Optional[str] = None, pitch: Optional[str] = None) -> None:
+                          rate: Optional[str] = None, pitch: Optional[str] = None,
+                          hedge_after_s: Optional[float] = None) -> None:
         """Calls ``on_audio`` with each MP3 fragment as it arrives (on the pool thread); blocks until done.
 
         ``voice``, ``rate`` and ``pitch`` override the pool's defaults for this request only; connections are
-        voice-independent, so one pool serves every session's voice.
+        voice-independent, so one pool serves every session's voice. With ``hedge_after_s``, a request that has
+        produced no audio by then is repeated on another connection and the first to deliver audio is kept.
         """
         if self._closed:
             raise EdgeTTSError("edge tts pool is closed")
@@ -153,7 +157,9 @@ class EdgeTTSPool:
         if voice is not None or rate is not None or pitch is not None:
             config = TTSConfig(voice or self._voice, rate or self._rate, "+0%", pitch or self._pitch,
                                "SentenceBoundary")
-        future = asyncio.run_coroutine_threadsafe(self._synthesize(text, on_audio, config), self._loop)
+        work = (self._synthesize(text, on_audio, config) if hedge_after_s is None
+                else self._hedged(text, on_audio, config, hedge_after_s))
+        future = asyncio.run_coroutine_threadsafe(work, self._loop)
         try:
             future.result(timeout=self._request_timeout_s * 2 + 15)
         except concurrent.futures.TimeoutError:
@@ -228,6 +234,49 @@ class EdgeTTSPool:
             self._give_back(conn)
             self._ensure_warm()
             return
+
+    async def _hedged(self, text: str, on_audio: Callable[[bytes], None], config: TTSConfig, delay_s: float) -> None:
+        winner: Optional[int] = None
+        attempts: List["asyncio.Task[None]"] = []
+
+        def deliver_from(index: int) -> Callable[[bytes], None]:
+            def deliver(payload: bytes) -> None:
+                nonlocal winner
+                if winner is None:
+                    winner = index
+                    for other, attempt in enumerate(attempts):
+                        if other != index:
+                            attempt.cancel()  # its connection is mid-request, so it is discarded
+                    if index:
+                        self.hedge_wins += 1
+                        logger.info("DigitalAvatar TTS: hedged edge tts request delivered first")
+                if winner == index:
+                    on_audio(payload)
+            return deliver
+
+        attempts.append(self._loop.create_task(self._synthesize(text, deliver_from(0), config)))
+        try:
+            await asyncio.wait({attempts[0]}, timeout=delay_s)
+            if winner is None and not attempts[0].done():
+                self.hedges += 1
+                attempts.append(self._loop.create_task(self._synthesize(text, deliver_from(1), config)))
+            pending = set(attempts)
+            failure: Optional[BaseException] = None
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for attempt in done:
+                    if attempt.cancelled():
+                        continue
+                    error = attempt.exception()
+                    if error is None or attempts.index(attempt) == winner:
+                        if error is not None:
+                            raise error  # audio already handed out cannot switch to the other attempt
+                        return
+                    failure = failure or error
+            raise failure or EdgeTTSError("hedged synthesis produced no audio")
+        finally:
+            for attempt in attempts:
+                attempt.cancel()
 
     async def _request(self, conn: _Conn, escaped: bytes, on_audio: Callable[[bytes], None],
                        config: TTSConfig) -> None:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from da_avatar_adapter.config_render import (
     AVATAR_ENGINES,
+    DEFAULT_FILLER_TEXT,
     DEFAULT_TEMPLATE,
     DEFAULT_TTS_PITCH,
     DEFAULT_TTS_RATE,
@@ -36,6 +37,8 @@ def _render(args: argparse.Namespace) -> int:
             if env_value not in ("true", "false"):
                 raise ConfigRenderError("DA_TTS_SPLIT_ON_COMMAS must be true or false")
             split_on_commas = env_value == "true"
+        if len(args.filler_text) > 8:
+            raise ConfigRenderError("DA_LLM_FILLER_TEXT must be at most 8 characters")
         options = RenderOptions(
             orchestrator_llm_url=args.llm_url,
             host=args.host,
@@ -53,6 +56,7 @@ def _render(args: argparse.Namespace) -> int:
             tts_pitch=args.pitch,
             tts_split_on_commas=split_on_commas,
             system_prompt=args.system_prompt,
+            filler_text=args.filler_text,
             turn_config=parse_turn_config(os.environ.get("DA_OAC_TURN_CONFIG_JSON")),
             handlers_dir=Path(args.handlers_dir) if args.handlers_dir else OAC_HANDLERS_DIR,
         )
@@ -108,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--split-on-commas", action=argparse.BooleanOptionalAction,
                    help="synthesize each comma-separated clause separately (DA_TTS_SPLIT_ON_COMMAS)")
     r.add_argument("--system-prompt", default=None)
+    r.add_argument("--filler-text", default=os.environ.get("DA_LLM_FILLER_TEXT", DEFAULT_FILLER_TEXT),
+                   help='spoken right after the user finishes, before the reply; "" disables (DA_LLM_FILLER_TEXT)')
     r.add_argument("--cpu", action="store_true", help="run LiteAvatar on CPU")
     r.add_argument("--handlers-dir", default=None,
                    help="bridge handler directory as seen by OAC (e.g. a container mount path)")

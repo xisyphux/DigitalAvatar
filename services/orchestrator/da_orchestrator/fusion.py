@@ -6,6 +6,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from da_protocol.models import Gesture, Pose
 
@@ -106,14 +107,21 @@ class PerceptionState:
         return "；".join(parts)
 
 
+def clock_text(now: datetime) -> str:
+    return f"{now.year}年{now.month}月{now.day}日 星期{'一二三四五六日'[now.weekday()]} {now:%H:%M}"
+
+
 def build_context_message(
     perception_summary: str,
     *,
     vision_note: str | None,
     vision_unavailable_reason: str | None,
+    clock: str | None = None,
 ) -> str | None:
     """Build the extra system message injected before the user turn (None when nothing to add)."""
     lines: list[str] = []
+    if clock:
+        lines.append(f"[当前时间] {clock}")
     if perception_summary:
         lines.append(f"[非语言信号] {perception_summary}。可在合适时自然地回应，但不要逐条复述。")
     if vision_note:

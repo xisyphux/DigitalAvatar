@@ -5,7 +5,10 @@ Differences from upstream ``LLMOpenAICompatible``:
 * every request carries ``X-DA-Session-Id: <OAC session id>`` so the orchestrator can fuse the
   matching client's perception events, resolve trigger tokens and apply interrupts;
 * a longer request timeout, because the orchestrator may perform a consented vision lookup
-  (frame request + VLM) before the first token.
+  (frame request + VLM) before the first token;
+* an optional short filler (``filler_text``, e.g. "嗯，") streamed as soon as the user's turn is complete,
+  marked with the ``da_filler`` meta so TTS speaks it at once. It never enters the chat history, which keeps
+  the orchestrator's Codex thread reuse matching the previous reply.
 
 Everything else (history, streaming into TTS, STREAM_CANCEL handling) is inherited unchanged.
 
@@ -17,15 +20,23 @@ sure only the bridge class is visible at module level.
 from __future__ import annotations
 
 import os
-from typing import Optional
+import re
+from typing import Dict, Optional
 
 import handlers.llm.openai_compatible.llm_handler_openai_compatible as _upstream
+from chat_engine.common.handler_base import HandlerDataInfo
+from chat_engine.contexts.handler_context import HandlerContext
+from chat_engine.data_models.chat_data.chat_data_model import ChatData
+from chat_engine.data_models.chat_data_type import ChatDataType
 from chat_engine.data_models.chat_engine_config_data import ChatEngineConfigModel
+from chat_engine.data_models.chat_stream_config import ChatStreamConfig
+from chat_engine.data_models.runtime_data.data_bundle import DataBundle
 from loguru import logger
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
 SESSION_HEADER = "X-DA-Session-Id"
+FILLER_META = "da_filler"
 
 
 class OrchestratorBridgeLLMConfig(_upstream.LLMConfig):
@@ -35,6 +46,9 @@ class OrchestratorBridgeLLMConfig(_upstream.LLMConfig):
     api_url: str = Field(default="http://127.0.0.1:8100/llm/v1")
     request_timeout_s: float = Field(default=30.0)
     session_header: str = Field(default=SESSION_HEADER)
+    filler_text: str = Field(
+        default="", max_length=8,
+        description="Spoken right after the user's turn while the reply is generated; empty = off.")
 
 
 class HandlerLLMOrchestratorBridge(_upstream.HandlerLLM):
@@ -64,5 +78,28 @@ class HandlerLLMOrchestratorBridge(_upstream.HandlerLLM):
             max_retries=0,
             default_headers={handler_config.session_header: str(session_id)},
         )
+        context.da_filler_text = handler_config.filler_text
         logger.info(f"DigitalAvatar bridge: session {session_id} -> {handler_config.api_url}")
         return context
+
+    def handle(self, context: HandlerContext, inputs: ChatData,
+               output_definitions: Dict[ChatDataType, HandlerDataInfo]):
+        filler = getattr(context, "da_filler_text", "")
+        if filler and inputs.type == ChatDataType.HUMAN_TEXT and inputs.is_last_data:
+            # Same emptiness test upstream applies before it calls the LLM.
+            turn = context.input_texts + (inputs.data.get_main_data() or "")
+            if re.sub(r"<\|.*?\|>", "", turn):
+                self._say_filler(context, inputs, output_definitions, filler)
+        super().handle(context, inputs, output_definitions)
+
+    @staticmethod
+    def _say_filler(context: HandlerContext, inputs: ChatData,
+                    output_definitions: Dict[ChatDataType, HandlerDataInfo], filler: str) -> None:
+        streamer = context.data_submitter.get_streamer(ChatDataType.AVATAR_TEXT)
+        if streamer.current_stream is None:  # upstream then streams the reply into this same stream
+            streamer.new_stream(sources=[inputs.stream_id], name="openai_compatible",
+                                config=ChatStreamConfig(cancelable=True))
+        output = DataBundle(output_definitions[ChatDataType.AVATAR_TEXT].definition)
+        output.set_main_data(filler)
+        output.add_meta(FILLER_META, True)
+        streamer.stream_data(output)

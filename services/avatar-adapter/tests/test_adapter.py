@@ -168,6 +168,25 @@ def test_cli_renders_tts_env_and_overrides(tmp_path: Path, monkeypatch: pytest.M
     assert tts["split_on_commas"] is True
 
 
+def test_cli_renders_the_filler_from_env_and_allows_turning_it_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "oac.yaml"
+    args = ["render-config", "-o", str(out)]
+
+    def bridge() -> dict[str, object]:
+        handlers = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]["handler_configs"]
+        return handlers["LLMOrchestratorBridge"]
+
+    monkeypatch.delenv("DA_LLM_FILLER_TEXT", raising=False)
+    assert cli_main(args) == 0 and bridge()["filler_text"] == "嗯，"
+    monkeypatch.setenv("DA_LLM_FILLER_TEXT", "")
+    assert cli_main(args) == 0 and bridge()["filler_text"] == ""
+    assert cli_main([*args, "--filler-text", "好的，"]) == 0 and bridge()["filler_text"] == "好的，"
+    assert cli_main([*args, "--filler-text", "这是一个太长的口头语"]) == 2
+    assert "DA_LLM_FILLER_TEXT" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("env", "value"), [
     ("DA_TTS_RATE", "15%"), ("DA_TTS_PITCH", "+10%"), ("DA_TTS_SPLIT_ON_COMMAS", "maybe"),
 ])

@@ -10,7 +10,7 @@ import time
 
 import aiohttp
 import pytest
-from da_bridge.edge_tts_pool import EdgeTTSPool, config_message, parse_binary
+from da_bridge.edge_tts_pool import EdgeTTSError, EdgeTTSPool, config_message, parse_binary
 
 
 class FakeSocket:
@@ -119,6 +119,41 @@ def test_pool_sends_configured_rate_and_pitch(make_pool) -> None:
     ssml = next(message for message in service.sockets[0].sent if "Path:ssml" in message)
     assert "rate='+15%'" in ssml
     assert "pitch='-10Hz'" in ssml
+
+
+def test_hedged_request_keeps_only_the_first_connection_to_deliver_audio(make_pool) -> None:
+    class SlowFirstService(FakeService):
+        async def connect(self) -> FakeSocket:
+            socket = FakeSocket(delay_s=1.5 if not self.sockets else 0.0)
+            self.sockets.append(socket)
+            return socket
+
+    service = SlowFirstService()
+    pool = make_pool(service)
+    started = time.monotonic()
+    assert pool.synthesize_stream("你好！", (audio := bytearray()).extend, hedge_after_s=0.1) is None
+    assert bytes(audio) == "你好！".encode()  # one copy: the slow attempt was cancelled before it delivered
+    assert time.monotonic() - started < 1.0
+    assert (pool.hedges, pool.hedge_wins) == (1, 1)
+    assert _wait_for(lambda: service.sockets[0].closed)  # cancelled mid-request, so not reused
+
+    fast = FakeService()
+    quick = make_pool(fast)
+    assert quick.synthesize("你好！") == "你好！".encode()
+    quick.synthesize_stream("再见。", (audio := bytearray()).extend, hedge_after_s=0.2)
+    assert bytes(audio) == "再见。".encode() and quick.hedges == 0 and len(fast.sockets) == 1
+
+
+def test_hedged_request_fails_only_when_every_attempt_fails(make_pool) -> None:
+    class DeadOnSsml(FakeService):
+        async def connect(self) -> FakeSocket:
+            socket = await super().connect()
+            socket.dead = True
+            return socket
+
+    pool = make_pool(DeadOnSsml())
+    with pytest.raises((ConnectionResetError, EdgeTTSError)):
+        pool.synthesize_stream("你好！", lambda _audio: None, hedge_after_s=0.05)
 
 
 def test_pool_overrides_voice_per_request_on_a_shared_connection(make_pool) -> None:

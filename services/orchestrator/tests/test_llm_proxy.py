@@ -4,7 +4,9 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from da_orchestrator.auth import Authenticator
@@ -99,6 +101,27 @@ def test_fusion_context_injected_after_system_prompt(app_factory: Callable[..., 
     assert sent[1]["role"] == "system" and "竖起大拇指" in sent[1]["content"]
     assert sent[-1] == {"role": "user", "content": "今天天气怎么样"}
     assert llm.conversation_ids[-1] == s["session_id"]  # lets stateful providers reuse per-session state
+
+
+@pytest.mark.parametrize(("name", "setting", "expected"), [
+    ("openai", None, True), ("codex", None, False), ("codex", True, True), ("openai", False, False),
+])
+def test_local_time_is_given_only_to_providers_without_a_clock(
+    app_factory: Callable[..., TestClient], name: str, setting: bool | None, expected: bool,
+) -> None:
+    llm = RecordingLLM()
+    llm.name = name  # type: ignore[attr-defined]
+    client = app_factory(llm=llm, llm_clock_context=setting, timezone="Asia/Shanghai")
+    assert chat(client, [{"role": "system", "content": "persona"}, {"role": "user", "content": "今天星期几"}]
+                ).status_code == 200
+    sent = llm.calls[-1]
+    assert sent[0] == {"role": "system", "content": "persona"}  # the stable persona never carries the time
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    if expected:
+        assert sent[1]["role"] == "system"
+        assert f"[当前时间] {now.year}年{now.month}月{now.day}日 星期" in sent[1]["content"]
+    else:
+        assert len(sent) == 2
 
 
 def test_trigger_token_resolved_once(app_factory: Callable[..., TestClient]) -> None:

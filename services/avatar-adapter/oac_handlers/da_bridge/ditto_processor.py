@@ -112,6 +112,11 @@ class DittoProcessor(FlashHeadProcessor):
                 self._speech_arrived = (speech_id, time.monotonic())
                 if not self._speech:
                     self._drop_idle_ahead()
+            elif (not self._speech and len(self._pending_original_audio)
+                  < self._samples_per_frame(self._output_sr, self._frame_index)):
+                # The same reply resumes after a gap (e.g. a filler, then the LLM's answer): skip the silence
+                # rendered meanwhile instead of playing it before the new audio.
+                self._drop_idle_ahead()
             self._pending_audio = np.concatenate((self._pending_audio, np.asarray(audio_data_16k).reshape(-1)))
             self._pending_original_audio = np.concatenate((
                 self._pending_original_audio, np.asarray(original_audio).reshape(-1)))

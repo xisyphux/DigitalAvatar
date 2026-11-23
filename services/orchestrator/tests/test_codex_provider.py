@@ -117,6 +117,29 @@ async def test_streams_deltas_in_locked_down_ephemeral_thread(
     assert len(await wait_for_request(fake_log, "thread/unsubscribe")) >= 1
 
 
+async def test_warmup_prestarts_the_first_conversations_thread_for_the_expected_persona(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path) -> None:
+    llm = make_llm(tmp_path, monkeypatch, warm_persona=["你是小助手"])
+    try:
+        await llm.warmup()
+        await llm.warmup()  # idempotent: keeps the one spare
+        started = await wait_for_request(fake_log, "thread/start")
+        assert len(started) == 1 and started[0]["params"]["developerInstructions"].endswith("你是小助手")
+        assert requests(fake_log, "turn/start") == []
+        assert await chat_in(llm, [PERSONA, {"role": "user", "content": "你好"}]) == "你好，世界"
+        assert len(requests(fake_log, "thread/start")) == 2  # the spare was used; the next one is pre-started
+    finally:
+        await llm.aclose()
+    other = make_llm(tmp_path, monkeypatch, warm_persona=["另一个人设"])
+    try:
+        await other.warmup()
+        assert await chat_in(other, [PERSONA, {"role": "user", "content": "你好"}]) == "你好，世界"
+        developers = [r["params"]["developerInstructions"] for r in requests(fake_log, "thread/start")[2:]]
+        assert developers[0].endswith("另一个人设") and developers[1].endswith("你是小助手")
+    finally:
+        await other.aclose()
+
+
 async def test_not_logged_in_fails_fast_with_hint(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path) -> None:
     llm = make_llm(tmp_path, monkeypatch, mode="auth")

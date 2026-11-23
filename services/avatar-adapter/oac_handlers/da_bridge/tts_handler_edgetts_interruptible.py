@@ -54,6 +54,7 @@ from loguru import logger
 from pydantic import Field
 
 from da_bridge.edge_tts_pool import EdgeTTSPool
+from da_bridge.llm_handler_orchestrator_bridge import FILLER_META
 from da_bridge.session_portraits import VoicePreviewBusy
 from da_bridge.session_voices import SESSION_VOICES, VoiceChoice
 
@@ -73,6 +74,7 @@ _END_OF_SPEECH = np.zeros(shape=(1, 240), dtype=np.float32)
 _PREVIEW_TEXT = "你好，很高兴认识你。今天想聊点什么呢？"
 _PREVIEW_CACHE = 32
 _PREVIEW_INTERVAL_S = 0.3
+_FILLER_CACHE = 64
 Voice = Tuple[str, str, str]  # Edge TTS voice, rate, pitch
 
 
@@ -161,10 +163,12 @@ _Item = Tuple[Optional[str], Optional[str], Optional[_AudioChunks]]
 class _SpeechPipeline:
     """Synthesizes sentences concurrently and submits their audio strictly in order, piece by piece."""
 
-    def __init__(self, state: _DropState, synthesize: Callable[[str, Callable[[np.ndarray], None]], None],
+    def __init__(self, state: _DropState, synthesize: Callable[[str, Callable[[np.ndarray], None], bool], None],
                  submit: Callable[[np.ndarray, bool], None], workers: int = _SYNTH_WORKERS) -> None:
+        """``synthesize(text, emit, opening)``; ``opening`` marks the first piece of each reply."""
         self._state = state
         self._synthesize = synthesize
+        self._last_key: object = object()
         self._submit = submit
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="da-tts-synth")
         self._queue: "queue.Queue[Optional[_Item]]" = queue.Queue()
@@ -178,7 +182,8 @@ class _SpeechPipeline:
         if self._closed:
             return
         chunks = _AudioChunks()
-        self._pool.submit(self._synth, key, text, chunks)
+        opening, self._last_key = key != self._last_key, key
+        self._pool.submit(self._synth, key, text, chunks, opening)
         self._put((key, text, chunks))
 
     def finish(self, key: Optional[str]) -> None:
@@ -202,7 +207,7 @@ class _SpeechPipeline:
             self._pending += 1
         self._queue.put(item)
 
-    def _synth(self, key: Optional[str], text: str, chunks: _AudioChunks) -> None:
+    def _synth(self, key: Optional[str], text: str, chunks: _AudioChunks, opening: bool) -> None:
         error: Optional[BaseException] = None
         try:
             if self._closed or self._state.is_dropped(key):
@@ -216,7 +221,7 @@ class _SpeechPipeline:
                     first.append(time.monotonic() - started)
                 chunks.put(audio)
 
-            self._synthesize(text, emit)
+            self._synthesize(text, emit, opening)
             logger.info(f"DigitalAvatar TTS: synthesized {len(text)} chars in "
                         f"{(time.monotonic() - started) * 1000:.0f} ms (first audio "
                         f"{first[0] * 1000 if first else 0:.0f} ms)")
@@ -280,6 +285,10 @@ class TTSInterruptibleConfig(_upstream_tts.TTSConfig):
                               description="Voice for animal photos whose album entry leaves the voice on automatic.")
     persistent_connections: bool = Field(
         default=True, description="Reuse Edge TTS websockets (keeps one warm while a session is active).")
+    hedge_after_s: float = Field(
+        default=0.25, ge=0,
+        description="Repeat a reply's first Edge TTS request on a second connection if it has no audio after this "
+                    "many seconds, keeping whichever delivers first; 0 disables. Needs persistent connections.")
 
 
 class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
@@ -291,6 +300,9 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         self.speech_split = _CLAUSE_SPLIT
         self.first_clause_split = True
         self.animal_voice = "zh-CN-XiaoyiNeural"
+        self.hedge_after_s = 0.0
+        self._fillers: Set[str] = set()
+        self._filler_audio: Dict[Tuple[Optional[Voice], str], np.ndarray] = {}
         self._previews: "OrderedDict[Voice, bytes]" = OrderedDict()
         self._preview_lock = threading.Lock()
         self._last_preview = 0.0
@@ -307,11 +319,14 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         self.speech_split = _CLAUSE_SPLIT if getattr(handler_config, "split_on_commas", True) else _SENTENCE_SPLIT
         self.first_clause_split = getattr(handler_config, "first_clause_split", True)
         self.animal_voice = getattr(handler_config, "animal_voice", self.animal_voice)
+        self.hedge_after_s = getattr(handler_config, "hedge_after_s", 0.25)
         if self.da_pool is not None:
             self.da_pool.close()
             self.da_pool = None
         if getattr(handler_config, "persistent_connections", True):
-            self.da_pool = EdgeTTSPool(self.voice, rate=self.rate, pitch=self.pitch)
+            # A hedged first request needs its second connection ready, not a ~0.5 s handshake.
+            self.da_pool = EdgeTTSPool(self.voice, rate=self.rate, pitch=self.pitch,
+                                       warm=2 if self.hedge_after_s > 0 else 1)
         # The first MP3 decode in a process costs ~0.5 s (codec/library init); pay it before the first reply.
         threading.Thread(target=self._warm_up, name="da-tts-warmup", daemon=True).start()
 
@@ -337,13 +352,24 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             logger.info(f"DigitalAvatar TTS: session voice {voice[0]} rate {voice[1]} pitch {voice[2]}")
         context.da_pipeline = _SpeechPipeline(
             context.da_drop,
-            synthesize=lambda text, emit: self._speak(text, emit, voice),
+            synthesize=lambda text, emit, opening: self._speak(text, emit, voice, hedge=opening),
             submit=lambda audio, finish: self._submit_audio(context, audio, finish),
         )
         context.da_pooled = self.da_pool is not None
         if self.da_pool is not None:
             self.da_pool.open_session()
+        missing = [text for text in list(self._fillers) if (voice, text) not in self._filler_audio]
+        if missing:
+            threading.Thread(target=self._warm_fillers, args=(missing, voice), name="da-tts-filler",
+                             daemon=True).start()
         return context
+
+    def _warm_fillers(self, texts: list[str], voice: Optional[Voice]) -> None:
+        for text in texts:
+            try:
+                self._speak(text, lambda _audio: None, voice)
+            except Exception as exc:
+                logger.warning(f"DigitalAvatar TTS: filler synthesis failed: {type(exc).__name__}: {exc}")
 
     def destroy_context(self, context: HandlerContext):
         pipeline: Optional[_SpeechPipeline] = getattr(context, "da_pipeline", None)
@@ -397,8 +423,23 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                 self._previews.popitem(last=False)
         return audio
 
-    def _speak(self, text: str, emit: Callable[[np.ndarray], None], voice: Optional[Voice] = None) -> None:
+    def _speak(self, text: str, emit: Callable[[np.ndarray], None], voice: Optional[Voice] = None,
+               hedge: bool = False) -> None:
         """Pooled synthesis streams decoded pieces to ``emit``; otherwise the whole sentence arrives at once."""
+        if text in self._fillers:
+            cached = self._filler_audio.get((voice, text))
+            if cached is None:
+                pieces: list[np.ndarray] = []
+                self._speak_uncached(text, pieces.append, voice, hedge)
+                cached = np.concatenate(pieces, axis=-1)
+                if len(self._filler_audio) < _FILLER_CACHE:
+                    self._filler_audio[(voice, text)] = cached
+            emit(cached)
+            return
+        self._speak_uncached(text, emit, voice, hedge)
+
+    def _speak_uncached(self, text: str, emit: Callable[[np.ndarray], None], voice: Optional[Voice],
+                        hedge: bool) -> None:
         if self.da_pool is None:
             emit(self._synthesize(text) if voice is None else self._synthesize(text, voice))
             return
@@ -413,10 +454,9 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                 if audio.size:
                     emit(audio[np.newaxis, ...])
 
-        if voice is None:
-            self.da_pool.synthesize_stream(text, on_audio)
-        else:
-            self.da_pool.synthesize_stream(text, on_audio, voice=voice[0], rate=voice[1], pitch=voice[2])
+        name, rate, pitch = voice or (None, None, None)
+        self.da_pool.synthesize_stream(text, on_audio, voice=name, rate=rate, pitch=pitch,
+                                       hedge_after_s=self.hedge_after_s if hedge and self.hedge_after_s > 0 else None)
         on_audio(None)
 
     def _synthesize(self, text: str, voice: Optional[Voice] = None) -> np.ndarray:
@@ -452,6 +492,12 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         state.current_text_key = key
 
         text = inputs.data.get_main_data()
+        if inputs.data.get_meta(FILLER_META, False):
+            # Spoken ahead of the reply as its own piece; the reply's opening clause is still split normally.
+            if text and text.strip():
+                self._fillers.add(text)
+                pipeline.speak(key, text)
+            return
         if text is not None:
             context.input_text += self.filter_text(re.sub(r"<\|.*?\|>", "", text))
 

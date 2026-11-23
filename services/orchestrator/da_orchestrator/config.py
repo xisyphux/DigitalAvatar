@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = "qwen-plus"
     llm_timeout_s: float = 30.0
+    llm_clock_context: bool | None = Field(
+        default=None, description="Tell the LLM the current local time each turn; empty = only for the openai "
+                                  "provider (Codex already knows the date).")
+    timezone: str = Field(default="Asia/Shanghai", description="IANA zone for the time given to the LLM.")
     llm_max_tokens: int = 512
     mock_llm_chunk_delay_ms: int = 30
 
@@ -86,6 +90,10 @@ class Settings(BaseSettings):
         default=True, description="Keep one pre-started Codex thread for the next new conversation.")
     codex_thread_idle_s: float = Field(
         default=600.0, description="Drop a conversation's idle Codex thread after this many seconds.")
+    codex_warm_persona: str = Field(
+        default="你是一个友好、简洁的实时数字人助手。用两三句口语化的中文回答，并使用正常的标点符号。",
+        description="System prompt OAC sends (its LLM system_prompt); the startup spare Codex thread is prepared "
+                    "for it. Ignored when persona_prompt is set. A mismatch only forfeits the head start.")
 
     # --- avatar engine (OpenAvatarChat)
     oac_base_url: str = "https://127.0.0.1:8282"

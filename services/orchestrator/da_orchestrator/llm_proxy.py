@@ -15,7 +15,9 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -23,7 +25,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from da_orchestrator.auth import Authenticator, AuthError
 from da_orchestrator.config import Settings
-from da_orchestrator.fusion import build_context_message, needs_vision
+from da_orchestrator.fusion import build_context_message, clock_text, needs_vision
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.providers import LLMProvider, ProviderError, VLMProvider
 from da_orchestrator.session import Session, SessionManager, Turn
@@ -68,6 +70,10 @@ class LLMProxy:
         self.metrics = metrics
         self.llm = llm
         self.vlm = vlm
+        clock = settings.llm_clock_context
+        if clock is None:
+            clock = getattr(llm, "name", "") == "openai"
+        self._zone = ZoneInfo(settings.timezone) if clock else None
 
     # ------------------------------------------------------------------ preparation
 
@@ -105,7 +111,9 @@ class LLMProxy:
             used_vision = vision_note is not None
 
         summary = session.perception.summary() if session is not None else ""
-        context = build_context_message(summary, vision_note=vision_note, vision_unavailable_reason=unavailable)
+        clock = clock_text(datetime.now(self._zone)) if self._zone is not None else None
+        context = build_context_message(summary, vision_note=vision_note, vision_unavailable_reason=unavailable,
+                                        clock=clock)
         extra = [{"role": "system", "content": context}] if context else []
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
 

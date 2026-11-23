@@ -43,7 +43,9 @@
 | X-Pose 动物关键点（`xpose.pth` 及 LivePortrait 内置的 X-Pose 代码） | IDEA Research | **仅限非商业科研**（[LivePortrait 说明](https://github.com/KlingAIResearch/LivePortrait/blob/main/assets/docs/changelog/2024-08-02.md)） | 已下载（约 0.4 GB），仅用于本机研发验证。商用前须替换动物面部检测器 |
 | MediaPipe EfficientDet-Lite2 物体检测（COCO） | Google | Apache-2.0 | 已下载（23 MB），用于区分人和动物 |
 | Ditto PyTorch 权重（`digital-avatar/ditto-talkinghead` `e4a2f60`） | Hugging Face | **模型卡未声明许可**。其中人脸检测 `det_10g.onnx` 与关键点 `2d106det.onnx` 来自 InsightFace，[官方声明](https://github.com/deepinsight/insightface#license)仅限非商业研究；运动与渲染网络基于 LivePortrait | 已下载（约 2.3 GB），仅用于本机研发验证。商用前须替换这两个人脸模型并取得权重授权 |
-| 本地 LLM（可选） | — | 视所选模型 | 未下载 |
+| vLLM 镜像 `vllm/vllm-openai:v0.33.0`（`sha256:d825baf9…`） | Docker Hub | Apache-2.0 | 本地 LLM 推理服务，未修改 |
+| Qwen3-32B-AWQ（`Qwen/Qwen3-32B-AWQ` `0499c3a`） | Hugging Face | Apache-2.0 | 已下载（约 19 GB），线上对话模型 |
+| Qwen3-8B（`Qwen/Qwen3-8B` `b968826`） | Hugging Face | Apache-2.0 | 已下载（约 16 GB），仅用于评估对照，未接入线上 |
 
 ## 在线服务条款风险
 

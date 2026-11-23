@@ -167,6 +167,27 @@ def test_reply_start_skips_surplus_idle_frames_but_keeps_enough_to_render_the_ne
     assert kept == [None] * ditto_processor._IDLE_KEEP + ["late"]
 
 
+def test_reply_resuming_after_a_filler_gap_skips_the_silence_rendered_meanwhile():
+    processor, _, frames, ended = _processor()
+    processor.start()
+    try:
+        _wait(lambda: len(frames) >= 8)
+        wave, original = _speech(40)
+        filler = 8 * _OUTPUT_PER_FRAME + 100  # not a whole number of frames, like real TTS audio
+        processor.add_audio(wave[:filler * 2 // 3], original[:filler], "reply-1", False)
+        _wait(lambda: sum(audio.any() for _, audio in frames) >= 8)
+        time.sleep(1.0)  # the LLM answer is still on its way; the avatar keeps moving on silence
+        resumed_at = len(frames)
+        processor.add_audio(wave[filler * 2 // 3:], original[filler:], "reply-1", True)
+        _wait(lambda: ended == ["reply-1"])
+    finally:
+        processor.stop()
+    speaking = [i for i, (_, audio) in enumerate(frames) if audio.any()]
+    resumed = next(i for i in speaking if i >= resumed_at)
+    assert resumed - resumed_at <= _FakeSession.latency + ditto_processor._IDLE_KEEP + 2
+    np.testing.assert_array_equal(np.concatenate([frames[i][1] for i in speaking]), original[original != 0])
+
+
 def test_streamed_tts_pieces_smaller_than_a_hop_play_without_silent_gaps():
     processor, _, frames, ended = _processor()
     processor.start()

@@ -27,6 +27,7 @@ DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
 DEFAULT_TTS_RATE = "+0%"
 DEFAULT_TTS_PITCH = "+0Hz"
 DEFAULT_TTS_SPLIT_ON_COMMAS = True
+DEFAULT_FILLER_TEXT = "嗯，"
 
 
 class ConfigRenderError(ValueError):
@@ -47,6 +48,7 @@ class RenderOptions:
     use_gpu: bool = True
     tts_voice: str = DEFAULT_TTS_VOICE
     system_prompt: str | None = None
+    filler_text: str = DEFAULT_FILLER_TEXT
     turn_config: dict[str, Any] | None = None
     handlers_dir: Path = field(default_factory=lambda: OAC_HANDLERS_DIR)
     tts_rate: str = DEFAULT_TTS_RATE
@@ -116,6 +118,7 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
     bridge.pop("api_key", None)  # comes from DA_INTERNAL_LLM_KEY at runtime, never from the file
     if options.system_prompt:
         bridge["system_prompt"] = options.system_prompt
+    bridge["filler_text"] = options.filler_text
 
     rtc = handlers.setdefault("RtcClient", {"module": "client/rtc_client/client_handler_rtc"})
     rtc["connection_ttl"] = options.connection_ttl_s

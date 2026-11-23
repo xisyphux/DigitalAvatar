@@ -15,6 +15,7 @@ def build_codex(settings: Settings) -> CodexAppServerLLM:
         codex_home=settings.codex_home, workdir=settings.codex_workdir, extra_args=settings.codex_extra_args,
         reuse_threads=settings.codex_reuse_threads, prestart_threads=settings.codex_prestart_threads,
         thread_idle_s=settings.codex_thread_idle_s,
+        warm_persona=[persona] if (persona := settings.persona_prompt or settings.codex_warm_persona) else [],
     )
 
 

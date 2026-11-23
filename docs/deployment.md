@@ -9,7 +9,7 @@
 | orchestrator（FastAPI） | 8100/TCP | REST（`/v1/sessions`、信令代理 `/v1/sessions/{id}/avatar/offer`）+ 控制 WebSocket `/v1/ws` + OAC 专用 `/llm/v1` |
 | OpenAvatarChat | 8282/TCP（HTTPS，自签名） | WebRTC 信令；媒体走 aiortc 动态 UDP 端口 |
 | coturn（可选） | 3478/UDP+TCP，中继端口段 | 跨 NAT 时必需 |
-| vLLM（可选） | 8000/TCP | 本地 LLM，默认未启用 |
+| vLLM（可选） | 8000/TCP | 本地 LLM（`local-llm` profile），仅监听 127.0.0.1，需 API Key |
 
 生产环境需在 8100/8282 前放 TLS 反向代理，并只对外开放必要端口。容器使用 `network_mode: host`，原因见 [ADR-0004](decisions/0004-native-oac-first-host-network.md)。
 
@@ -64,6 +64,7 @@ printf 'DA_LLM_PROVIDER=codex\nDA_VLM_PROVIDER=codex\n' >> deploy/configs/genera
 | `DA_CODEX_EXTRA_ARGS` | 空 | 追加给 `codex app-server` 的参数（JSON 数组），例如 `["-c","model_provider=\"ollama\""]` |
 | `DA_CODEX_REUSE_THREADS` | `true` | 同一会话的下一轮复用上一轮的 Codex 线程，省去每个线程约 2 s 的建立开销 |
 | `DA_CODEX_PRESTART_THREADS` | `true` | 始终预建一个备用线程，供下一个新会话的第一轮使用 |
+| `DA_CODEX_WARM_PERSONA` | OAC 模板的 `system_prompt` | 编排器启动时就按这段人设预建第一个备用线程，重启后第一轮不必等新线程。须与 OAC 实际发送的 system prompt 一致（设置了 `DA_PERSONA_PROMPT` 时改用它）；不一致只会失去这次提前量 |
 | `DA_CODEX_THREAD_IDLE_S` | `600` | 会话线程空闲超过该秒数后释放 |
 
 - 编排器启动时会后台预热 app-server。未登录时日志出现 `llm warmup failed: Codex CLI 未登录…`；此时请求会在约 0.15 s 内返回兜底回复（已实测），而不是卡住。
@@ -107,7 +108,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 - **密钥**：OAC 容器只获得 `DA_INTERNAL_LLM_KEY`；编排器读取整个 `deploy/.env`。
 - **GPU**：
   - OAC 由 `DA_OAC_GPU`（默认 0）指定，实测整卡显存约 5 GB。
-  - vLLM 由 `DA_LLM_GPU`（默认 1，`local-llm` profile，未实测）指定。
+  - vLLM 由 `DA_LLM_GPU` 指定（默认 1）。数字人在 GPU1 时请设为空闲的 GPU0；Qwen3-32B-AWQ 实测占用约 28 GB。
   - 容器内看到的显卡索引会被重映射为 0，因此不要在容器内设置 `CUDA_VISIBLE_DEVICES`。
 - **重启策略**：`restart: unless-stopped`，Docker 或主机重启后会自动拉起，执行 `down` 后不会。
 - **隐私**：上游 SenseVoice 会把用户语音写入 `dump_talk_audio.pcm`，镜像中已将该文件链接到 `/dev/null`。原生运行时该文件仍会写在 `third_party/OpenAvatarChat/` 下。
@@ -183,7 +184,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 - **活动会话保护**：`restart`、`start --build`、`stop`、`down` 会先读取编排器 `/readyz`，有活动会话时拒绝执行，加 `--force` 才继续（会中断通话）。`--dry-run` 只打印将执行的命令。
 - **等待就绪**：要求容器 `running` 且 `healthy`，编排器还要求 `/readyz` 为 `ok`。容器退出或反复重启时立即失败并打印最近 30 行日志，不会空等到超时（`--timeout` 默认 300 s，`--no-wait` 不等待）。
 - **用于监控**：容器或 `/readyz` 异常时 `status` 退出码为 1，可以接到 cron / systemd 做探活。其余退出码：`2` 参数错误，`130` 被 Ctrl-C 中断。
-- **范围**：只管理 `oac` 与 `orchestrator`。coturn（`turn`）与 vLLM（`local-llm`）档位未纳入，仍用 `scripts/compose_up.sh --profile …`。
+- **范围**：只管理 `oac` 与 `orchestrator`。coturn（`turn`）档位未纳入，仍用 `scripts/compose_up.sh --profile …`。在 `deploy/.env` 设置 `COMPOSE_PROFILES=local-llm` 后，不指定服务的 `start`/`restart` 会一并启动 vLLM；`status` 不显示 vLLM，可用 `docker ps` 查看其健康状态。
 - **验证情况**：单元测试覆盖参数解析、会话守卫、就绪等待与失败路径（`tests/test_simple_run.py`）；真实服务上执行过 `status`、`logs`、`--dry-run` 与两次 `restart --build oac`。**`stop` / `down` / `start` 只做过 `--dry-run` 与单元测试，没有在真实服务上执行。**
 - **会话残留**：守卫只看 `/readyz.sessions`。客户端断开后，会话最多保留 `DA_IDLE_TIMEOUT_S`（默认 120 s）；仍显示为已连接的会话最长保留到 `DA_SESSION_TTL_S`（默认 900 s）。此期间如果确认没人在用，可以加 `--force`。
 
@@ -193,6 +194,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | --- | --- |
 | `DA_JWT_SECRET` / `DA_CLIENT_ACCESS_TOKENS` / `DA_INTERNAL_LLM_KEY` | 必填；用 `python3 -c "import secrets; print(secrets.token_urlsafe(48))"` 生成 |
 | `DA_LLM_PROVIDER` / `DA_VLM_PROVIDER` | `mock`（默认）、`openai`（任意 OpenAI 兼容端点：DashScope、OpenAI、本地 vLLM）或 `codex`（原型，见第 2 节） |
+| `DA_LLM_CLOCK_CONTEXT` / `DA_TIMEZONE` | 每轮在实时上下文中告诉 LLM 当前时间（默认按 `Asia/Shanghai`）。不设置时只对 `openai` 提供者开启，Codex 自身已知道日期 |
 | `DA_LLM_BASE_URL` / `DA_LLM_API_KEY` / `DA_LLM_MODEL` | 云 LLM 配置（VLM 同理） |
 | `DA_MAX_SESSIONS` | PoC 每张 GPU 1 个数字人会话 |
 | `DA_AVATAR_ENGINE` | `liteavatar`（默认）或 `flashhead-lite` |
@@ -201,6 +203,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | `DA_TTS_VOICE` | Edge TTS 音色，默认 `zh-CN-XiaoxiaoNeural`，可试听 `zh-CN-XiaoyiNeural` |
 | `DA_TTS_RATE` | 相对音色默认语速的有符号百分比，默认 `+0%`，可试 `+15%` |
 | `DA_TTS_PITCH` | 相对音色默认音高的有符号赫兹值，默认 `+0Hz`。`-10Hz` 降低音高，`+10Hz` 提高音高 |
+| `DA_LLM_FILLER_TEXT` | 默认 `嗯，`。用户说完后、回复生成前先说这一小段（至多 8 个字），按音色缓存音频，不进入对话历史；设为空字符串关闭 |
 | `DA_TTS_SPLIT_ON_COMMAS` | 默认 `true`，逗号处即可开始合成。设为 `false` 时保留句内逗号，等到句末标点或回复结束再合成；每段回复的第一个分句（至少 5 个字）仍单独合成，以便尽早开口 |
 | `DA_ICE_SERVERS_JSON` / `DA_OAC_TURN_CONFIG_JSON` | 客户端与 OAC 两侧的 TURN 配置 |
 | `DA_TURN_*` | coturn 渲染参数，`DA_TURN_EXTERNAL_IP` 填公网 IP |
@@ -219,6 +222,18 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 
 以上 REST / CORS / WS 已用 `app://desktop` 源实测；跨机器 WebRTC 媒体未测。
 
+### 本地 LLM（vLLM，已在线上使用）
+
+2026-11-23 起线上对话使用 GPU0 上的 `Qwen/Qwen3-32B-AWQ`（vLLM v0.33.0，关闭思考模式），首字约 40–160 ms；视觉问答仍走 Codex。评估数据见[容器化基准](benchmarks/container-stack.md)。
+
+1. 预先下载权重到 `DA_HF_CACHE`（默认 `~/.cache/huggingface`），vLLM 以离线模式加载，不会自行下载：`huggingface_hub.snapshot_download("Qwen/Qwen3-32B-AWQ", revision=…)`。
+2. `deploy/.env`：`COMPOSE_PROFILES=local-llm`、`DA_LLM_GPU=0`、`DA_LOCAL_LLM_MODEL`、`DA_LOCAL_LLM_REVISION`、`DA_LOCAL_LLM_API_KEY`（随机值），以及 `DA_LLM_PROVIDER=openai`、`DA_LLM_BASE_URL=http://127.0.0.1:8000/v1`、`DA_LLM_API_KEY`（与前者相同）、`DA_LLM_MODEL=qwen3-32b`（同时作为 vLLM 的服务名）。
+3. `scripts/compose_up.sh vllm` 启动并等待健康检查（约 2.5 分钟），再 `./simple_run.py restart orchestrator`。
+
+**回退到 Codex**：把 `DA_LLM_PROVIDER` 改回 `codex`，运行 `./simple_run.py restart orchestrator`；不再需要 vLLM 时去掉 `COMPOSE_PROFILES` 并 `docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile local-llm stop vllm` 释放 GPU0。
+
+本地模型比 Codex 更容易编造事实（如天气）、难以复述上一轮原文；Qwen3 的许可为 Apache-2.0。
+
 ## 5. TURN / 跨网络
 
 局域网直连可不配 TURN。跨 NAT 时：启用 `turn` profile，开放 3478 与中继端口段，并把同一组 TURN 地址/凭据写入 `DA_ICE_SERVERS_JSON` 与 `DA_OAC_TURN_CONFIG_JSON`。**该路径尚未实测**。
@@ -234,4 +249,4 @@ OAC 服务端的 WebRTC peer 默认只用 host 候选（模板中 `RtcClient.ser
 
 ## 7. 未验证项
 
-vLLM 在 sm_120 上运行；真实云 LLM/VLM；Codex 视觉输入（文字对话与语音首音已测，见[基准](benchmarks/codex-llm-smoke.md)、[容器化基准](benchmarks/container-stack.md)）；容器内首次启动的模型下载耗时；TURN 跨网络；跨机器 WebRTC 媒体；Electron 安装包（dmg/nsis）与 macOS/Windows 真机；多会话并发。
+真实云 LLM/VLM；本地 LLM 的长时间运行与多会话并发；Codex 视觉输入（文字对话与语音首音已测，见[基准](benchmarks/codex-llm-smoke.md)、[容器化基准](benchmarks/container-stack.md)）；容器内首次启动的模型下载耗时；TURN 跨网络；跨机器 WebRTC 媒体；Electron 安装包（dmg/nsis）与 macOS/Windows 真机；多会话并发。
