@@ -1,6 +1,8 @@
 import os
+import time
 from typing import Optional, cast
 
+import numpy as np
 from chat_engine.common.handler_base import HandlerDetail
 from chat_engine.contexts.handler_context import HandlerContext
 from chat_engine.contexts.session_context import SessionContext
@@ -13,6 +15,8 @@ from loguru import logger
 
 _EMPTY_ASR_EVENT = "asr_empty_result"
 _UPSTREAM_ROOT = os.path.dirname(os.path.abspath(_upstream_vad.__file__))
+_QUIET_MARGIN_DB = 10.0
+_QUIET_LOG_INTERVAL_S = 1.0
 
 
 class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
@@ -29,7 +33,23 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
     def create_context(self, session_context: SessionContext, handler_config=None) -> HandlerContext:
         context = cast(_upstream_vad.HumanAudioVADContext, super().create_context(session_context, handler_config))
         context.da_active_playback_streams: set[str] = set()
+        context.da_quiet_logged_at = 0.0
         return context
+
+    def _inference(self, context: _upstream_vad.HumanAudioVADContext, clip: np.ndarray, sr: int = 16000):
+        prob = super()._inference(context, clip, sr)
+        # Upstream zeroes the probability of clips under volume_threshold while idle; log voice-like clips near or
+        # under that gate (upstream stores the clip's level in current_db first) to diagnose missed turns.
+        if (context.speaking_status == _upstream_vad.SpeakingStatus.END
+                and prob > context.config.speaking_threshold
+                and context.current_db < context.config.volume_threshold + _QUIET_MARGIN_DB):
+            now = time.monotonic()
+            if now - context.da_quiet_logged_at >= _QUIET_LOG_INTERVAL_S:
+                context.da_quiet_logged_at = now
+                gated = context.current_db < context.config.volume_threshold
+                logger.info(f"VAD quiet voice-like audio: {context.current_db:.1f} dB, prob {float(prob):.2f}, "
+                            f"gate {context.config.volume_threshold:.0f} dB ({'ignored' if gated else 'accepted'})")
+        return prob
 
     def get_handler_detail(self, session_context: SessionContext, context: HandlerContext) -> HandlerDetail:
         detail = super().get_handler_detail(session_context, context)

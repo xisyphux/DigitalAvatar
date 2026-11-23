@@ -179,9 +179,9 @@ def test_cli_renders_the_filler_from_env_and_allows_turning_it_off(
         return handlers["LLMOrchestratorBridge"]
 
     monkeypatch.delenv("DA_LLM_FILLER_TEXT", raising=False)
-    assert cli_main(args) == 0 and bridge()["filler_text"] == "嗯，"
-    monkeypatch.setenv("DA_LLM_FILLER_TEXT", "")
     assert cli_main(args) == 0 and bridge()["filler_text"] == ""
+    monkeypatch.setenv("DA_LLM_FILLER_TEXT", "嗯，")
+    assert cli_main(args) == 0 and bridge()["filler_text"] == "嗯，"
     assert cli_main([*args, "--filler-text", "好的，"]) == 0 and bridge()["filler_text"] == "好的，"
     assert cli_main([*args, "--filler-text", "这是一个太长的口头语"]) == 2
     assert "DA_LLM_FILLER_TEXT" in capsys.readouterr().err

@@ -203,7 +203,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | `DA_TTS_VOICE` | Edge TTS 音色，默认 `zh-CN-XiaoxiaoNeural`，可试听 `zh-CN-XiaoyiNeural` |
 | `DA_TTS_RATE` | 相对音色默认语速的有符号百分比，默认 `+0%`，可试 `+15%` |
 | `DA_TTS_PITCH` | 相对音色默认音高的有符号赫兹值，默认 `+0Hz`。`-10Hz` 降低音高，`+10Hz` 提高音高 |
-| `DA_LLM_FILLER_TEXT` | 默认 `嗯，`。用户说完后、回复生成前先说这一小段（至多 8 个字），按音色缓存音频，不进入对话历史；设为空字符串关闭 |
+| `DA_LLM_FILLER_TEXT` | 默认关闭。设为例如 `嗯，` 时，用户说完后、回复生成前先说这一小段（至多 8 个字），按音色缓存音频，不进入对话历史。本地 LLM 首字已在百毫秒内，开启反而推迟正式回复约 0.4 s |
 | `DA_TTS_SPLIT_ON_COMMAS` | 默认 `true`，逗号处即可开始合成。设为 `false` 时保留句内逗号，等到句末标点或回复结束再合成；每段回复的第一个分句（至少 5 个字）仍单独合成，以便尽早开口 |
 | `DA_ICE_SERVERS_JSON` / `DA_OAC_TURN_CONFIG_JSON` | 客户端与 OAC 两侧的 TURN 配置 |
 | `DA_TURN_*` | coturn 渲染参数，`DA_TURN_EXTERNAL_IP` 填公网 IP |

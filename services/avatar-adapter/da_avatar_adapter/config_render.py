@@ -27,7 +27,7 @@ DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
 DEFAULT_TTS_RATE = "+0%"
 DEFAULT_TTS_PITCH = "+0Hz"
 DEFAULT_TTS_SPLIT_ON_COMMAS = True
-DEFAULT_FILLER_TEXT = "嗯，"
+DEFAULT_FILLER_TEXT = ""
 
 
 class ConfigRenderError(ValueError):

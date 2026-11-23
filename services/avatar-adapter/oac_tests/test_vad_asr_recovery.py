@@ -170,3 +170,35 @@ def test_sensevoice_keeps_submitting_recognized_text(monkeypatch) -> None:
     assert len(submitted) == 1
     assert submitted[0][0].text == "你好"
     assert submitted[0][1]
+
+
+def test_voice_like_clips_near_the_volume_gate_are_logged_once_per_second(monkeypatch) -> None:
+    from da_bridge import vad_handler_silero_asr_recovery as recovery
+    from handlers.vad.silerovad import vad_handler_silero as upstream
+
+    logged: list[str] = []
+    monkeypatch.setattr(recovery.logger, "info", logged.append)
+    monkeypatch.setattr(upstream.HandlerAudioVAD, "_inference", lambda self, context, clip, sr=16000: 0.9)
+    clock = [100.0]
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: clock[0])
+    handler = HandlerAudioVADASRRecovery()
+    context = SimpleNamespace(speaking_status=SpeakingStatus.END, current_db=-47.0, da_quiet_logged_at=0.0,
+                              config=SimpleNamespace(speaking_threshold=0.5, volume_threshold=-50.0))
+    clip = np.zeros(512, np.float32)
+
+    assert handler._inference(context, clip) == 0.9
+    handler._inference(context, clip)  # within the same second: not logged again
+    clock[0] += 1.0
+    context.current_db = -55.0
+    handler._inference(context, clip)
+    context.current_db = -20.0  # clearly loud: not interesting
+    clock[0] += 1.0
+    handler._inference(context, clip)
+    context.speaking_status = SpeakingStatus.START  # already in a turn: not gated
+    context.current_db = -55.0
+    clock[0] += 1.0
+    handler._inference(context, clip)
+    assert logged == [
+        "VAD quiet voice-like audio: -47.0 dB, prob 0.90, gate -50 dB (accepted)",
+        "VAD quiet voice-like audio: -55.0 dB, prob 0.90, gate -50 dB (ignored)",
+    ]
