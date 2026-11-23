@@ -931,6 +931,8 @@ button:disabled {
   animation: pop 0.18s ease-out;
 }
 .alert-content {
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
   padding: 20px 16px 18px;
 }
 .alert h2 {
@@ -976,6 +978,50 @@ button:disabled {
 .portrait-motion-option:has(input:disabled) {
   color: var(--label-2);
   cursor: default;
+}
+.voice-options .voice-row {
+  display: grid;
+  grid-template-columns: 2.5em minmax(0, 1fr) 4em;
+  font-size: 13px;
+  cursor: default;
+}
+.voice-options select {
+  grid-column: 2 / 4;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: rgba(118, 118, 128, 0.24);
+  color: inherit;
+  font: inherit;
+}
+.voice-options output {
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.voice-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.voice-preview button {
+  padding: 4px 12px;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: rgba(118, 118, 128, 0.24);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.voice-preview button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.voice-preview [role="alert"] {
+  color: var(--label-2);
+  text-align: left;
 }
 .alert-actions {
   display: grid;

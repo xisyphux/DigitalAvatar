@@ -11,15 +11,19 @@ from da_avatar_adapter import AvatarEngineError, OacSignalingClient, SignalingRe
 from da_avatar_adapter.signaling import (
     MAX_PORTRAIT_BYTES,
     PORTRAIT_CONTENT_TYPES,
+    VOICE_PATTERN,
+    VOICE_PITCH_PATTERN,
+    VOICE_RATE_PATTERN,
     AvatarPortrait,
     PortraitFraming,
     PortraitLayout,
     PortraitRenderer,
+    SpeechVoice,
     parse_face_region,
 )
 from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Query, Request, WebSocket
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 
 from da_orchestrator.auth import Authenticator, AuthError, SessionClaims, bearer_token
 from da_orchestrator.config import Settings
@@ -40,6 +44,13 @@ def authorize_webrtc_id(session_id: str, requested: str | None) -> str:
     if requested.startswith(prefix) and _WEBRTC_SUFFIX_RE.fullmatch(requested[len(prefix):]):
         return requested
     raise HTTPException(status_code=403, detail="WEBRTC_ID_NOT_ALLOWED")
+
+
+def speech_voice(voice: str | None, rate: str | None, pitch: str | None) -> SpeechVoice:
+    for value, pattern in ((voice, VOICE_PATTERN), (rate, VOICE_RATE_PATTERN), (pitch, VOICE_PITCH_PATTERN)):
+        if value is not None and re.fullmatch(pattern, value) is None:
+            raise HTTPException(status_code=422, detail="INVALID_VOICE")
+    return SpeechVoice(voice, rate, pitch)
 
 
 def _ws_base(public_base_url: str) -> str:
@@ -130,12 +141,14 @@ class Api:
         async def set_avatar_portrait(
             session_id: str, request: Request, framing: PortraitFraming = "auto",
             layout: PortraitLayout = "full", face_region: str | None = None,
-            renderer: PortraitRenderer = "flashhead", authorization: str | None = Header(default=None),
+            renderer: PortraitRenderer = "flashhead", voice: str | None = None, rate: str | None = None,
+            pitch: str | None = None, authorization: str | None = Header(default=None),
         ) -> None:
             self._session_claims(authorization, session_id)
             session = self.manager.get(session_id)
             if session is None:
                 raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+            speech = speech_voice(voice, rate, pitch)
             content_type = request.headers.get("content-type", "").lower()
             if content_type not in PORTRAIT_CONTENT_TYPES:
                 raise HTTPException(status_code=415, detail="INVALID_AVATAR_PORTRAIT")
@@ -165,8 +178,25 @@ class Api:
                 if self.manager.get(session_id) is not session:
                     raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
                 session.avatar_portrait = AvatarPortrait(content_type, bytes(body), framing=framing, layout=layout,
-                                                        face_region=region, renderer=renderer)
+                                                        face_region=region, renderer=renderer, voice=speech)
                 session.touch()
+
+        @router.post("/v1/tts/preview", response_class=Response,
+                     responses={200: {"content": {"audio/mpeg": {}}}})
+        async def preview_voice(voice: str | None = None, rate: str | None = None, pitch: str | None = None,
+                                authorization: str | None = Header(default=None)) -> Response:
+            try:
+                self.auth.verify_client_token(authorization)
+            except AuthError as exc:
+                self.metrics.inc("auth_failures_total", kind="client")
+                raise HTTPException(status_code=401, detail=exc.code) from exc
+            try:
+                audio = await self.signaling.preview_voice(speech_voice(voice, rate, pitch))
+            except AvatarEngineError as exc:
+                self.metrics.inc("voice_preview_failures_total")
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            self.metrics.inc("voice_previews_total")
+            return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=86400"})
 
         @router.post("/v1/sessions/{session_id}/avatar/offer")
         async def avatar_signaling(session_id: str, request: Request,

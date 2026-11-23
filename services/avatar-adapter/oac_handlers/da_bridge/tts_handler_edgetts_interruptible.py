@@ -35,6 +35,7 @@ import queue
 import re
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Optional, Set, Tuple, cast
 
@@ -53,6 +54,8 @@ from loguru import logger
 from pydantic import Field
 
 from da_bridge.edge_tts_pool import EdgeTTSPool
+from da_bridge.session_portraits import VoicePreviewBusy
+from da_bridge.session_voices import SESSION_VOICES, VoiceChoice
 
 _MAX_DROPPED = 64
 _SYNTH_WORKERS = 3
@@ -67,6 +70,10 @@ _STREAM_PIECE_SAMPLES = 2400
 _DEFAULT_RATE = "+0%"
 _DEFAULT_PITCH = "+0Hz"
 _END_OF_SPEECH = np.zeros(shape=(1, 240), dtype=np.float32)
+_PREVIEW_TEXT = "你好，很高兴认识你。今天想聊点什么呢？"
+_PREVIEW_CACHE = 32
+_PREVIEW_INTERVAL_S = 0.3
+Voice = Tuple[str, str, str]  # Edge TTS voice, rate, pitch
 
 
 def first_clause_end(text: str) -> Optional[int]:
@@ -269,6 +276,8 @@ class TTSInterruptibleConfig(_upstream_tts.TTSConfig):
     split_on_commas: bool = Field(default=True, description="Synthesize individual clauses for faster speech onset.")
     first_clause_split: bool = Field(
         default=True, description="Speak each reply's opening clause on its own even when splitting on sentences.")
+    animal_voice: str = Field(default="zh-CN-XiaoyiNeural",
+                              description="Voice for animal photos whose album entry leaves the voice on automatic.")
     persistent_connections: bool = Field(
         default=True, description="Reuse Edge TTS websockets (keeps one warm while a session is active).")
 
@@ -281,6 +290,10 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         self.pitch = _DEFAULT_PITCH
         self.speech_split = _CLAUSE_SPLIT
         self.first_clause_split = True
+        self.animal_voice = "zh-CN-XiaoyiNeural"
+        self._previews: "OrderedDict[Voice, bytes]" = OrderedDict()
+        self._preview_lock = threading.Lock()
+        self._last_preview = 0.0
 
     def get_handler_info(self):
         info = super().get_handler_info()
@@ -293,6 +306,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         self.pitch = getattr(handler_config, "pitch", _DEFAULT_PITCH)
         self.speech_split = _CLAUSE_SPLIT if getattr(handler_config, "split_on_commas", True) else _SENTENCE_SPLIT
         self.first_clause_split = getattr(handler_config, "first_clause_split", True)
+        self.animal_voice = getattr(handler_config, "animal_voice", self.animal_voice)
         if self.da_pool is not None:
             self.da_pool.close()
             self.da_pool = None
@@ -317,9 +331,13 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         context.da_drop = _DropState()
         context.da_definition = None
         context.da_first_clause_key = None
+        choice = SESSION_VOICES.take(session_context.session_info.session_id)
+        voice = None if choice is None else self._resolve(choice)
+        if voice is not None:
+            logger.info(f"DigitalAvatar TTS: session voice {voice[0]} rate {voice[1]} pitch {voice[2]}")
         context.da_pipeline = _SpeechPipeline(
             context.da_drop,
-            synthesize=lambda text, emit: self._speak(text, emit),
+            synthesize=lambda text, emit: self._speak(text, emit, voice),
             submit=lambda audio, finish: self._submit_audio(context, audio, finish),
         )
         context.da_pooled = self.da_pool is not None
@@ -353,10 +371,36 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                 cast(_upstream_tts.TTSContext, context).input_text = ""
             logger.info(f"DigitalAvatar TTS: dropping remaining text of cancelled stream {target}")
 
-    def _speak(self, text: str, emit: Callable[[np.ndarray], None]) -> None:
+    def _resolve(self, choice: VoiceChoice) -> Voice:
+        return (choice.voice or self.voice, choice.rate or self.rate, choice.pitch or self.pitch)
+
+    def preview(self, choice: VoiceChoice) -> bytes:
+        """MP3 of a fixed sample sentence; cached, and rate limited so it cannot serve as a general TTS proxy."""
+        voice = self._resolve(choice)
+        with self._preview_lock:
+            cached = self._previews.get(voice)
+            if cached is not None:
+                self._previews.move_to_end(voice)
+                return cached
+            now = time.monotonic()
+            if now - self._last_preview < _PREVIEW_INTERVAL_S:
+                raise VoicePreviewBusy()
+            self._last_preview = now
+        if self.da_pool is not None:
+            audio = self.da_pool.synthesize(_PREVIEW_TEXT, voice=voice[0], rate=voice[1], pitch=voice[2])
+        else:
+            audio = b"".join(chunk["data"] for chunk in edge_tts.Communicate(
+                _PREVIEW_TEXT, voice[0], rate=voice[1], pitch=voice[2]).stream_sync() if chunk["type"] == "audio")
+        with self._preview_lock:
+            self._previews[voice] = audio
+            while len(self._previews) > _PREVIEW_CACHE:
+                self._previews.popitem(last=False)
+        return audio
+
+    def _speak(self, text: str, emit: Callable[[np.ndarray], None], voice: Optional[Voice] = None) -> None:
         """Pooled synthesis streams decoded pieces to ``emit``; otherwise the whole sentence arrives at once."""
         if self.da_pool is None:
-            emit(self._synthesize(text))
+            emit(self._synthesize(text) if voice is None else self._synthesize(text, voice))
             return
         decoder = _Mp3Stream()
         pending: list[np.ndarray] = []
@@ -369,15 +413,19 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                 if audio.size:
                     emit(audio[np.newaxis, ...])
 
-        self.da_pool.synthesize_stream(text, on_audio)
+        if voice is None:
+            self.da_pool.synthesize_stream(text, on_audio)
+        else:
+            self.da_pool.synthesize_stream(text, on_audio, voice=voice[0], rate=voice[1], pitch=voice[2])
         on_audio(None)
 
-    def _synthesize(self, text: str) -> np.ndarray:
+    def _synthesize(self, text: str, voice: Optional[Voice] = None) -> np.ndarray:
+        name, rate, pitch = voice or (self.voice, self.rate, self.pitch)
         if self.da_pool is not None:
-            data = self.da_pool.synthesize(text)
+            data = self.da_pool.synthesize(text, voice=name, rate=rate, pitch=pitch)
         else:
             data = b""
-            for chunk in edge_tts.Communicate(text, self.voice, rate=self.rate, pitch=self.pitch).stream_sync():
+            for chunk in edge_tts.Communicate(text, name, rate=rate, pitch=pitch).stream_sync():
                 if chunk["type"] == "audio":
                     data += chunk["data"]
         return librosa.load(io.BytesIO(data), sr=None)[0][np.newaxis, ...]

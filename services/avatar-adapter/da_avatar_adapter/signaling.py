@@ -23,6 +23,24 @@ MAX_PORTRAIT_BYTES = 5 * 1024 * 1024
 PortraitFraming = Literal["auto", "manual"]
 PortraitLayout = Literal["full", "overlay", "scene", "whole_scene"]
 PortraitRenderer = Literal["flashhead", "painting", "painting_layers"]
+# Shape checks only; the avatar engine owns the offered voice list and the rate/pitch ranges.
+VOICE_PATTERN = r"^zh-[A-Z]{2}(-[a-z]+)?-[A-Za-z]{2,32}Neural$"
+VOICE_RATE_PATTERN = r"^[+-]\d{1,3}%$"
+VOICE_PITCH_PATTERN = r"^[+-]\d{1,2}Hz$"
+MAX_VOICE_PREVIEW_BYTES = 512 * 1024
+
+
+@dataclass(frozen=True)
+class SpeechVoice:
+    """Edge TTS voice settings; ``None`` keeps the engine default (or its animal default)."""
+
+    voice: str | None = None
+    rate: str | None = None
+    pitch: str | None = None
+
+    def params(self) -> dict[str, str]:
+        return {name: value for name, value in (("voice", self.voice), ("rate", self.rate), ("pitch", self.pitch))
+                if value is not None}
 
 
 @dataclass(frozen=True)
@@ -33,6 +51,7 @@ class AvatarPortrait:
     layout: PortraitLayout = "full"
     face_region: _NormalizedRect | None = None
     renderer: PortraitRenderer = "flashhead"
+    voice: SpeechVoice = SpeechVoice()
 
 
 class _NormalizedRect(BaseModel):
@@ -209,6 +228,7 @@ class OacSignalingClient:
             params["face_region"] = f"{region.x},{region.y},{region.width},{region.height}"
         if portrait.renderer != "flashhead":
             params["renderer"] = portrait.renderer
+        params.update(portrait.voice.params())
         try:
             response = await self._client.put(
                 path, headers={**self._portrait_auth, "Content-Type": portrait.content_type},
@@ -273,6 +293,25 @@ class OacSignalingClient:
             if not forwarded:
                 with contextlib.suppress(httpx.HTTPError):
                     await self._client.delete(path, headers=self._portrait_auth, timeout=2.0)
+
+    async def preview_voice(self, voice: SpeechVoice) -> bytes:
+        """MP3 of the engine's fixed sample sentence in ``voice``."""
+        try:
+            response = await self._client.post("/internal/v1/tts/preview", headers=self._portrait_auth,
+                                               params=voice.params() or None)
+        except httpx.HTTPError as exc:
+            raise AvatarEngineError("VOICE_PREVIEW_UNREACHABLE") from exc
+        if response.status_code == 404:
+            raise AvatarEngineError("VOICE_PREVIEW_UNAVAILABLE", status_code=409)
+        if response.status_code == 422:
+            raise AvatarEngineError("INVALID_VOICE", status_code=422)
+        if response.status_code == 429:
+            raise AvatarEngineError("VOICE_PREVIEW_BUSY", status_code=429)
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
+        if (response.status_code != 200 or content_type != "audio/mpeg" or not response.content
+                or len(response.content) > MAX_VOICE_PREVIEW_BYTES):
+            raise AvatarEngineError("VOICE_PREVIEW_UNREACHABLE")
+        return response.content
 
     async def forward(self, webrtc_id: str, request: SignalingRequest) -> dict[str, Any]:
         """Forward to OAC using ``webrtc_id`` (already authorized by the caller)."""

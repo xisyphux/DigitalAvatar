@@ -121,6 +121,17 @@ def test_pool_sends_configured_rate_and_pitch(make_pool) -> None:
     assert "pitch='-10Hz'" in ssml
 
 
+def test_pool_overrides_voice_per_request_on_a_shared_connection(make_pool) -> None:
+    service = FakeService()
+    pool = make_pool(service, rate="+15%")
+    assert pool.synthesize("你好！", voice="zh-CN-YunxiNeural", pitch="+5Hz") == "你好！".encode()
+    assert pool.synthesize("再见。") == "再见。".encode()
+    assert len(service.sockets) == 1
+    first, second = (message for message in service.sockets[0].sent if "Path:ssml" in message)
+    assert "(zh-CN, YunxiNeural)" in first and "rate='+15%'" in first and "pitch='+5Hz'" in first
+    assert "(zh-CN, XiaoxiaoNeural)" in second and "rate='+15%'" in second and "pitch='+0Hz'" in second
+
+
 def test_pool_retries_a_dead_pooled_connection_once(make_pool) -> None:
     service = FakeService()
     pool = make_pool(service)

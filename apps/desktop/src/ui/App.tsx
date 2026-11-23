@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { albumPortraitMode, type AlbumPortraitMode } from "../lib/album.js";
+import { albumPortraitMode, albumVoice, type AlbumPortraitMode } from "../lib/album.js";
+import { previewVoice } from "../lib/api.js";
 import { currentCaption } from "../lib/captions.js";
 import { currentShell, desktopApi, uiPlatform } from "../lib/desktopBridge.js";
 import { adjacentMode, modeSpec, planModeChange, type ModeId } from "../lib/modes.js";
@@ -15,6 +16,7 @@ import {
   vaultTokenStore,
   type Settings,
 } from "../lib/settings.js";
+import { voiceParams, type VoiceParams, type VoiceSettings } from "../lib/voices.js";
 import { AlbumPhotoStage } from "./AlbumPhotoStage.js";
 import { AlbumSheet } from "./AlbumSheet.js";
 import { CameraControls } from "./CameraControls.js";
@@ -28,6 +30,7 @@ import { TranscriptSheet } from "./TranscriptSheet.js";
 import { useAlbum, type AlbumPhoto } from "./useAlbum.js";
 import { useSessionState } from "./useController.js";
 import { useAvSync } from "./useAvSync.js";
+import { VoiceOptions } from "./VoiceOptions.js";
 
 const APP_VERSION = "0.1.0";
 const desktop = desktopApi();
@@ -46,6 +49,7 @@ interface PortraitConsent {
   settings: Settings;
   renderer: AlbumPortraitMode;
   paintingMotion: boolean;
+  voice: VoiceSettings;
 }
 
 interface ConversationPortrait {
@@ -190,7 +194,7 @@ export function App() {
     }
   };
 
-  const startConversation = (next: Settings, portrait?: AlbumPhoto, renderer?: PortraitRenderer) => {
+  const startConversation = (next: Settings, portrait?: AlbumPhoto, renderer?: PortraitRenderer, voice?: VoiceParams) => {
     setSheet(null);
     setFormError(null);
     setDismissedError(null);
@@ -198,7 +202,7 @@ export function App() {
     setSettings(next);
     setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, renderer } : null);
     const crop = renderer === "painting" || renderer === "painting_layers" ? portrait?.portraitCrop : undefined;
-    void controller.start(next, portrait?.blob, crop, renderer);
+    void controller.start(next, portrait?.blob, crop, renderer, voice);
     void saveSettings(store, tokens, next)
       .then((saved) => setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null))
       .catch((err: unknown) => setTokenNote(`保存设置失败：${message(err)}`));
@@ -221,6 +225,7 @@ export function App() {
       settings: next,
       renderer: albumPortraitMode(photo),
       paintingMotion: photo.paintingMotion === true,
+      voice: albumVoice(photo),
     });
     else startConversation(next);
   };
@@ -323,7 +328,7 @@ export function App() {
       {hudVisible && <Hud state={state} av={avDiagnostics} portraitRenderer={negotiatedRenderer} />}
       {errorText && <Toast message={errorText} onDismiss={() => setDismissedError(state.error)} />}
       {!errorText && portraitPreferenceFailed && (
-        <Toast message="渲染方式保存失败，本次通话仍按所选方式连接。" onDismiss={() => setPortraitPreferenceFailed(false)} />
+        <Toast message="照片的渲染方式或声音保存失败，本次通话仍按所选设置连接。" onDismiss={() => setPortraitPreferenceFailed(false)} />
       )}
       {!errorText && !portraitPreferenceFailed && fullscreenError && <Toast message={fullscreenError} onDismiss={() => setFullscreenError(null)} />}
       {gesture && detectionKey && <GestureTag key={detectionKey} label={gesture} />}
@@ -401,12 +406,15 @@ export function App() {
           allowLabel="与这张照片对话"
           denyLabel="取消"
           onAllow={() => {
-            const { photo, settings, renderer, paintingMotion } = pendingPortrait;
+            const { photo, settings, renderer, paintingMotion, voice } = pendingPortrait;
             const requested = renderer === "painting" && paintingMotion ? "painting_layers" : renderer;
             setPendingPortrait(null);
-            startConversation(settings, photo, requested);
-            void album.setPortraitMode(photo.id, renderer, renderer === "painting" ? paintingMotion : undefined).then((saved) => {
-              if (!saved) setPortraitPreferenceFailed(true);
+            startConversation(settings, photo, requested, voiceParams(voice));
+            void Promise.all([
+              album.setPortraitMode(photo.id, renderer, renderer === "painting" ? paintingMotion : undefined),
+              album.setVoice(photo.id, voice),
+            ]).then((saved) => {
+              if (!saved.every(Boolean)) setPortraitPreferenceFailed(true);
             });
           }}
           onDeny={() => setPendingPortrait(null)}
@@ -435,6 +443,11 @@ export function App() {
               分层头肩动作
             </label>}
           </fieldset>
+          <VoiceOptions
+            value={pendingPortrait.voice}
+            onChange={(voice) => setPendingPortrait((current) => current && { ...current, voice })}
+            preview={(voice) => previewVoice(pendingPortrait.settings.baseUrl, pendingPortrait.settings.clientToken, voice)}
+          />
         </ConsentAlert>
       )}
     </div>

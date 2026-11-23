@@ -114,12 +114,20 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                 frame_session_whole_scene,
             )
             from da_bridge.painting_portrait import prepare_painting_portrait
+            from da_bridge.session_voices import parse_voice, voice_stager
+            from da_bridge.tts_handler_edgetts_interruptible import HandlerTTSInterruptible
 
             engine = self.engine()
             registries = engine.handler_manager.get_enabled_handler_registries()
             avatar = next((entry.handler for entry in registries
                            if isinstance(entry.handler, HandlerAvatarFlashHeadInterruptible)
                            and entry.handler_config.session_portraits), None)
+            speech = next((entry.handler for entry in registries
+                           if isinstance(entry.handler, HandlerTTSInterruptible)), None)
+            voices: Dict[str, Any] = {} if speech is None else {
+                "parse_voice": parse_voice, "stage_voice": voice_stager(speech.animal_voice),
+                "preview_voice": speech.preview,
+            }
             if avatar is not None:
                 layered_painting = functools.partial(prepare_painting_portrait, layered=True)
                 parameters = avatar.infer_params
@@ -134,7 +142,8 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                                      prepare_painting=prepare_painting_portrait,
                                      prepare_layered_painting=layered_painting,
                                      prepare_whole_scene=(avatar.prepare_ditto_whole_scene
-                                                          if avatar.ditto is not None else None))
+                                                          if avatar.ditto is not None else None),
+                                     **voices)
         return super().on_setup_app(app, ui, parent_block)
 
     def setup_rtc_ui(self, ui, parent_block, fastapi, avatar_config):

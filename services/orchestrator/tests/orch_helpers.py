@@ -43,10 +43,17 @@ class FakeOac:
         self.portraits: list[httpx.Request] = []
         self.reject_portrait: int | None = None
         self.portrait_responses: deque[httpx.Response] = deque()
+        self.previews: list[httpx.Request] = []
+        self.preview_responses: deque[httpx.Response] = deque()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/openavatarchat/initconfig":
             return httpx.Response(200, json={})
+        if request.url.path == "/internal/v1/tts/preview":
+            self.previews.append(request)
+            if self.preview_responses:
+                return self.preview_responses.popleft()
+            return httpx.Response(200, content=b"ID3mp3", headers={"Content-Type": "audio/mpeg"})
         if request.url.path.startswith("/internal/v1/portraits/"):
             self.portraits.append(request)
             if request.method == "PUT":

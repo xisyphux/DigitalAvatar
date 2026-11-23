@@ -70,3 +70,31 @@ def test_bitrate_hysteresis_wraps_aiortc_encoder(monkeypatch) -> None:
     now[0] += 8.0
     encoder.target_bitrate = 5_000_000
     assert encoder.target_bitrate == h264.MAX_BITRATE
+
+
+def test_portrait_routes_receive_the_tts_voice_callbacks(monkeypatch) -> None:
+    from da_bridge import session_voices
+    from da_bridge.avatar_handler_flashhead import HandlerAvatarFlashHeadInterruptible
+    from da_bridge.tts_handler_edgetts_interruptible import HandlerTTSInterruptible
+
+    mounted: list[dict[str, Any]] = []
+    monkeypatch.setattr(rtc, "mount_portrait_routes", lambda app, token, **kwargs: mounted.append(kwargs))
+    monkeypatch.setattr(rtc._upstream_rtc.ClientHandlerRtc, "on_setup_app", lambda *args: None)
+    avatar = HandlerAvatarFlashHeadInterruptible()
+    avatar.infer_params = None
+    speech = HandlerTTSInterruptible()
+    speech.animal_voice = "zh-CN-YunxiaNeural"
+    registries = [SimpleNamespace(handler=avatar, handler_config=SimpleNamespace(session_portraits=True)),
+                  SimpleNamespace(handler=speech, handler_config=SimpleNamespace())]
+    engine = SimpleNamespace(handler_manager=SimpleNamespace(get_enabled_handler_registries=lambda: registries))
+    handler = rtc.ClientHandlerRtcServerIce()
+    handler.engine = lambda: engine
+    handler.handler_config = rtc.ClientRtcServerIceConfigModel(session_portraits=True)
+
+    handler.on_setup_app(object(), None)
+
+    kwargs = mounted[0]
+    assert kwargs["parse_voice"] is session_voices.parse_voice
+    assert kwargs["preview_voice"] == speech.preview
+    kwargs["stage_voice"]("rtc-wired", session_voices.VoiceChoice(), SimpleNamespace(animal=True))
+    assert session_voices.SESSION_VOICES.take("rtc-wired") == session_voices.VoiceChoice("zh-CN-YunxiaNeural")

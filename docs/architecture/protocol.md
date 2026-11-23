@@ -103,7 +103,8 @@
 | `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话；超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
-| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。桌面相册默认显式请求 `layout=whole_scene`。省略参数时沿用 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。返回 204，照片随会话关闭或过期释放 |
+| `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。桌面相册默认显式请求 `layout=whole_scene`。省略参数时沿用 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。可选 `voice`、`rate`、`pitch` 指定本次会话的播报声音（见下文）。返回 204，照片随会话关闭或过期释放 |
+| `POST /v1/tts/preview` | `Bearer <客户端访问令牌>` | 用 `voice`、`rate`、`pitch`（均可省略）合成固定示例句，返回 `audio/mpeg`。供确认对话框在创建会话前试听，不接收任意文本 |
 | `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
 | `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
 | `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
@@ -140,6 +141,10 @@
 分层的 SDP 应答沿用普通画作口型的原始 WebRTC 音视频轨和 `regions`。客户端读取同一连接里的助手文本识别肯定、否定和澄清，在听到实际回复后触发一次对应动作。客户端在本地原图坐标合并嘴眼视频、头发和人物前景，再共同移动它们。播放打断会丢弃当前动作和余下文本触发。
 
 OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC 仍可返回 HTTP 204，此时 SDP 应答没有该字段。新版客户端遇到两种情况均展示原图并播放会话音频。非法矩形或缺少元数据的 HTTP 200 返回 502，并尝试清理本次暂存角色。默认 `layout=full` 沿用原有完整视频显示。
+
+**照片声音。** `voice` 是 Edge TTS 音色名，`rate` 为 `-50%`…`+100%` 的有符号百分比，`pitch` 为 `-50Hz`…`+50Hz` 的有符号赫兹值。编排器只校验格式（不合格返回 422 `INVALID_VOICE`），并随每次照片暂存转发给 OAC。OAC 按 [`session_voices.py`](../../services/avatar-adapter/oac_handlers/da_bridge/session_voices.py) 中的白名单和范围再次校验。照片注册成功后，OAC 为同一 `webrtc_id` 暂存声音，TTS 处理器在该会话建立时一次性领取。省略的字段沿用服务端 `DA_TTS_*` 配置；省略 `voice` 且照片被识别为动物时，改用 TTS 配置的 `animal_voice`（默认 `zh-CN-XiaoyiNeural`）。旧版 OAC 忽略这些参数并使用默认声音。没有照片的会话始终使用默认声音。
+
+试听接口经编排器转发到 OAC 内部的 `POST /internal/v1/tts/preview`（仅本机回环且需内部令牌），只合成固定示例句。OAC 按声音组合缓存最近 32 段音频，未命中缓存的合成至少间隔 0.3 秒，过于频繁时返回 429 `VOICE_PREVIEW_BUSY`。引擎未启用时返回 409 `VOICE_PREVIEW_UNAVAILABLE`，合成失败返回 502 `VOICE_PREVIEW_UNREACHABLE`。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 

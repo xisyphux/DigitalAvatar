@@ -14,7 +14,10 @@ import {
   setAlbumPortraitMode,
   setAlbumPhotoInteractive,
   setAlbumPortraitCrop,
+  albumVoice,
+  setAlbumVoice,
 } from "../src/lib/album.js";
+import { AUTO_VOICE, PITCH_RANGE, RATE_RANGE, validVoiceSettings, voiceParams } from "../src/lib/voices.js";
 
 const image = (id: string, blob = new Blob([id])) => ({ id, name: `${id}.jpg`, blob });
 const threePhotos = () => appendAlbumPhotos(EMPTY_ALBUM, [image("a"), image("b"), image("c")]);
@@ -99,6 +102,35 @@ describe("album selection", () => {
     const painting = setAlbumPortraitMode(wholeScene, "a", "painting");
     expect(painting.photos[0]).toMatchObject({ portraitMode: "painting", paintingMotion: true });
     expect(setAlbumPaintingMotion(painting, "a", false).photos[0]?.paintingMotion).toBe(false);
+  });
+
+  it("keeps an automatic voice for new and legacy photos and saves a valid choice per photo", () => {
+    const original = threePhotos();
+    expect(albumVoice(original.photos[0]!)).toEqual(AUTO_VOICE);
+    expect(albumVoice({ voice: { voice: "en-US-JennyNeural", rate: 0, pitch: 0 } as never })).toEqual(AUTO_VOICE);
+    expect(albumVoice({ voice: { rate: 500, pitch: 0 } })).toEqual(AUTO_VOICE);
+    expect(setAlbumVoice(original, "a", AUTO_VOICE)).toBe(original);
+
+    const chosen = setAlbumVoice(original, "a", { voice: "zh-CN-liaoning-XiaobeiNeural", rate: 15, pitch: -4 });
+    expect(albumVoice(chosen.photos[0]!)).toEqual({ voice: "zh-CN-liaoning-XiaobeiNeural", rate: 15, pitch: -4 });
+    expect(chosen.photos[1]).toBe(original.photos[1]);
+    expect(setAlbumVoice(chosen, "a", { voice: "zh-CN-liaoning-XiaobeiNeural", rate: 15, pitch: -4 })).toBe(chosen);
+    expect(() => setAlbumVoice(chosen, "a", { rate: 15.5, pitch: 0 })).toThrow(/声音设置无效/);
+    expect(setAlbumVoice(chosen, "missing", AUTO_VOICE)).toBe(chosen);
+  });
+});
+
+describe("voice parameters", () => {
+  it("omits automatic and zero settings so the server defaults apply", () => {
+    expect(voiceParams(AUTO_VOICE)).toEqual({});
+    expect(voiceParams({ voice: "zh-HK-HiuMaanNeural", rate: 0, pitch: 8 })).toEqual({
+      voice: "zh-HK-HiuMaanNeural", pitch: "+8Hz",
+    });
+    expect(voiceParams({ rate: -25, pitch: -30 })).toEqual({ rate: "-25%", pitch: "-30Hz" });
+    expect(validVoiceSettings({ voice: undefined, rate: RATE_RANGE.max, pitch: PITCH_RANGE.min }))
+      .toEqual({ rate: RATE_RANGE.max, pitch: PITCH_RANGE.min });
+    expect(validVoiceSettings({ rate: RATE_RANGE.max + 1, pitch: 0 })).toBeUndefined();
+    expect(validVoiceSettings(null)).toBeUndefined();
   });
 });
 

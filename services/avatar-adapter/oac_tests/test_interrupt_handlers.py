@@ -103,11 +103,12 @@ def test_tts_speaks_each_replys_opening_clause_early_when_splitting_on_sentences
     assert tts_env.spoken == []  # "你好，" is too short to stand alone
     h.handle(ctx, _text("text_1", "不错，我们出去走走吧，好吗？还有"), out)
     tts_env.idle()
-    assert tts_env.spoken == ["你好，今天天气不错，", "我们出去走走吧，好吗？"]
+    assert sorted(tts_env.spoken) == sorted(["你好，今天天气不错，", "我们出去走走吧，好吗？"])
     h.handle(ctx, _text("text_1", "别的事，", last=True), out)
     h.handle(ctx, _text("text_2", "好。下一个回答，接着说。", last=True), out)
     tts_env.idle()
-    assert tts_env.spoken[2:] == ["还有别的事，", "好。", "下一个回答，接着说。"]
+    # Synthesis runs on several workers, so only the set of pieces (not their start order) is fixed.
+    assert sorted(tts_env.spoken[2:]) == sorted(["还有别的事，", "好。", "下一个回答，接着说。"])
 
 
 @pytest.mark.parametrize(("text", "end"), [("嗯，", None), ("嗯，好的，", 5), ("好。", 2), ("Hello, world.", 6)])

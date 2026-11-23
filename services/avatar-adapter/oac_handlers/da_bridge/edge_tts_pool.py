@@ -104,6 +104,7 @@ class EdgeTTSPool:
                  request_timeout_s: float = 20.0, tick_s: float = 2.0, warm_retry_s: float = 10.0,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._config = TTSConfig(voice, rate, "+0%", pitch, "SentenceBoundary")
+        self._voice, self._rate, self._pitch = voice, rate, pitch
         self._connect_impl = connect
         self._max_idle = max_idle
         self._warm = warm
@@ -132,17 +133,27 @@ class EdgeTTSPool:
 
     # ------------------------------------------------------------------ thread-safe API
 
-    def synthesize(self, text: str) -> bytes:
+    def synthesize(self, text: str, *, voice: Optional[str] = None, rate: Optional[str] = None,
+                   pitch: Optional[str] = None) -> bytes:
         """MP3 audio of ``text`` (24 kHz mono); blocks the calling thread."""
         audio = bytearray()
-        self.synthesize_stream(text, audio.extend)
+        self.synthesize_stream(text, audio.extend, voice=voice, rate=rate, pitch=pitch)
         return bytes(audio)
 
-    def synthesize_stream(self, text: str, on_audio: Callable[[bytes], None]) -> None:
-        """Calls ``on_audio`` with each MP3 fragment as it arrives (on the pool thread); blocks until done."""
+    def synthesize_stream(self, text: str, on_audio: Callable[[bytes], None], *, voice: Optional[str] = None,
+                          rate: Optional[str] = None, pitch: Optional[str] = None) -> None:
+        """Calls ``on_audio`` with each MP3 fragment as it arrives (on the pool thread); blocks until done.
+
+        ``voice``, ``rate`` and ``pitch`` override the pool's defaults for this request only; connections are
+        voice-independent, so one pool serves every session's voice.
+        """
         if self._closed:
             raise EdgeTTSError("edge tts pool is closed")
-        future = asyncio.run_coroutine_threadsafe(self._synthesize(text, on_audio), self._loop)
+        config = self._config
+        if voice is not None or rate is not None or pitch is not None:
+            config = TTSConfig(voice or self._voice, rate or self._rate, "+0%", pitch or self._pitch,
+                               "SentenceBoundary")
+        future = asyncio.run_coroutine_threadsafe(self._synthesize(text, on_audio, config), self._loop)
         try:
             future.result(timeout=self._request_timeout_s * 2 + 15)
         except concurrent.futures.TimeoutError:
@@ -184,7 +195,7 @@ class EdgeTTSPool:
     async def _count_idle(self) -> int:
         return len(self._idle)
 
-    async def _synthesize(self, text: str, on_audio: Callable[[bytes], None]) -> None:
+    async def _synthesize(self, text: str, on_audio: Callable[[bytes], None], config: TTSConfig) -> None:
         chunks = list(_comm.split_text_by_byte_length(
             _comm.escape(_comm.remove_incompatible_characters(text)), _MAX_SSML_BYTES))
         conn = self._take_idle()
@@ -201,7 +212,7 @@ class EdgeTTSPool:
                 conn = await self._open()
             try:
                 for chunk in chunks:
-                    await self._request(conn, chunk, deliver)
+                    await self._request(conn, chunk, deliver, config)
             except asyncio.CancelledError:
                 self._spawn_discard(conn)
                 raise
@@ -218,8 +229,9 @@ class EdgeTTSPool:
             self._ensure_warm()
             return
 
-    async def _request(self, conn: _Conn, escaped: bytes, on_audio: Callable[[bytes], None]) -> None:
-        ssml = _comm.mkssml(self._config, escaped)
+    async def _request(self, conn: _Conn, escaped: bytes, on_audio: Callable[[bytes], None],
+                       config: TTSConfig) -> None:
+        ssml = _comm.mkssml(config, escaped)
         await conn.ws.send_str(_comm.ssml_headers_plus_data(_comm.connect_id(), _comm.date_to_string(), ssml))
         conn.last_activity = self._clock()
         received = False

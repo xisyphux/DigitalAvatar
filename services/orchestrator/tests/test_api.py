@@ -532,3 +532,51 @@ def test_cors_allows_desktop_origin(client: TestClient) -> None:
         "Origin": "https://evil.example", "Access-Control-Request-Method": "POST",
     })
     assert "access-control-allow-origin" not in resp.headers
+
+
+def test_portrait_voice_is_validated_and_staged_with_every_offer(client: TestClient, fake_oac: FakeOac) -> None:
+    session = create_session(client)
+    sid, token = session["session_id"], session["session_token"]
+    base = f"/v1/sessions/{sid}/avatar"
+    headers = {**auth(token), "Content-Type": "image/jpeg"}
+    for query in ("voice=en-US-JennyNeural", "voice=zh-CN-Xiao'><x", "rate=10%", "rate=+1000%", "pitch=+5hz"):
+        reply = client.put(f"{base}/portrait?{query}", content=JPEG_SAMPLE, headers=headers)
+        assert (reply.status_code, reply.json()["detail"]) == (422, "INVALID_VOICE")
+    assert client.app.state.manager.get(sid).avatar_portrait is None
+
+    query = "layout=whole_scene&voice=zh-CN-liaoning-XiaobeiNeural&rate=%2B20%25&pitch=-5Hz"
+    assert client.put(f"{base}/portrait?{query}", content=JPEG_SAMPLE, headers=headers).status_code == 204
+    scene = {"crop": {"x": 0, "y": 0, "width": 1, "height": 1},
+             "source": {"x": 0, "y": 0.125, "width": 1, "height": 0.75}}
+    fake_oac.portrait_responses.append(
+        httpx.Response(200, json={"portrait_overlay": scene, "portrait_renderer": "whole_scene"}))
+    reply = client.post(f"{base}/offer", json={"type": "offer", "sdp": "v=0 offer-sdp"}, headers=auth(token))
+    assert reply.status_code == 200
+    assert dict(fake_oac.portraits[-1].url.params) == {
+        "layout": "whole_scene", "voice": "zh-CN-liaoning-XiaobeiNeural", "rate": "+20%", "pitch": "-5Hz"}
+
+
+def test_voice_preview_requires_the_client_token_and_maps_engine_errors(
+    client: TestClient, fake_oac: FakeOac,
+) -> None:
+    session = create_session(client)
+    assert client.post("/v1/tts/preview").status_code == 401
+    assert client.post("/v1/tts/preview", headers=auth(session["session_token"])).status_code == 401
+    bad = client.post("/v1/tts/preview?voice=en-US-JennyNeural", headers=auth(CLIENT_TOKEN))
+    assert (bad.status_code, bad.json()["detail"]) == (422, "INVALID_VOICE")
+    assert fake_oac.previews == []
+
+    ok = client.post("/v1/tts/preview?voice=zh-CN-YunxiNeural&pitch=%2B5Hz", headers=auth(CLIENT_TOKEN))
+    assert ok.status_code == 200 and ok.content == b"ID3mp3" and ok.headers["content-type"] == "audio/mpeg"
+    forwarded = fake_oac.previews[-1]
+    assert dict(forwarded.url.params) == {"voice": "zh-CN-YunxiNeural", "pitch": "+5Hz"}
+    assert forwarded.headers["Authorization"] == f"Bearer {INTERNAL_KEY}"
+
+    for engine, expected in ((httpx.Response(429), (429, "VOICE_PREVIEW_BUSY")),
+                             (httpx.Response(422), (422, "INVALID_VOICE")),
+                             (httpx.Response(404), (409, "VOICE_PREVIEW_UNAVAILABLE")),
+                             (httpx.Response(200, content=b"<html>", headers={"Content-Type": "text/html"}),
+                              (502, "VOICE_PREVIEW_UNREACHABLE"))):
+        fake_oac.preview_responses.append(engine)
+        reply = client.post("/v1/tts/preview", headers=auth(CLIENT_TOKEN))
+        assert (reply.status_code, reply.json()["detail"]) == expected

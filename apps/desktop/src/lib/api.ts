@@ -5,6 +5,7 @@ import {
   type CreateSessionResponse,
 } from "@da/protocol";
 import { portraitRegion, type NormalizedRect, type PortraitCrop, type PortraitRenderer } from "./portraitCrop.js";
+import type { VoiceParams } from "./voices.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -83,10 +84,17 @@ async function rejectsSceneLayout(response: Response, layout: "scene" | "whole_s
 }
 
 /** Upload the explicitly selected portrait before WebRTC signaling. */
-type PortraitUploadOptions =
+type PortraitUploadOptions = (
   | { layout: "scene"; faceRegion?: NormalizedRect; renderer?: Exclude<PortraitRenderer, "whole_scene"> }
   | { layout: "whole_scene" }
-  | { layout?: "overlay" | "full"; framing?: "manual" };
+  | { layout?: "overlay" | "full"; framing?: "manual" }
+) & { voice?: VoiceParams };
+
+function setVoiceParams(params: URLSearchParams, voice: VoiceParams | undefined): void {
+  for (const [name, value] of Object.entries(voice ?? {})) {
+    if (typeof value === "string") params.set(name, value);
+  }
+}
 
 export async function setSessionPortrait(
   baseUrl: string,
@@ -109,6 +117,7 @@ export async function setSessionPortrait(
   } else if (layout !== "whole_scene" && options.framing) {
     params.set("framing", options.framing);
   }
+  setVoiceParams(params, options.voice);
   const url = `${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/avatar/portrait`;
   const upload = (query: string) => fetchImpl(url + query, {
     method: "PUT",
@@ -127,6 +136,37 @@ export async function setSessionPortrait(
     throw err;
   }
   if (!res.ok) throw await failure(res, "上传角色照片");
+}
+
+const VOICE_PREVIEW_HINTS: Record<string, string> = {
+  VOICE_PREVIEW_BUSY: "试听太频繁，请稍后再试",
+  VOICE_PREVIEW_UNAVAILABLE: "服务器尚未启用试听，请更新服务端",
+  INVALID_VOICE: "服务器不支持这个声音设置",
+};
+
+/** MP3 of the server's fixed sample sentence; uses the client token because no session exists yet. */
+export async function previewVoice(
+  baseUrl: string,
+  clientToken: string,
+  voice: VoiceParams,
+  fetchImpl: FetchLike = fetch,
+): Promise<Blob> {
+  const params = new URLSearchParams();
+  setVoiceParams(params, voice);
+  const res = await fetchImpl(`${baseUrl}/v1/tts/preview${params.size ? `?${params}` : ""}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${clientToken}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status === 404) throw new ApiError("服务器尚未支持试听，请更新服务端", 404, "Not Found");
+  if (!res.ok) {
+    const err = await failure(res, "试听");
+    const hint = err.code ? VOICE_PREVIEW_HINTS[err.code] : undefined;
+    throw hint ? new ApiError(hint, err.status, err.code) : err;
+  }
+  const audio = await res.blob();
+  if (audio.size === 0) throw new ApiError("服务器返回了空的试听音频", res.status);
+  return audio.type ? audio : new Blob([audio], { type: "audio/mpeg" });
 }
 
 const MAX_PORTRAIT_BYTES = 5 * 1024 * 1024;

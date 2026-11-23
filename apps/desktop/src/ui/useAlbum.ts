@@ -13,6 +13,7 @@ import {
   setAlbumPaintingMotion,
   setAlbumPhotoInteractive,
   setAlbumPortraitCrop,
+  setAlbumVoice,
   updateAlbum,
   type AlbumPhotoRecord,
   type AlbumPortraitMode,
@@ -20,6 +21,7 @@ import {
   type AlbumUpdate,
 } from "../lib/album.js";
 import type { PortraitCrop } from "../lib/portraitCrop.js";
+import type { VoiceSettings } from "../lib/voices.js";
 
 export interface AlbumPhoto extends Omit<AlbumPhotoRecord, "order"> {
   readonly url: string;
@@ -147,6 +149,7 @@ export function useAlbum({ paused }: { paused: boolean }) {
     setPaintingMotion: (id: string, enabled: boolean) =>
       change((latest) => setAlbumPaintingMotion(latest, id, enabled)),
     setPortraitCrop: (id: string, crop?: PortraitCrop) => change((latest) => setAlbumPortraitCrop(latest, id, crop)),
+    setVoice: (id: string, voice: VoiceSettings) => change((latest) => setAlbumVoice(latest, id, voice)),
     setIntervalMinutes: (minutes: number) => change((latest) => setAlbumInterval(latest, minutes)),
     setRotationEnabled: (rotationEnabled: boolean) => change((latest) =>
       latest.rotationEnabled === rotationEnabled ? latest : { ...latest, rotationEnabled }),

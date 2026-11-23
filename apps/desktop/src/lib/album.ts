@@ -1,5 +1,6 @@
 import { newId } from "./ids.js";
 import { validPortraitCrop, type PortraitCrop } from "./portraitCrop.js";
+import { AUTO_VOICE, sameVoice, validVoiceSettings, type VoiceSettings } from "./voices.js";
 
 export const MIN_INTERVAL_MINUTES = 1;
 export const MAX_INTERVAL_MINUTES = 120;
@@ -27,6 +28,8 @@ export interface AlbumPhotoRecord {
   /** Legacy preference. Only an explicit portraitMode opts in to painting in this version. */
   readonly paintingMode?: boolean;
   readonly paintingMotion?: boolean;
+  /** Absent in photos saved by older builds, which speak with the automatic voice. */
+  readonly voice?: VoiceSettings;
   readonly order: number;
 }
 
@@ -127,6 +130,18 @@ export function setAlbumPortraitMode(
 export function setAlbumPaintingMotion(album: AlbumSnapshot, id: string, enabled: boolean): AlbumSnapshot {
   const photo = album.photos.find((item) => item.id === id);
   return photo?.portraitMode === "painting" ? setAlbumPortraitMode(album, id, "painting", enabled) : album;
+}
+
+export function albumVoice(photo: Pick<AlbumPhotoRecord, "voice">): VoiceSettings {
+  return validVoiceSettings(photo.voice) ?? AUTO_VOICE;
+}
+
+export function setAlbumVoice(album: AlbumSnapshot, id: string, voice: VoiceSettings): AlbumSnapshot {
+  if (!validVoiceSettings(voice)) throw new Error("声音设置无效，请重新选择");
+  const photo = album.photos.find((item) => item.id === id);
+  if (!photo || sameVoice(albumVoice(photo), voice)) return album;
+  const updated = { ...photo, voice };
+  return { ...album, photos: album.photos.map((item) => item === photo ? updated : item) };
 }
 
 export function setAlbumPortraitCrop(album: AlbumSnapshot, id: string, crop?: PortraitCrop): AlbumSnapshot {

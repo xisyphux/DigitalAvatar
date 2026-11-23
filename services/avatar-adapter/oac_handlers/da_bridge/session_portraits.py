@@ -10,7 +10,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from ipaddress import ip_address
-from typing import TYPE_CHECKING, Generic, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -31,7 +31,12 @@ _PORTRAIT_SIDE = 1024
 _FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG"}
 _RTC_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _PORTRAIT_PATH = "/internal/v1/portraits/{webrtc_id}"
+_VOICE_PREVIEW_PATH = "/internal/v1/tts/preview"
 Portrait = TypeVar("Portrait")
+
+
+class VoicePreviewBusy(RuntimeError):
+    """A preview was requested before the rate limit allows another synthesis."""
 
 
 @dataclass
@@ -161,12 +166,15 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
                          ] | None = None,
                          prepare_whole_scene: Callable[
                              [Image.Image], tuple[Portrait, WholeScene] | None,
-                         ] | None = None) -> None:
+                         ] | None = None,
+                         parse_voice: Callable[[str | None, str | None, str | None], Any] | None = None,
+                         stage_voice: Callable[[str, Any, Portrait | None], None] | None = None,
+                         preview_voice: Callable[[Any], bytes] | None = None) -> None:
     if not token:
         raise ValueError("DA_INTERNAL_LLM_KEY is required for session portraits")
     authorization = f"Bearer {token}".encode()
 
-    def authorize(request: Request, webrtc_id: str) -> None:
+    def authorize_peer(request: Request) -> None:
         peer = request.client
         try:
             local = peer is not None and ip_address(peer.host).is_loopback
@@ -176,15 +184,43 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             raise HTTPException(status_code=404)
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(), authorization):
             raise HTTPException(status_code=401)
+
+    def authorize(request: Request, webrtc_id: str) -> None:
+        authorize_peer(request)
         if _RTC_ID.fullmatch(webrtc_id) is None:
             raise HTTPException(status_code=422, detail="invalid WebRTC ID")
+
+    if preview_voice is not None and parse_voice is not None:
+        @app.post(_VOICE_PREVIEW_PATH, include_in_schema=False)
+        async def voice_preview(request: Request, voice: str | None = None, rate: str | None = None,
+                                pitch: str | None = None) -> Response:
+            authorize_peer(request)
+            try:
+                choice = parse_voice(voice, rate, pitch)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            try:
+                audio = await run_in_threadpool(preview_voice, choice)
+            except VoicePreviewBusy as exc:
+                raise HTTPException(status_code=429, detail="voice preview rate limited") from exc
+            except Exception as exc:
+                logger.opt(exception=exc).warning("Voice preview failed")
+                raise HTTPException(status_code=502, detail="could not synthesize the preview") from exc
+            return Response(audio, media_type="audio/mpeg")
 
     @app.put(_PORTRAIT_PATH, status_code=204, include_in_schema=False)
     async def put_portrait(webrtc_id: str, request: Request, framing: Literal["auto", "manual"] = "auto",
                            layout: Literal["full", "overlay", "scene", "whole_scene"] = "full",
                            face_region: str | None = None,
-                           renderer: Literal["flashhead", "painting", "painting_layers"] = "flashhead") -> Response:
+                           renderer: Literal["flashhead", "painting", "painting_layers"] = "flashhead",
+                           voice: str | None = None, rate: str | None = None, pitch: str | None = None) -> Response:
         authorize(request, webrtc_id)
+        voice_choice = None
+        if parse_voice is not None and stage_voice is not None:
+            try:
+                voice_choice = parse_voice(voice, rate, pitch)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         if renderer != "flashhead" and layout != "scene":
             raise HTTPException(status_code=422, detail="painting renderer requires scene layout")
         painting = (prepare_layered_painting or prepare_painting) if renderer == "painting_layers" else prepare_painting
@@ -256,6 +292,8 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             raise HTTPException(status_code=502, detail="could not prepare portrait") from exc
         if not store.put(webrtc_id, prepared):
             raise HTTPException(status_code=409, detail="portrait registration is busy")
+        if stage_voice is not None and voice_choice is not None:
+            stage_voice(webrtc_id, voice_choice, prepared)
         if renderer != "flashhead":
             has_layers = renderer == "painting_layers" and overlay is not None and "layers" in overlay
             actual_renderer = "painting_layers" if has_layers else "painting"

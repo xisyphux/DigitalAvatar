@@ -207,6 +207,8 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 
 **调整播报节奏**可在服务端的 `deploy/.env` 设置 `DA_TTS_RATE=+15%` 和 `DA_TTS_SPLIT_ON_COMMAS=false`。语速和音高传给合成服务，数字人引擎用合成后的音频生成口型。整句合成保留句内语调，也可能等更久才开始合成第一句。情感和说话风格需要支持风格控制的 TTS 后端。更新处理器代码时运行 `./simple_run.py restart --build oac`。之后仅修改这些配置时运行 `./simple_run.py restart oac`。
 
+**每张照片的声音**在桌面端「与这张照片对话？」对话框中设置：音色（12 个中文 Edge 音色，含东北话、陕西话、粤语、台湾腔）、语速、音高，并可试听。选择随相册照片保存在本机，每次通话随照片一起上传（协议见[接口文档](architecture/protocol.md)）。「自动」及数值为 0 时沿用上表的 `DA_TTS_*`；照片被识别为动物且音色为「自动」时，OAC 使用 `EdgeTTS.animal_voice`（默认 `zh-CN-XiaoyiNeural`）。2026-11-23 用真实 Edge 服务实测：12 个音色均可合成；语速 −30% / +50% 使示例句时长从 4.75 s 变为 6.77 s / 3.19 s；音高 +20Hz 使云希的中位基频约升高 18 Hz，−20Hz 只降低约 3 Hz，所以向下调音高效果有限。`zh-TW-YunJheNeural` 虽在官方列表中，但合成时连接被关闭或无响应，已从可选列表移除。Edge TTS 是非官方接口，音色可能随微软服务变化而失效。
+
 桌面端只需 `VITE_ORCHESTRATOR_URL`（见 `apps/desktop/.env.example`）；访问令牌在应用设置中填写，不打包进应用。
 
 客户端从另一台机器（Mac/Windows）连接时，编排器需要：

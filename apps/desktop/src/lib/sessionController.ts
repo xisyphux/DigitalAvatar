@@ -13,6 +13,7 @@ import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.
 import type { Settings } from "./settings.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
+import type { VoiceParams } from "./voices.js";
 import {
   AvatarPeer,
   AvatarSignalingError,
@@ -183,7 +184,13 @@ export class SessionController {
 
   // ------------------------------------------------------------------------------------------ lifecycle
 
-  async start(settings: Settings, portrait?: Blob, portraitCrop?: PortraitCrop, portraitRenderer?: PortraitRenderer): Promise<void> {
+  async start(
+    settings: Settings,
+    portrait?: Blob,
+    portraitCrop?: PortraitCrop,
+    portraitRenderer?: PortraitRenderer,
+    voice?: VoiceParams,
+  ): Promise<void> {
     if (this.state.phase === "starting" || this.state.phase === "running" || this.state.phase === "ending") return;
     const generation = ++this.generation;
     this.settings = settings;
@@ -216,9 +223,9 @@ export class SessionController {
       this.session = session;
       if (prepared) {
         await setSessionPortrait(settings.baseUrl, session.session_id, session.session_token, prepared.jpeg, undefined, wholeScene ? {
-          layout: "whole_scene",
+          layout: "whole_scene", voice,
         } : {
-          layout: "scene", faceRegion: prepared.faceRegion, renderer: portraitRenderer,
+          layout: "scene", faceRegion: prepared.faceRegion, renderer: portraitRenderer, voice,
         });
         if (generation !== this.generation) return;
         this.portraitScene = { renderer: portraitRenderer };

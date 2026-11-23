@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSession, deleteSession, detectPlatform, setSessionPortrait, ApiError, type FetchLike } from "../src/lib/api.js";
+import {
+  createSession,
+  deleteSession,
+  detectPlatform,
+  previewVoice,
+  setSessionPortrait,
+  ApiError,
+  type FetchLike,
+} from "../src/lib/api.js";
+import { voiceParams } from "../src/lib/voices.js";
 import { latencyReducer, EMPTY_LATENCY } from "../src/lib/latency.js";
 import {
   loadSettings,
@@ -177,6 +186,38 @@ describe("REST api", () => {
     await expect(setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "whole_scene" }))
       .rejects.toMatchObject({ code: "WHOLE_SCENE_UNAVAILABLE" });
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("sends the photo's voice settings with the portrait upload", async () => {
+    const fetchImpl = vi.fn<FetchLike>().mockResolvedValue(new Response(null, { status: 204 }));
+    const portrait = new Blob(["jpeg"], { type: "image/jpeg" });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, {
+      layout: "whole_scene", voice: voiceParams({ voice: "zh-CN-YunxiNeural", rate: 20, pitch: -6 }),
+    });
+    await setSessionPortrait("http://o", "sess_1", "st", portrait, fetchImpl, { layout: "scene", voice: {} });
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=whole_scene&voice=zh-CN-YunxiNeural&rate=%2B20%25&pitch=-6Hz",
+      "http://o/v1/sessions/sess_1/avatar/portrait?layout=scene",
+    ]);
+  });
+
+  it("previews a voice with the client token and explains engine refusals", async () => {
+    const fetchImpl = vi.fn<FetchLike>().mockResolvedValueOnce(
+      new Response(new Uint8Array([0x49, 0x44, 0x33]), { status: 200, headers: { "Content-Type": "audio/mpeg" } }),
+    );
+    const audio = await previewVoice("http://o", "ct", voiceParams({ rate: -10, pitch: 0 }), fetchImpl);
+    expect(audio.type).toBe("audio/mpeg");
+    expect(audio.size).toBe(3);
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith("http://o/v1/tts/preview?rate=-10%25", expect.objectContaining({
+      method: "POST", headers: { Authorization: "Bearer ct" },
+    }));
+
+    fetchImpl.mockReset().mockResolvedValueOnce(json(429, { detail: "VOICE_PREVIEW_BUSY" }));
+    await expect(previewVoice("http://o", "ct", {}, fetchImpl)).rejects.toThrow("试听太频繁，请稍后再试");
+    fetchImpl.mockReset().mockResolvedValueOnce(json(404, { detail: "Not Found" }));
+    await expect(previewVoice("http://o", "ct", {}, fetchImpl)).rejects.toThrow(/更新服务端/);
+    fetchImpl.mockReset().mockResolvedValueOnce(new Response(new Uint8Array(), { status: 200 }));
+    await expect(previewVoice("http://o", "ct", {}, fetchImpl)).rejects.toThrow(/空的试听音频/);
   });
 
   it("labels the platform", () => {
