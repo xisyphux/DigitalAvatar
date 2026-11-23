@@ -23,14 +23,18 @@ subclass in the module.
 
 from __future__ import annotations
 
+import fractions
 import functools
 import math
 import os
 import time
+from collections.abc import Iterator
 from typing import Any, Dict, List
 
+import av
 import handlers.client.rtc_client.client_handler_rtc as _upstream_rtc
 from aiortc.codecs import h264
+from av.video.reformatter import ColorRange, Colorspace
 from loguru import logger
 from pydantic import Field
 
@@ -75,6 +79,67 @@ def install_bitrate_hysteresis() -> None:
     h264.H264Encoder.target_bitrate = _HysteresisBitrate(original.fget, set_target, doc=original.__doc__)
 
 
+_X264_OPTIONS = {"tune": "zerolatency", "preset": "veryfast"}
+_BT709 = 1  # H.264 VUI code for BT.709 matrix and primaries (same primaries as sRGB)
+_SRGB_TRANSFER = 13  # IEC 61966-2-1: frames carry photo pixels, so browsers should apply the image tone curve
+_LIMITED_RANGE = 1
+
+
+def _bt709_frame(frame: av.VideoFrame) -> av.VideoFrame:
+    if frame.format.name == "yuv420p":
+        return frame
+    return frame.reformat(format="yuv420p", dst_colorspace=Colorspace.ITU709, dst_color_range=ColorRange.MPEG)
+
+
+def _encode_frame_libx264(encoder: Any, frame: av.VideoFrame, force_keyframe: bool) -> Iterator[bytes]:
+    """aiortc's libx264 path with Constrained High (veryfast, no B-frames) and tagged BT.709 colour.
+
+    OAC pins ``ultrafast``/Baseline and lets libswscale convert RGB with untagged BT.601, which browsers
+    decode as BT.709 (skin shifts towards yellow). At equal bitrate this measured ~2.2–3 dB PSNR better for
+    ~0.6 ms more per frame (docs/benchmarks/container-stack.md).
+    """
+    codec = encoder.codec
+    if codec and (frame.width != codec.width or frame.height != codec.height
+                  or abs(encoder.target_bitrate - codec.bit_rate) / codec.bit_rate > 0.1):
+        encoder.buffer_data = b""
+        encoder.buffer_pts = None
+        encoder.codec = None
+    frame = _bt709_frame(frame)
+    frame.pict_type = av.video.frame.PictureType.I if force_keyframe else av.video.frame.PictureType.NONE
+    if encoder.codec is None:
+        codec = av.CodecContext.create("libx264", "w")
+        codec.width, codec.height = frame.width, frame.height
+        codec.bit_rate = encoder.target_bitrate
+        codec.pix_fmt = "yuv420p"
+        codec.framerate = fractions.Fraction(h264.MAX_FRAME_RATE, 1)
+        codec.time_base = fractions.Fraction(1, h264.MAX_FRAME_RATE)
+        codec.options = dict(_X264_OPTIONS)
+        codec.profile = "high"
+        codec.colorspace = codec.color_primaries = _BT709
+        codec.color_trc = _SRGB_TRANSFER
+        codec.color_range = _LIMITED_RANGE
+        encoder.codec = codec
+        logger.info(f"DigitalAvatar RTC: libx264 {frame.width}x{frame.height} veryfast/High, BT.709 tagged")
+    data = b"".join(bytes(packet) for packet in encoder.codec.encode(frame))
+    if data:
+        yield from encoder._split_bitstream(data)
+
+
+def install_encoder_quality() -> None:
+    """Replace OAC's libx264 settings (process-wide, idempotent); hardware encoders keep OAC's path."""
+    upstream = h264.H264Encoder._encode_frame
+    if getattr(upstream, "_da_quality", False):
+        return
+
+    def encode_frame(self: Any, frame: av.VideoFrame, force_keyframe: bool) -> Iterator[bytes]:
+        if getattr(self, "_preferred_encoder", _upstream_rtc._selected_h264_encoder) != "libx264":
+            return upstream(self, frame, force_keyframe)
+        return _encode_frame_libx264(self, frame, force_keyframe)
+
+    encode_frame._da_quality = True  # type: ignore[attr-defined]
+    h264.H264Encoder._encode_frame = encode_frame
+
+
 class ClientRtcServerIceConfigModel(_upstream_rtc.ClientRtcConfigModel):
     server_ice_servers: List[Dict[str, Any]] = Field(
         default_factory=list,
@@ -83,6 +148,9 @@ class ClientRtcServerIceConfigModel(_upstream_rtc.ClientRtcConfigModel):
     video_bitrate_hysteresis: bool = Field(
         default=True,
         description="Damp REMB-driven H.264 bitrate changes that re-create the encoder (keyframe bursts).",
+    )
+    video_encoder_quality: bool = Field(
+        default=True, description="libx264 veryfast/Constrained High with tagged BT.709 instead of OAC's ultrafast.",
     )
     session_portraits: bool = Field(
         default=False, description="Expose the private session portrait registration routes for FlashHead.",
@@ -99,6 +167,8 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
         super().load(engine_config, handler_config)
         if getattr(handler_config, "video_bitrate_hysteresis", True):
             install_bitrate_hysteresis()
+        if getattr(handler_config, "video_encoder_quality", True):
+            install_encoder_quality()
 
     def server_rtc_configuration(self) -> Dict[str, Any]:
         servers = getattr(self.handler_config, "server_ice_servers", None) or []

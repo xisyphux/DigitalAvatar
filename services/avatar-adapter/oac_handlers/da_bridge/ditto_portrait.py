@@ -36,8 +36,9 @@ HOP_SAMPLES = HOP_FRAMES * SAMPLES_PER_FRAME
 _WINDOW_SAMPLES = sum(CHUNK) * SAMPLES_PER_FRAME + 80
 _CROP = 512
 _MAX_SIDE = 1024
-# The compositor remaps the head box on the CPU every frame; larger boxes are downscaled first.
-_MAX_BOX_SIDE = 640
+# The compositor remaps the head box on the CPU every frame; larger boxes are downscaled first. Measured per frame:
+# 640 px 18.6 ms, 800 px 25.8 ms (P95 28.1), 1024 px 31.7 ms (P95 34.5) against a 40 ms budget at 25 FPS.
+_MAX_BOX_SIDE = 800
 _CFG = "ditto_cfg/v0.4_hubert_cfg_pytorch.pkl"
 _EMOTION = [3, 4]  # Ditto labels: happy + neutral keeps a resting smile.
 

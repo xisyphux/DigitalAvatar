@@ -98,3 +98,49 @@ def test_portrait_routes_receive_the_tts_voice_callbacks(monkeypatch) -> None:
     assert kwargs["preview_voice"] == speech.preview
     kwargs["stage_voice"]("rtc-wired", session_voices.VoiceChoice(), SimpleNamespace(animal=True))
     assert session_voices.SESSION_VOICES.take("rtc-wired") == session_voices.VoiceChoice("zh-CN-YunxiaNeural")
+
+
+def test_libx264_frames_are_constrained_high_and_tagged_bt709(monkeypatch) -> None:
+    import fractions
+
+    import av
+    import numpy as np
+    from aiortc.codecs import h264
+
+    monkeypatch.setattr(h264.H264Encoder, "_encode_frame", h264.H264Encoder._encode_frame)
+    monkeypatch.setattr(rtc._upstream_rtc, "_selected_h264_encoder", "libx264")
+    rtc.install_encoder_quality()
+    rtc.install_encoder_quality()  # idempotent
+    encoder = h264.H264Encoder()
+    rgb = np.zeros((96, 128, 3), np.uint8)
+    rgb[:] = (214, 163, 140)
+    units: list[bytes] = []
+    for index in range(3):
+        frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb[..., ::-1]), format="bgr24")
+        frame.pts, frame.time_base = index * 3000, fractions.Fraction(1, 90000)
+        units += list(encoder._encode_frame(frame, force_keyframe=index == 0))
+    decoder = av.CodecContext.create("h264", "r")
+    stream = b"".join(b"\x00\x00\x00\x01" + unit for unit in units)
+    decoded = [f for packet in decoder.parse(stream) for f in decoder.decode(packet)]
+    decoded += [f for packet in decoder.parse(None) for f in decoder.decode(packet)]
+    assert decoded and decoded[0].colorspace == 1 and decoded[0].color_range == 1
+    assert decoder.profile == "High"
+    plane = decoded[0].planes[0]
+    luma = np.frombuffer(bytes(plane), np.uint8).reshape(-1, plane.line_size)[:96, :128]
+    assert abs(float(np.median(luma)) - 164) <= 2  # BT.709 limited-range luma of (214, 163, 140); BT.601 gives 167
+
+
+def test_hardware_encoders_keep_the_upstream_path(monkeypatch) -> None:
+    from aiortc.codecs import h264
+
+    calls: list[str] = []
+
+    def upstream(self, frame, force_keyframe):
+        calls.append("upstream")
+        yield b"nal"
+
+    monkeypatch.setattr(h264.H264Encoder, "_encode_frame", upstream)
+    rtc.install_encoder_quality()
+    encoder = h264.H264Encoder()
+    encoder._preferred_encoder = "h264_nvenc"
+    assert list(encoder._encode_frame(object(), False)) == [b"nal"] and calls == ["upstream"]
