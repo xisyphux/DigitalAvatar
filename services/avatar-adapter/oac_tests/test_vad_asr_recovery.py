@@ -202,3 +202,97 @@ def test_voice_like_clips_near_the_volume_gate_are_logged_once_per_second(monkey
         "VAD quiet voice-like audio: -47.0 dB, prob 0.90, gate -50 dB (accepted)",
         "VAD quiet voice-like audio: -55.0 dB, prob 0.90, gate -50 dB (ignored)",
     ]
+
+
+def _real_vad_context():
+    from handlers.vad.silerovad.vad_handler_silero import SileroVADConfigModel
+
+    handler = HandlerAudioVADASRRecovery()
+    session = SimpleNamespace(session_info=SimpleNamespace(session_id="s1"), shared_states=None)
+    return handler, handler.create_context(session, SileroVADConfigModel(end_delay=9600))
+
+
+def test_energy_detected_reconnection_resumes_the_turn_instead_of_ending_it_again() -> None:
+    _, context = _real_vad_context()
+    clip = np.zeros(context.clip_size, np.float32)
+    context.speaking_status = SpeakingStatus.POST_END
+    context.last_stream_end_time = 0
+    context.silence_length = context.config.end_delay + 4 * context.clip_size
+    context.current_db = -22.0  # above post_end_energy_threshold, while the model still says "not speech"
+    extra: dict = {}
+    for index in range(context.config.start_delay // context.clip_size):
+        _, extra = context.update_status(0.1, clip, timestamp=(index + 1) * context.clip_size)
+    assert extra.get("reconnect_triggered") and context.speaking_status == SpeakingStatus.START
+    _, extra = context.update_status(0.1, clip, timestamp=5000)
+    assert not extra.get("human_speech_end")  # upstream alone ended the resumed turn on this very clip
+    assert context.speaking_status == SpeakingStatus.START
+
+
+def test_mic_input_is_summarised_every_five_seconds(monkeypatch) -> None:
+    from da_bridge import vad_handler_silero_asr_recovery as recovery
+
+    logged: list[str] = []
+    monkeypatch.setattr(recovery.logger, "info", logged.append)
+    clock = [10.0]
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: clock[0])
+    context = SimpleNamespace(da_mic=recovery._MicStats(10.0), input_enabled=True, speaking_status=SpeakingStatus.END)
+
+    def mic(value: int) -> SimpleNamespace:
+        audio = np.full((1, 320), value, np.int16)
+        return SimpleNamespace(type=ChatDataType.MIC_AUDIO, data=SimpleNamespace(get_main_data=lambda: audio))
+
+    recovery.HandlerAudioVADASRRecovery._count_mic(context, mic(3277))
+    context.da_mic.max_prob = 0.42
+    context.input_enabled = False
+    clock[0] += 5.0
+    recovery.HandlerAudioVADASRRecovery._count_mic(context, mic(100))
+    assert logged == ["VAD mic: 640 samples in 5.0s (320 while listening), peak -20.0 dBFS, max speech prob 0.42"]
+    assert context.da_mic.samples == 0 and context.da_mic.since == 15.0
+
+
+@pytest.mark.parametrize(("raw", "noise"), [
+    ("<|zh|><|NEUTRAL|><|Speech|><|withitn|>91是质数吗？", False),
+    ("<|zh|><|NEUTRAL|><|Speech|><|withitn|>两个。", False),
+    ("<|zh|><|NEUTRAL|><|Speech|><|withitn|>喂喂喂。", False),
+    ("<|zh|><|EMO_UNKNOWN|><|Speech|><|withitn|>嗯。", True),
+    ("<|zh|><|EMO_UNKNOWN|><|Speech|><|withitn|>啊，嗯", True),
+    ("<|nospeech|><|EMO_UNKNOWN|><|Event_UNK|><|woitn|>the", True),
+    ("<|en|><|EMO_UNKNOWN|><|Cough|><|woitn|>ok", True),
+])
+def test_noise_transcripts_are_recognised(raw: str, noise: bool) -> None:
+    text = adapted_asr._TAG.sub("", raw).strip()
+    assert adapted_asr.is_noise(raw, text) is noise
+
+
+def test_sensevoice_detects_the_language_and_drops_noise(monkeypatch) -> None:
+    calls: list[dict] = []
+    handler = adapted_asr.HandlerASREmptySignal()
+    handler.model = SimpleNamespace(generate=lambda **kwargs: calls.append(kwargs) or [
+        {"text": "<|zh|><|EMO_UNKNOWN|><|Speech|><|withitn|>嗯。"}])
+    signals: list[ChatSignal] = []
+    context = SimpleNamespace(
+        audio_slice_context=SimpleNamespace(flush=lambda: None),
+        output_audios=[np.zeros(16000, dtype=np.float32)],
+        audio_dump_file=None,
+        emit_signal=signals.append,
+        submit_data=lambda *_args, **_kwargs: pytest.fail("noise must not reach the LLM"),
+    )
+    stream = ChatStreamIdentity(data_type=ChatDataType.HUMAN_AUDIO, builder_id=1, stream_id=2)
+    inputs = SimpleNamespace(type=ChatDataType.HUMAN_AUDIO, is_last_data=True, stream_id=stream,
+                             data=SimpleNamespace(get_main_data=lambda: np.zeros(512, dtype=np.float32)))
+    monkeypatch.setattr(adapted_asr, "slice_data", lambda *_args: [])
+
+    handler.handle(context, inputs, {ChatDataType.HUMAN_TEXT: SimpleNamespace(definition=object())})
+
+    assert calls[0]["language"] == "auto" and calls[0]["use_itn"] is True
+    assert [s.signal_data for s in signals] == [{"event": "asr_empty_result"}]
+
+
+def test_sensevoice_does_not_keep_user_audio_on_disk(tmp_path, monkeypatch) -> None:
+    from handlers.asr.sensevoice import asr_handler_sensevoice as upstream
+
+    monkeypatch.setattr(upstream.DirectoryInfo, "get_project_dir", staticmethod(lambda: str(tmp_path)))
+    handler = adapted_asr.HandlerASREmptySignal()
+    context = handler.create_context(SimpleNamespace(session_info=SimpleNamespace(session_id="s1")))
+    assert context.audio_dump_file is None
+    assert not (tmp_path / "dump_talk_audio.pcm").exists()

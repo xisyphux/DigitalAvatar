@@ -31,7 +31,8 @@ default:
         module: da_bridge/vad_handler_silero_asr_recovery
         speaking_threshold: 0.5
         start_delay: 2048
-        end_delay: 5000
+        # Silence (samples at 16 kHz) that ends a turn. 5000 (0.31 s) split sentences at natural 0.44-0.5 s pauses.
+        end_delay: 9600
         buffer_look_back: 5000
         speech_padding: 512
         # Idle clips quieter than this never start a turn (upstream default -40 dB missed normal-volume

@@ -1,11 +1,14 @@
+import faulthandler
 import os
 import time
+from dataclasses import dataclass
 from typing import Optional, cast
 
 import numpy as np
 from chat_engine.common.handler_base import HandlerDetail
 from chat_engine.contexts.handler_context import HandlerContext
 from chat_engine.contexts.session_context import SessionContext
+from chat_engine.data_models.chat_data.chat_data_model import ChatData
 from chat_engine.data_models.chat_data_type import ChatDataType
 from chat_engine.data_models.chat_signal import ChatSignal, SignalFilterRule
 from chat_engine.data_models.chat_signal_type import ChatSignalSourceType, ChatSignalType
@@ -17,6 +20,30 @@ _EMPTY_ASR_EVENT = "asr_empty_result"
 _UPSTREAM_ROOT = os.path.dirname(os.path.abspath(_upstream_vad.__file__))
 _QUIET_MARGIN_DB = 10.0
 _QUIET_LOG_INTERVAL_S = 1.0
+_MIC_LOG_INTERVAL_S = 5.0
+_STALL_DUMP_S = float(os.environ.get("DA_VAD_STALL_DUMP_S") or 0)
+_stall_file = None
+
+
+def _arm_stall_dump() -> None:
+    """faulthandler's watchdog runs without the GIL, so it can show what holds the VAD thread or the GIL."""
+    global _stall_file
+    if not _STALL_DUMP_S:
+        return
+    if _stall_file is None:
+        _stall_file = open(f"/tmp/da-vad-stall-{os.getpid()}.log", "a", buffering=1)
+    faulthandler.dump_traceback_later(_STALL_DUMP_S, repeat=False, file=_stall_file)
+
+
+@dataclass
+class _MicStats:
+    """Microphone input reaching VAD in one log interval: tells "nothing sent" from "silence" from "not speech"."""
+
+    since: float
+    samples: int = 0
+    heard_samples: int = 0
+    peak: float = 0.0
+    max_prob: float = 0.0
 
 
 class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
@@ -30,14 +57,76 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
     def handler_root(self, _value: Optional[str]) -> None:
         pass
 
+    def load(self, engine_config, handler_config=None) -> None:
+        super().load(engine_config, handler_config)
+        # Each session's VAD thread runs the AGC warm-up before reading any microphone audio. Its first librosa
+        # mel-spectrogram call JIT-compiles numba code; during the first session after a restart (Ditto, encoder
+        # and TTS threads starting at once) that held the microphone for ~8 s. Compile it while loading instead.
+        started = time.monotonic()
+        agc = _upstream_vad.create_mel_agc(sample_rate=16000, n_mels=80, n_fft=1024, hop_length=256)
+        agc.warmup()
+        agc.update_gain(np.zeros(1024, np.float32))
+        logger.info(f"VAD: AGC warmed up in {(time.monotonic() - started) * 1000:.0f} ms")
+
+    def warmup_context(self, session_context: SessionContext, handler_context: HandlerContext) -> None:
+        started = time.monotonic()
+        super().warmup_context(session_context, handler_context)
+        logger.info(f"VAD: session warm-up took {(time.monotonic() - started) * 1000:.0f} ms before reading audio")
+
     def create_context(self, session_context: SessionContext, handler_config=None) -> HandlerContext:
         context = cast(_upstream_vad.HumanAudioVADContext, super().create_context(session_context, handler_config))
         context.da_active_playback_streams: set[str] = set()
         context.da_quiet_logged_at = 0.0
+        context.da_mic = _MicStats(time.monotonic())
+        resume = context._update_status_on_post_end
+
+        def update_status_on_post_end(clip: np.ndarray, timestamp: Optional[int] = None):
+            audio, extra = resume(clip, timestamp)
+            if extra.get("reconnect_triggered"):
+                # Upstream resumes the turn with the silence counter still past end_delay when the resumed speech was
+                # caught by the energy check rather than the model, ending it again on the next clip.
+                context.silence_length = 0
+            return audio, extra
+
+        context._update_status_on_post_end = update_status_on_post_end
         return context
+
+    def handle(self, context: HandlerContext, inputs: ChatData, output_definitions) -> None:
+        if inputs.type == ChatDataType.MIC_AUDIO:
+            _arm_stall_dump()
+            self._count_mic(cast(_upstream_vad.HumanAudioVADContext, context), inputs)
+        super().handle(context, inputs, output_definitions)
+
+    def destroy_context(self, context: HandlerContext) -> None:
+        if _STALL_DUMP_S:
+            faulthandler.cancel_dump_traceback_later()
+        super().destroy_context(context)
+
+    @staticmethod
+    def _count_mic(context: _upstream_vad.HumanAudioVADContext, inputs: ChatData) -> None:
+        stats: _MicStats = context.da_mic
+        audio = inputs.data.get_main_data()
+        if audio is not None and audio.size:
+            samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if audio.dtype != np.float32:
+                samples = samples / 32767
+            stats.samples += samples.size
+            if context.input_enabled or context.speaking_status == _upstream_vad.SpeakingStatus.POST_END:
+                stats.heard_samples += samples.size
+            stats.peak = max(stats.peak, float(np.abs(samples).max()))
+        now = time.monotonic()
+        if now - stats.since >= _MIC_LOG_INTERVAL_S:
+            peak_db = 20 * np.log10(stats.peak) if stats.peak > 0 else -120.0
+            logger.info(f"VAD mic: {stats.samples} samples in {now - stats.since:.1f}s "
+                        f"({stats.heard_samples} while listening), peak {peak_db:.1f} dBFS, "
+                        f"max speech prob {stats.max_prob:.2f}")
+            context.da_mic = _MicStats(now)
 
     def _inference(self, context: _upstream_vad.HumanAudioVADContext, clip: np.ndarray, sr: int = 16000):
         prob = super()._inference(context, clip, sr)
+        stats: _MicStats | None = getattr(context, "da_mic", None)
+        if stats is not None:
+            stats.max_prob = max(stats.max_prob, float(prob))
         # Upstream zeroes the probability of clips under volume_threshold while idle; log voice-like clips near or
         # under that gate (upstream stores the clip's level in current_db first) to diagnose missed turns.
         if (context.speaking_status == _upstream_vad.SpeakingStatus.END

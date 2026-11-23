@@ -45,6 +45,8 @@ services:
     environment:
       # Only the bridge key; the orchestrator's other secrets are not passed to OAC.
       DA_INTERNAL_LLM_KEY: ${DA_INTERNAL_LLM_KEY:?set DA_INTERNAL_LLM_KEY in deploy/.env}
+      # Diagnostics: dump all thread stacks to /tmp when VAD gets no microphone input for this many seconds.
+      DA_VAD_STALL_DUMP_S: ${DA_VAD_STALL_DUMP_S:-}
     volumes:
       - ./configs/generated/oac.docker.yaml:/opt/da/config/oac.yaml:ro
       - ../third_party/OpenAvatarChat/models:/opt/oac/models

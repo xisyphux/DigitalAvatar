@@ -1,3 +1,4 @@
+import os
 import re
 from typing import Dict, cast
 
@@ -12,11 +13,63 @@ from chat_engine.data_models.runtime_data.data_bundle import DataBundle
 from engine_utils.general_slicer import slice_data
 from handlers.asr.sensevoice import asr_handler_sensevoice as _upstream_asr
 from loguru import logger
+from pydantic import Field
 
 _EMPTY_ASR_EVENT = "asr_empty_result"
+_TAG = re.compile(r"<\|(.*?)\|>")
+# SenseVoice tags each result <|language|><|emotion|><|event|><|itn|>; events other than Speech are noise.
+_SPEECH_EVENT = "Speech"
+_INTERJECTIONS = frozenset("嗯啊呃哦额唉诶喔噢哈呀嘿哼")
+_PUNCTUATION = re.compile(r"[\s，。！？、,.!?…~]+")
+
+
+class ASREmptySignalConfig(_upstream_asr.ASRConfig):
+    language: str = Field(default="auto", description="SenseVoice language: auto, or zh, yue, en, ja, ko.")
+    use_itn: bool = Field(default=True, description="Punctuation and digits in the transcript.")
+    drop_non_speech: bool = Field(
+        default=True, description="Treat no-speech, non-Speech events and lone interjections as empty results.")
+
+
+def is_noise(raw: str, text: str) -> bool:
+    """A transcript that should not reach the LLM: coughs, clicks or a lone filler sound."""
+    tags = _TAG.findall(raw)
+    if (tags and tags[0] == "nospeech") or (len(tags) >= 3 and tags[2] != _SPEECH_EVENT):
+        return True
+    words = _PUNCTUATION.sub("", text)
+    return len(words) <= 2 and all(char in _INTERJECTIONS for char in words)
 
 
 class HandlerASREmptySignal(_upstream_asr.HandlerASR):
+    def __init__(self) -> None:
+        super().__init__()
+        self.da_language = "auto"
+        self.da_use_itn = True
+        self.da_drop_non_speech = True
+
+    def get_handler_info(self):
+        info = super().get_handler_info()
+        info.config_model = ASREmptySignalConfig
+        return info
+
+    def load(self, engine_config, handler_config=None):
+        super().load(engine_config, handler_config)
+        self.da_language = getattr(handler_config, "language", self.da_language)
+        self.da_use_itn = getattr(handler_config, "use_itn", self.da_use_itn)
+        self.da_drop_non_speech = getattr(handler_config, "drop_non_speech", self.da_drop_non_speech)
+
+    def create_context(self, session_context, handler_config=None):
+        context = cast(_upstream_asr.ASRContext, super().create_context(session_context, handler_config))
+        # Upstream records every utterance to dump_talk_audio.pcm; user audio must not be kept on disk.
+        dump = context.audio_dump_file
+        if dump is not None:
+            context.audio_dump_file = None
+            dump.close()
+            try:
+                os.remove(dump.name)
+            except OSError:
+                pass
+        return context
+
     def handle(
         self,
         context: HandlerContext,
@@ -56,10 +109,15 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
             logger.info("dump audio")
             asr_context.audio_dump_file.write(output_audio.tobytes())
 
-        result = self.model.generate(input=output_audio, batch_size_s=10)
+        result = self.model.generate(input=output_audio, batch_size_s=10, language=self.da_language,
+                                     use_itn=self.da_use_itn)
         logger.info(result)
         asr_context.output_audios.clear()
-        output_text = re.sub(r"<\|.*?\|>", "", result[0]["text"])
+        raw = result[0]["text"]
+        output_text = _TAG.sub("", raw).strip()
+        if output_text and self.da_drop_non_speech and is_noise(raw, output_text):
+            logger.info(f"SenseVoice result treated as noise: {raw}")
+            output_text = ""
         if not output_text:
             logger.info("SenseVoice returned no text; notifying VAD")
             if inputs.stream_id is not None:
