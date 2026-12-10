@@ -24,7 +24,7 @@
 | electron-builder | 26.18.0 | MIT | 打包（仅构建期） | |
 | lucide-react | 1.76.0 | ISC | 界面图标 | |
 | coturn（可选） | 官方镜像 | BSD-3-Clause | TURN | |
-| vLLM（可选，未启用） | 官方镜像 | Apache-2.0 | 本地 LLM | 未下载模型 |
+| vLLM（可选，`local-llm` profile） | 官方镜像 `vllm/vllm-openai:v0.33.0` | Apache-2.0 | 本地 LLM（线上对话在用） | 镜像与模型见下方“模型与素材” |
 | Codex CLI（可选，原型） | npm `@openai/codex` 0.171.0（原生方式安装在服务器用户目录；容器方式打进 `da-orchestrator:dev-codex` 镜像，不在仓库内） | Apache-2.0 | `DA_LLM_PROVIDER=codex` 的 LLM/VLM 后端 | 模型调用受 OpenAI 账户条款约束，见下文 |
 | NVIDIA CUDA 基础镜像 | `nvidia/cuda:12.8.0-base-ubuntu24.04` | NVIDIA Deep Learning Container License + Ubuntu 组件各自的许可 | `da-oac` 镜像基础层 | 分发镜像前需复核 NVIDIA 条款；PyTorch 带入的 `nvidia-*` CUDA/cuDNN wheel 受 NVIDIA EULA 约束 |
 | uv | 0.10.9（复制进 `da-oac` 镜像） | MIT / Apache-2.0 | 镜像内安装 Python 与依赖 | |

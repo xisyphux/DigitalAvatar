@@ -12,3 +12,8 @@
 ## 后果
 
 - 当前所有基准的“首音”不含真实 LLM 首 token 时延；接入云 LLM 后必须重测。
+
+## 更新（2026-11-23）
+
+- 本地 vLLM 已验证：`vllm/vllm-openai:v0.33.0` 在 RTX 5090（sm_120）上运行 Qwen3-8B 与 Qwen3-32B-AWQ，启动和推理均无内核报错。线上对话已改用 GPU0 上的 Qwen3-32B-AWQ，走 `openai` 提供者，单路首字中位 84 ms（[容器化基准](../benchmarks/container-stack.md#本地-llm-评估vllm--qwen32026-11-23)、[部署指南](../deployment.md#本地-llmvllm已在线上使用)）。vLLM 绑定的显卡由 `DA_LLM_GPU` 指定。
+- 上面“首音不含真实 LLM 首 token”的结论只适用于 mock 基准。Codex 与本地 vLLM 的实测见 [Codex 基准](../benchmarks/codex-llm-smoke.md) 与容器化基准。OpenAI 兼容**云端**服务仍未实测。

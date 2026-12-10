@@ -1,55 +1,66 @@
 # 系统架构（PoC 实现版）
 
-> 本文描述**仓库中已实现**的结构与数据流。性能数字只引用 [benchmarks](../benchmarks/) 中的实测结果；未实测部分会标注“未验证”。
+> 本文描述**仓库中已实现**的结构与数据流，依据代码 `bda36f6`（2026-11-23）。性能数字只引用 [benchmarks](../benchmarks/) 中的实测结果；未实测部分会标注“未验证”。
 
 ## 1. 组件与边界
 
-```mermaid
-flowchart LR
-    subgraph Desktop[桌面端 apps/desktop · Electron + React]
-        UI[UI / 设置 / 授权开关]
-        PC[packages/perception-client<br/>MediaPipe + 时间窗口检测器]
-        CTL[控制通道客户端<br/>WS + outbox + 断线续传]
-        RTCc[WebRTC 客户端<br/>麦克风 + 占位视频 → OAC]
-    end
-    subgraph Server[Ubuntu · 2×RTX 5090]
-        ORCH[services/orchestrator<br/>FastAPI :8100]
-        subgraph OAC[OpenAvatarChat :8282（仅 127.0.0.1）]
-            VAD[SileroVAD] --> ASR[SenseVoice]
-            ASR --> BR[da_bridge LLM 处理器]
-            BR --> TTS[da_bridge 可打断 EdgeTTS]
-            TTS --> AV[LiteAvatar GPU0]
-        end
-    end
-    LLM[(云 LLM / Codex CLI / mock)]
-    VLM[(云 VLM / Codex CLI / mock)]
+[![DigitalAvatar 系统组件详图](system-components.drawio.svg)](system-components.drawio.svg)
 
-    UI --> CTL
-    PC -- perception.* 事件 --> CTL
-    CTL <-- "WSS /v1/ws（控制事件）" --> ORCH
-    RTCc -- "SDP 经 /v1/sessions/{id}/avatar/offer 代理" --> ORCH
-    ORCH -- 转发 fastrtc 信令 --> OAC
-    RTCc <-- "WebRTC 媒体 + DataChannel 'text'" --> OAC
-    BR -- "OpenAI 兼容 /llm/v1/chat/completions<br/>X-DA-Session-Id" --> ORCH
-    ORCH --> LLM
-    ORCH --> VLM
-```
+[README](../../README.md#系统架构) 中的[系统总览图](system-overview.drawio.svg)是这张图的简化版，两张图的连线编号与配色一致。两张图都是内嵌 draw.io XML 的 SVG，可用 VS Code 的 Draw.io Integration 扩展（`hediet.vscode-drawio`）直接打开和编辑。代码变化影响组件或数据流时，请同步修改两张图，并更新副标题中的代码基线。
+
+| 编号 | 方向 | 协议 / 端点 | 鉴权 |
+| --- | --- | --- | --- |
+| ① | 桌面端 → 编排器 | HTTPS REST `/v1/...` | 建会话、试听：客户端访问令牌。其余：会话 JWT |
+| ② | 桌面端 ⇄ 编排器 | WSS `/v1/ws?token=<会话 JWT>` | 会话 JWT |
+| ③ | 桌面端 ⇄ OAC | WebRTC 媒体 + DataChannel `text` | `webrtc_id` 由编排器签发，并在信令代理处校验归属 |
+| ④ | 编排器 → OAC | `/webrtc/offer`、`/internal/v1/portraits/{webrtc_id}`、`/internal/v1/tts/preview` | OAC 只监听 127.0.0.1。`/internal/*` 另外要求回环地址和 `DA_INTERNAL_LLM_KEY` |
+| ⑤ | OAC → 编排器 | `POST /llm/v1/chat/completions` + `X-DA-Session-Id` | `DA_INTERNAL_LLM_KEY` |
+| ⑥ | 编排器 → 模型 | OpenAI 兼容 API（本地 vLLM 或云端）、`codex app-server`（编排器子进程） | 云端密钥只在编排器 |
+| ⑦ | OAC → Edge TTS | wss | 无需密钥（非官方接口） |
 
 | 模块 | 职责 | 不负责 |
 | --- | --- | --- |
 | `packages/protocol` | 控制事件 schema v1（Python Pydantic 为唯一来源 → JSON Schema → TS 类型/校验器）、fixtures | 媒体 |
-| `services/orchestrator` | 鉴权（客户端访问令牌 → 短期会话 JWT）、会话生命周期与限额、WS 控制通道（seq/ack/去重/重放）、感知事件融合、触发器、按需视觉、LLM 路由、打断、指标 | 音视频编解码、ASR/TTS |
-| `services/avatar-adapter` | 渲染 OAC 配置、fastrtc 信令转发与 `webrtc_id` 校验、OAC 侧桥接处理器（`oac_handlers/da_bridge`）、E2E 基准客户端 | 修改上游源码 |
-| `third_party/OpenAvatarChat` | VAD/ASR/TTS/数字人渲染与 WebRTC 媒体（锁定 commit 见 `third_party/LOCK.json`） | 业务编排 |
+| `services/orchestrator` | 鉴权（客户端访问令牌 → 短期会话 JWT）、会话生命周期与限额、WS 控制通道（seq/ack/去重/重放）、感知事件融合、触发器、按需视觉、LLM/VLM 路由（mock / openai / codex，Codex 线程复用与预建）、信令代理与照片/音色暂存、试听代理、打断、指标 | 音视频编解码、ASR/TTS |
+| `services/avatar-adapter` | 渲染 OAC 配置（引擎、音色、TURN、filler 等）、fastrtc 信令转发与 `webrtc_id` 校验、OAC 侧桥接处理器（`oac_handlers/da_bridge`，见 1.1）、E2E 基准客户端 | 修改上游源码 |
+| `third_party/` | OpenAvatarChat（VAD/ASR/TTS/数字人渲染/WebRTC 媒体）、FlashHead Lite、Ditto、LivePortrait（锁定 commit 见 `third_party/LOCK.json`） | 业务编排 |
 | `packages/perception-client` | 本地 MediaPipe 关键点 → 去抖后的手势/姿态/在场事件 | 上传原始视频 |
-| `apps/desktop` | Electron 外壳（沙箱渲染进程、`app://desktop` + CSP、媒体权限、令牌加密保存）、设备权限、媒体采集与播放、授权 UI、控制/媒体通道管理；**不持有任何云 API 密钥** | 模型推理 |
+| `apps/desktop` | Electron 外壳（沙箱渲染进程、`app://desktop` + CSP、媒体权限、令牌加密保存）、设备权限、媒体采集与播放、授权 UI、控制/媒体通道管理、电子相册（IndexedDB 本地保存、全屏轮播、按照片设置音色）；**不持有任何云 API 密钥** | 模型推理 |
+| `deploy/`、`scripts/`、`simple_run.py` | Compose 栈（`oac`、`orchestrator`，可选 `vllm` / `coturn`）、OAC 配置渲染、镜像构建、启停与监控 | 存放密钥（只来自被 git 忽略的 `deploy/.env`） |
+
+### 1.1 OAC 处理器链（`da_bridge`）
+
+OAC 按 `RtcClient → SileroVad → SenseVoice → LLM → Edge_TTS → 数字人` 处理每路会话。模板 [`oac_liteavatar_edgetts.yaml`](../../services/avatar-adapter/templates/oac_liteavatar_edgetts.yaml) 把每个环节替换为 `da_bridge` 子类。这些子类只依赖 OAC 已安装的包。
+
+| OAC 配置名 | `da_bridge` 模块 | 相对上游的改动 |
+| --- | --- | --- |
+| `RtcClient` | `client_handler_rtc_server_ice` | - 显式指定服务端 ICE 列表。默认只用 host 候选，避开不可达 STUN 带来的 5 s 等待。<br>- H.264 码率滞回。<br>- libx264 使用 veryfast / Constrained High，并标注 BT.709 |
+| `SileroVad` | `vad_handler_silero_asr_recovery` | - ASR 返回空结果后，只为匹配的音频流恢复收音。<br>- 判停静音为 9600 采样（0.6 s）。<br>- 加载时完成 AGC 预热。<br>- 每 5 s 输出 `VAD mic` 诊断日志 |
+| `SenseVoice` | `asr_handler_sensevoice_empty_signal` | - 空结果、非语音事件和单独的语气词都按空结果通知 VAD，不发给 LLM。<br>- 开启 ITN（标点、数字）。<br>- 不再写入用户语音文件 |
+| `LLMOrchestratorBridge` | `llm_handler_orchestrator_bridge` | - 转发到编排器 `/llm/v1`，附带 `X-DA-Session-Id`。<br>- 可选即时应答 `DA_LLM_FILLER_TEXT`（默认关闭），不进入对话历史 |
+| `Edge_TTS` | `tts_handler_edgetts_interruptible`、`edge_tts_pool`、`session_voices` | - 打断后丢弃旧文本流。<br>- 复用 wss 长连接池并保活，用 PyAV 流式解码。<br>- 每段回复的第一个分句单独合成；0.25 s 内未收到音频时，在另一条连接上重发。<br>- 按会话领取音色、语速和音高 |
+| `LiteAvatar` | `avatar_handler_liteavatar_interruptible` | 丢弃已取消的音频流，并追加幂等打断（[ADR-0005](../decisions/0005-adapter-side-interrupt-fix.md)） |
+| `FlashHead` | `avatar_handler_flashhead`，以及 `session_portraits`、`flashhead_portrait_framing`、`portrait_subject`、`ditto_*`、`painting_*` | - 音画时钟逐帧对齐，抑制已取消的 TTS 输入。<br>- 按 `webrtc_id` 一次性领取会话照片。<br>- 整图照片按主体分流，见 3.6。<br>- 支持画作口型 |
+
+`render-config` 只允许启用一个 LLM 处理器，即桥接处理器。`DA_AVATAR_ENGINE=flashhead-lite` 时会移除 LiteAvatar，改用 FlashHead，并要求单 GPU、单会话、25 FPS。处理器说明与测试见 [services/avatar-adapter](../../services/avatar-adapter/README.md)。
 
 ## 2. 关键设计：编排器“扮演” OAC 的 LLM
 
 OAC 内部链路为 `VAD → ASR → LLM → TTS → Avatar`。我们**不改上游源码**，而是：
 
 1. 在 OAC 配置中用 `da_bridge/llm_handler_orchestrator_bridge`（继承上游 `LLMOpenAICompatible`）替换 LLM 处理器，`api_url` 指向编排器 `/llm/v1`，API key 为仅服务端使用的 `DA_INTERNAL_LLM_KEY`，并在每次请求附带 `X-DA-Session-Id`（= OAC 会话 id = `webrtc_id`）。
-2. 编排器在该端点里完成：会话定位 → 感知上下文融合（最近手势/姿态/在场）→ 触发令牌解析 → 必要时按需取帧 + VLM → 转发到配置的 LLM（`mock`、OpenAI 兼容云端，或原型期经本机 `codex app-server` 调用的 Codex，见 [ADR-0007](../decisions/0007-codex-cli-prototype-llm.md)）→ 流式返回。
+2. 编排器在该端点中依次完成：
+   1. 定位会话；
+   2. 融合感知上下文（最近的手势、姿态、在场）；
+   3. 解析触发令牌；
+   4. 必要时按需取帧并调用 VLM；
+   5. 可选注入当前时间（`DA_LLM_CLOCK_CONTEXT`）；
+   6. 转发到配置的 LLM，并流式返回。
+
+   可选的 LLM 后端：
+   - `mock`；
+   - OpenAI 兼容端点，可以是本地 vLLM 或云端；
+   - 原型期经本机 `codex app-server` 调用的 Codex。同一会话复用线程，并预建一个备用线程，见 [ADR-0007](../decisions/0007-codex-cli-prototype-llm.md)。
 3. 因此 ASR/TTS/口型/音视频同步全部沿用 OAC 能力，编排逻辑集中在编排器，便于测试和替换。
 
 详见 [ADR-0001](../decisions/0001-orchestrator-as-oac-llm.md)。
@@ -67,12 +78,20 @@ sequenceDiagram
     O-->>C: session_id, session_token(JWT), ws_url, avatar.offer_url, webrtc_id, ice_servers, limits
     C->>O: WS /v1/ws?token=JWT → session.hello
     O-->>C: session.welcome (heartbeat_interval_ms, limits, consent)
+    opt 相册照片角色（FlashHead Lite）
+        C->>O: PUT /v1/sessions/{id}/avatar/portrait（JPEG/PNG ≤ 5 MiB、layout、voice/rate/pitch）
+        O-->>C: 204（照片只保存在该会话的内存中）
+    end
     C->>O: POST avatar/offer (SDP, webrtc_id, Bearer JWT)
+    opt 会话带照片
+        O->>A: PUT /internal/v1/portraits/{webrtc_id}（内部令牌，仅回环）
+        A-->>O: 200 portrait_overlay / portrait_renderer（或 204）
+    end
     O->>A: 转发到 OAC /webrtc/offer（校验 webrtc_id 归属）
     A-->>O: SDP answer
-    O-->>C: SDP answer
+    O-->>C: SDP answer（照片会话附带 portrait_overlay / portrait_renderer）
     C-->>A: WebRTC：麦克风音轨 + 占位视频轨；DataChannel "text"
-    A-->>C: 数字人音视频（LiteAvatar 25 FPS）
+    A-->>C: 数字人音视频（25 FPS）
 ```
 
 要点（均在 PoC 中实测发现）：
@@ -82,10 +101,22 @@ sequenceDiagram
 - DataChannel 必须命名为 `text`，打开后发送 `handshake` 与 `{"type":"init"}`；OAC 在 `stream_start_delay` 期间会忽略 DataChannel 输入。
 - 控制 WS 需要按 `heartbeat_interval_ms` 发送 `session.ping`，否则以 4408 关闭。
 - `DA_MAX_SESSIONS` 默认 1（单卡单路）。客户端异常退出时，会话在 `idle_timeout_s`（默认 120 s）后回收；客户端应显式 `DELETE /v1/sessions/{id}`。
+- 照片必须在首个 offer 之前上传，之后返回 409 `AVATAR_OFFER_ALREADY_STARTED`。OAC 侧暂存的照片只能被对应 `webrtc_id` 领取一次，120 s 内未领取会自动过期。重连时用同一张会话照片和新的 `webrtc_id` 重新暂存。
 
 ### 3.2 语音轮次
 
-麦克风音频 → OAC VAD/ASR → 桥接 LLM 处理器 → 编排器 `/llm/v1/chat/completions`（融合 + LLM 流式）→ OAC EdgeTTS（按句合成）→ LiteAvatar → WebRTC。编排器通过 WS 推送 `assistant.turn`（started/vision_lookup/first_token/completed/cancelled/failed）供 UI 显示。
+麦克风音频依次经过：
+
+1. OAC SileroVAD：静音 0.6 s 判定一句结束。
+2. SenseVoice 转写。
+3. 桥接 LLM 处理器：开启 filler 时先发即时应答。
+4. 编排器 `/llm/v1/chat/completions`：融合上下文，LLM 流式返回。
+5. Edge TTS：第一个分句单独合成，必要时在另一条连接上重发；其余部分按 `split_on_commas` 切分，长连接上流式解码。
+6. 数字人引擎渲染后经 WebRTC 返回。
+
+编排器通过 WS 推送 `assistant.turn`（started/vision_lookup/first_token/completed/cancelled/failed）供 UI 显示。SenseVoice 结果为空（咳嗽、杂音、单独的语气词）时，VAD 恢复收音，这一轮不发给 LLM。
+
+实测（[容器化基准](../benchmarks/container-stack.md#语音回复延迟优化2026-11-22)）：Codex 作为 LLM 时，线上 26 轮真实语音从说完到听到回复的中位数约 4 s，其中最大一项是 LLM 首字。改用本地 vLLM 后，首字约 40–160 ms，但完整语音链路的端到端时延**未测**。
 
 ### 3.3 非语言触发（手势 → 数字人主动回应）
 
@@ -108,25 +139,47 @@ sequenceDiagram
 | DataChannel | `{"header":{"name":"Interrupt"}}` → OAC InterruptHandler 取消播放链，LiteAvatar 清空队列 | 停止正在播放的音视频 |
 | OAC 内 TTS | `da_bridge/tts_handler_edgetts_interruptible` 监听 `STREAM_CANCEL`，丢弃被取消文本流的剩余句子和正在合成的音频 | 防止旧回复“复活” |
 | OAC 内 LiteAvatar | `da_bridge/avatar_handler_liteavatar_interruptible` 丢弃已取消音频流的后续输入，并在 0.08/0.25/0.6 s 追加幂等打断（新回复开始即停止） | 清除打断瞬间已在途的音频 |
+| OAC 内 FlashHead | `da_bridge/avatar_handler_flashhead` 抑制已取消的 TTS 音频流输入，并保持每帧音画样本对应 | 照片角色同样不复活旧回复 |
 
-后两行是 PoC 中发现并修复的问题：上游 EdgeTTS 在打断后仍会把已排队的句子合成出来并开启新的音频流，导致约 1 s 后旧回复继续播放约 2 s；此外打断前一刻已交给 LiteAvatar 的音频偶尔仍会被播出。两处修复后最终基准 10/10 轮无复活，打断到静音 P50 244 ms / P95 290 ms，详见 [ADR-0005](../decisions/0005-adapter-side-interrupt-fix.md) 与 [P1 基线报告](../benchmarks/p1-liteavatar-baseline.md)。
+TTS 和 LiteAvatar 两行是 PoC 中发现并修复的问题：上游 EdgeTTS 在打断后仍会把已排队的句子合成出来并开启新的音频流，导致约 1 s 后旧回复继续播放约 2 s；此外打断前一刻已交给 LiteAvatar 的音频偶尔仍会被播出。两处修复后最终基准 10/10 轮无复活，打断到静音 P50 244 ms / P95 290 ms，详见 [ADR-0005](../decisions/0005-adapter-side-interrupt-fix.md) 与 [P1 基线报告](../benchmarks/p1-liteavatar-baseline.md)。FlashHead Lite 容器单轮打断至静音为 373 ms，样本只有一轮，且超过 300 ms 目标（[单图形象基准](../benchmarks/container-stack.md#flashhead-lite-单图形象)）。
+
+### 3.6 照片角色与整图渲染（FlashHead Lite 引擎）
+
+`DA_AVATAR_ENGINE=flashhead-lite` 时，服务端默认形象来自 `DA_FLASHHEAD_PHOTO`。桌面端也可以从电子相册选一张照片，经确认后随会话上传（见 3.1）。相册默认请求 `layout=whole_scene`，OAC 注册照片时依次判断主体：
+
+1. **人**：InsightFace 检出人脸，MediaPipe 人脸网格确认，且人脸不在一个没有人物框的动物框内。由 Ditto 渲染：音频驱动头部、口型和眨眼，移动原照片的像素，按原比例输出，长边最多 1024 px。
+2. **动物正脸**：检测到哺乳动物，且 X-Pose 关键点为足够大的正脸。由 LivePortrait 动物网络使用同一套运动驱动。
+3. **其他**：回退为 FlashHead 整图画布，即把原图等比放入 512×512 画布。
+
+照片角色的 SDP 应答带有 `portrait_renderer` 与 `portrait_overlay.source`，客户端据此从首帧起按原构图显示视频。用户也可按照片选择「画作口型」（`layout=scene&renderer=painting`，可附加分层头肩动作），由 CPU 驱动嘴眼区域。`DA_WHOLE_SCENE_RENDERER=flashhead` 可关闭 Ditto。各模式的接口格式见[控制协议 §4](protocol.md#4-rest)，部署与模型准备见[部署指南](../deployment.md#flashhead-lite可选)，效果对照见[容器化基准](../benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)。
 
 ## 4. 安全与隐私
 
-- 云 LLM/VLM 密钥只在编排器进程环境中；OAC 只拿到内部 key（`scripts/oac_run.sh` 显式 `env -u` 去掉其他密钥）；桌面端只有客户端访问令牌，换取 15 分钟会话 JWT。
-- OAC HTTP 只监听 `127.0.0.1`，信令由编排器鉴权后代理。
+- 云 LLM/VLM 密钥只在编排器进程环境中。OAC 只拿到内部 key：原生运行时 `scripts/oac_run.sh` 显式 `env -u` 去掉其他密钥，容器中只注入 `DA_INTERNAL_LLM_KEY`。桌面端只有客户端访问令牌，用来换取 15 分钟的会话 JWT。
+- OAC HTTP 只监听 `127.0.0.1`，信令由编排器鉴权后代理。照片暂存与试听这两个 `/internal/*` 接口只接受回环地址和内部令牌。
 - 摄像头：关键点在本地处理；图像仅在用户授权且服务端请求时上传、限速、限大小、不持久化。
-- 日志为结构化 JSON，不记录帧数据与令牌。
+- 相册照片只在用户确认后上传。编排器和 OAC 只在内存中为当前会话保存照片，会话关闭或过期后释放。
+- 上游 SenseVoice 会把用户语音写入 `dump_talk_audio.pcm`。镜像中该文件指向 `/dev/null`，适配层也已删除每个会话的写入。
+- 编排器日志为结构化 JSON，不记录帧数据与令牌。**OAC 日志是上游的 loguru 文本，没有打码**，包含 ASR 文字和 LLM 的输入、输出，对外分享前需先检查。
 
 ## 5. 资源与并发
 
-- GPU0：OAC（LiteAvatar + SenseVoice + SileroVAD），单路空闲时整卡显存约 1.5 GB，对话时约 4.9–5.1 GB（整卡读数，含其他进程，详见基准）。
-- GPU1：预留给可选本地 LLM/VLM（`deploy/docker-compose.yml` 的 `local-llm` profile，**未验证**）或第二路数字人。
-- 并发：默认 1 路。多路需要提高 OAC `concurrent_limit` 与 `DA_MAX_SESSIONS` 并重新压测，**未验证**。
+以下均为整卡读数，含同卡其他进程，详见基准。
+
+- **LiteAvatar 路线**：OAC（LiteAvatar + SenseVoice + SileroVAD）单路空闲约 1.5 GB，对话时约 4.9–5.1 GB（[P1 基线](../benchmarks/p1-liteavatar-baseline.md)）。
+- **FlashHead Lite 路线**：
+  - 仅 FlashHead 时，峰值 7154 MiB。
+  - 与 Ditto 同进程时，合计约 10 GB。
+  - 加载动物模型后，空闲 OAC 从 9.2 GB 增至 10.8 GB（[容器化基准](../benchmarks/container-stack.md)）。
+- **本地 LLM**：vLLM + Qwen3-32B-AWQ（`--max-model-len 8192`）整卡约 28.1 GB，需要单独一张卡。
+- **当前单机分配**：vLLM 在 GPU0（`DA_LLM_GPU=0`），OAC 在 GPU1（`DA_OAC_GPU=1`）。两个变量的 Compose 默认值分别为 1 和 0。
+- **并发**：默认 1 路。FlashHead Lite 的配置渲染强制单会话；LiteAvatar 多路需要提高 OAC `concurrent_limit` 与 `DA_MAX_SESSIONS` 并重新压测，**未验证**。
 
 ## 6. 相关文档
 
+- [系统总览图](system-overview.drawio.svg) / [组件详图](system-components.drawio.svg)
 - [控制协议](protocol.md)
 - [部署指南](../deployment.md)
+- [适配层与 `da_bridge` 处理器](../../services/avatar-adapter/README.md)
 - [架构决策记录](../decisions/)
 - [基准测试](../benchmarks/)

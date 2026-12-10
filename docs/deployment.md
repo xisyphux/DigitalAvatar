@@ -4,10 +4,12 @@
 
 ## 0. 端口与拓扑
 
+组件关系与编号数据流见[系统总览图](architecture/system-overview.drawio.svg)与[组件详图](architecture/system-components.drawio.svg)。
+
 | 组件 | 默认端口 | 说明 |
 | --- | --- | --- |
-| orchestrator（FastAPI） | 8100/TCP | REST（`/v1/sessions`、信令代理 `/v1/sessions/{id}/avatar/offer`）+ 控制 WebSocket `/v1/ws` + OAC 专用 `/llm/v1` |
-| OpenAvatarChat | 8282/TCP（HTTPS，自签名） | WebRTC 信令；媒体走 aiortc 动态 UDP 端口 |
+| orchestrator（FastAPI） | 8100/TCP | REST（`/v1/sessions`、照片上传 `/v1/sessions/{id}/avatar/portrait`、信令代理 `/v1/sessions/{id}/avatar/offer`、试听 `/v1/tts/preview`）+ 控制 WebSocket `/v1/ws` + OAC 专用 `/llm/v1` |
+| OpenAvatarChat | 8282/TCP（HTTPS，自签名，仅 127.0.0.1） | WebRTC 信令，以及照片暂存与试听用的 `/internal/v1/*`（需内部令牌）；媒体走 aiortc 动态 UDP 端口 |
 | coturn（可选） | 3478/UDP+TCP，中继端口段 | 跨 NAT 时必需 |
 | vLLM（可选） | 8000/TCP | 本地 LLM（`local-llm` profile），仅监听 127.0.0.1，需 API Key |
 
@@ -107,7 +109,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 - **用户与挂载**：两个容器以构建参数 `DA_UID`/`DA_GID` 指定的非 root 用户运行，默认取执行脚本的用户。配置、证书和权重以只读方式挂载；`models/` 与 `resource/` 可写。
 - **密钥**：OAC 容器只获得 `DA_INTERNAL_LLM_KEY`；编排器读取整个 `deploy/.env`。
 - **GPU**：
-  - OAC 由 `DA_OAC_GPU`（默认 0）指定，实测整卡显存约 5 GB。
+  - OAC 由 `DA_OAC_GPU`（默认 0）指定。整卡显存实测：LiteAvatar 约 5 GB；FlashHead Lite + Ditto 约 10 GB，加载动物模型后空闲约 10.8 GB。
   - vLLM 由 `DA_LLM_GPU` 指定（默认 1）。数字人在 GPU1 时请设为空闲的 GPU0；Qwen3-32B-AWQ 实测占用约 28 GB。
   - 容器内看到的显卡索引会被重映射为 0，因此不要在容器内设置 `CUDA_VISIBLE_DEVICES`。
 - **重启策略**：`restart: unless-stopped`，Docker 或主机重启后会自动拉起，执行 `down` 后不会。
@@ -207,6 +209,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | `DA_TTS_SPLIT_ON_COMMAS` | 默认 `true`，逗号处即可开始合成。设为 `false` 时保留句内逗号，等到句末标点或回复结束再合成；每段回复的第一个分句（至少 5 个字）仍单独合成，以便尽早开口 |
 | `DA_ICE_SERVERS_JSON` / `DA_OAC_TURN_CONFIG_JSON` | 客户端与 OAC 两侧的 TURN 配置 |
 | `DA_TURN_*` | coturn 渲染参数，`DA_TURN_EXTERNAL_IP` 填公网 IP |
+| `DA_VAD_STALL_DUMP_S` | 诊断用，默认关闭。设为秒数后，若 VAD 在该时长内没有收到麦克风音频，就把 OAC 进程全部线程的调用栈写入容器内 `/tmp/da-vad-stall-<pid>.log` |
 
 **调整播报节奏**可在服务端的 `deploy/.env` 设置 `DA_TTS_RATE=+15%` 和 `DA_TTS_SPLIT_ON_COMMAS=false`。语速和音高传给合成服务，数字人引擎用合成后的音频生成口型。整句合成保留句内语调，也可能等更久才开始合成第一句。情感和说话风格需要支持风格控制的 TTS 后端。更新处理器代码时运行 `./simple_run.py restart --build oac`。之后仅修改这些配置时运行 `./simple_run.py restart oac`。
 
@@ -245,7 +248,7 @@ OAC 服务端的 WebRTC peer 默认只用 host 候选（模板中 `RtcClient.ser
 - `./simple_run.py status`：一次看到容器健康、编排器 `/readyz`（含活动会话数）与 GPU 显存，异常时退出码为 1（见第 3 节“日常运维”）。
 - `GET /healthz` / `GET /readyz`：编排器存活/就绪；`GET /metrics`（Prometheus 文本）与 `/metrics.json`：计数器；`uv run da-avatar-adapter health --insecure`：OAC 可达。
 - 编排器日志为 JSON 行，已对 token/API key 打码；不记录原始图像/音频。**OAC 日志是上游的 loguru 文本，没有打码，并且包含 ASR 识别出的用户语音文字以及 LLM 的输入和回复文本**，对外分享前先检查。
-- 单卡显存：LiteAvatar 路线实测约 5 GB（见 [P1 基准](benchmarks/p1-liteavatar-baseline.md)）。
+- 单卡显存：LiteAvatar 路线实测约 5 GB（见 [P1 基准](benchmarks/p1-liteavatar-baseline.md)）；FlashHead Lite + Ditto 约 10–10.8 GB；vLLM + Qwen3-32B-AWQ 约 28 GB（见[容器化基准](benchmarks/container-stack.md)）。
 
 ## 7. 未验证项
 

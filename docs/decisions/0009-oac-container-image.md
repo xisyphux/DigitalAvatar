@@ -41,3 +41,14 @@
 - **直接使用上游 Dockerfile**：依赖面大，且每次构建重新解析版本，与已验证的环境不一致。
 - **基础镜像改用 `nvidia/cuda:*-cudnn-runtime`**：镜像中会同时存在系统 CUDA 和 wheel 两套库，体积更大，且版本可能与 torch 自带的不一致。
 - **把 Codex 登录态复制进容器或镜像**：存在凭据泄露风险，且 refresh token 会冲突。
+
+## 更新：FlashHead 镜像 target
+
+`oac.Dockerfile` 现有两个最终 target，均基于同一个 `oac-base` 构建：
+
+- `runtime`：LiteAvatar 路线，镜像 `da-oac:dev`。
+- `flashhead`：镜像 `da-oac:flashhead-dev`，由 `deploy/docker-compose.flashhead.yml` 选择。在 base 之上：
+  - 用 `requirements.flashhead.lock.txt` 按哈希安装 FlashHead 所需的额外依赖，FlashAttention wheel 取自 `third_party/wheels`；
+  - 打入 SoulX-FlashHead 推理代码、Ditto `core/`，以及 LivePortrait 的 `src/modules` 与 `src/utils`。
+
+两个 target 的模型权重都由 Compose 挂载，不打进镜像。照片角色的设计见 [ADR-0010](0010-flashhead-photo-avatar-ditto.md)。

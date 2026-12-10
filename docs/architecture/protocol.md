@@ -8,7 +8,7 @@
 
 | 通道 | 承载 | 端点 | 说明 |
 | --- | --- | --- | --- |
-| REST（HTTPS） | 建会话、查/删会话、WebRTC 信令代理 | 编排器 `/v1/...` | 客户端访问令牌或会话 JWT |
+| REST（HTTPS） | 建会话、查/删会话、相册照片与音色上传、音色试听、WebRTC 信令代理 | 编排器 `/v1/...` | 客户端访问令牌或会话 JWT |
 | WebSocket（WSS） | 控制/感知/授权/视觉帧/打断/状态事件 | 编排器 `/v1/ws?token=<会话 JWT>` | 本协议 |
 | WebRTC 媒体 | 麦克风音频 → OAC；数字人音视频 → 客户端 | OAC（fastrtc） | 客户端需发送视频轨（默认黑色占位） |
 | WebRTC DataChannel `text` | `SendHumanText`（触发令牌）、`Interrupt`；OAC 回显文本与状态 | OAC | OAC 原生格式，不经过编排器 |

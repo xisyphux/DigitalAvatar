@@ -1,6 +1,6 @@
 # ADR-0007：原型阶段用 Codex CLI（`codex app-server`）作为 LLM/VLM
 
-- 状态：已采纳（仅限原型/可行性验证；已用登录账号实测时延，见[基准](../benchmarks/codex-llm-smoke.md)）
+- 状态：已采纳（仅限原型/可行性验证；已用登录账号实测时延，见[基准](../benchmarks/codex-llm-smoke.md)）。2026-11-23 起线上对话改用本地 vLLM（[ADR-0006 更新](0006-mock-providers.md#更新2026-11-23)），Codex 仍配置为 VLM，视觉问答尚未实测。
 
 ## 背景
 

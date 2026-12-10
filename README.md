@@ -2,7 +2,7 @@
 
 基于双 NVIDIA RTX 5090 Ubuntu 服务器的写实 AI 数字人系统。客户端运行在 Windows/macOS，支持实时语音对话、用户打断、摄像头场景理解、人体姿态和手势识别，以及低延迟写实数字人音视频输出。
 
-> 状态：PoC。P0 环境与 P1 单路数字人链路已在本机实测（mock LLM/VLM + Edge TTS，结果见 [docs/benchmarks](docs/benchmarks/README.md)）；“性能目标”一节仍为目标值，其他未注明实测的指标均为待测假设。
+> 状态：PoC。P0 环境、P1 单路数字人链路与 Docker Compose 服务栈已在本机实测；当前单机配置为 FlashHead Lite（GPU1）+ 本地 vLLM Qwen3-32B-AWQ（GPU0）+ Edge TTS，结果见 [docs/benchmarks](docs/benchmarks/README.md)。“性能目标”一节仍为目标值，其他未注明实测的指标均为待测假设。
 
 ## 目标与范围
 
@@ -19,63 +19,55 @@
 - 在首版同时自托管全部 LLM/VLM/ASR/TTS 模型。
 - 未经测试就承诺多用户并发或 7×24 高可用。
 
-## 参考架构
+## 系统架构
 
-```mermaid
-flowchart TB
-    subgraph Client[Windows / macOS - Electron + React]
-        Camera[Camera + Microphone]
-        MP[MediaPipe Pose / Hand / Face]
-        UI[Avatar Player + UI]
-        Camera --> MP
-    end
-    subgraph Cloud[Ubuntu Server - 2 x RTX 5090]
-        API[FastAPI: Auth / Session / Event Fusion]
-        AV[OpenAvatarChat + Avatar Engine]
-        RTC[WebRTC Signaling / Media / TURN as needed]
-        STT[ASR / TTS - optional local]
-    end
-    subgraph External[Cloud AI APIs - initial phase]
-        VLM[Multimodal VLM e.g. Qwen-VL service]
-        LLM[Dialogue LLM]
-        Voice[ASR / TTS API]
-    end
-    MP -- structured gesture events --> API
-    Camera -- audio + consented sampled frames --> RTC
-    RTC --> API
-    API --> VLM
-    API --> LLM
-    API --> Voice
-    API --> STT
-    API --> AV
-    AV --> RTC
-    RTC -- synchronized audio/video --> UI
-```
+[![DigitalAvatar 系统总览](docs/architecture/system-overview.drawio.svg)](docs/architecture/system-overview.drawio.svg)
 
-此图是逻辑架构，不代表 OpenAvatarChat 已原生实现所有箭头；具体适配层需在 PoC 中开发、验证。音频/视频路径应避免不必要的转码与重复传输。
+图中只画仓库中已实现的组件。组件、处理器和配置项见[组件详图](docs/architecture/system-components.drawio.svg)与[架构概览](docs/architecture/overview.md)。两张图均为内嵌 draw.io XML 的 SVG，可用 VS Code 的 [Draw.io Integration](https://marketplace.visualstudio.com/items?itemName=hediet.vscode-drawio) 扩展直接打开和编辑。
+
+| 编号 | 方向 | 协议 / 端点 | 内容 |
+| --- | --- | --- | --- |
+| ① | 桌面端 → 编排器 | HTTPS REST `/v1/...` | 建会话：用客户端访问令牌换取 15 分钟会话 JWT。删会话。上传相册照片与音色（`PUT …/avatar/portrait`）。转发 SDP 信令（`POST …/avatar/offer`）。试听音色（`POST /v1/tts/preview`） |
+| ② | 桌面端 ⇄ 编排器 | WSS `/v1/ws?token=<JWT>` | 控制协议 v1，传输感知事件、授权、打断、触发令牌、按需视觉帧和轮次状态。使用 seq/ack，断线后可重放 |
+| ③ | 桌面端 ⇄ OAC | WebRTC（fastrtc / aiortc）+ DataChannel `text` | 上行：麦克风 + 黑色占位视频轨，真实摄像头画面不进入 OAC。下行：数字人 H.264 视频与音频，25 FPS。DataChannel 传送触发令牌和打断 |
+| ④ | 编排器 → OAC | HTTPS `127.0.0.1:8282` | 校验 `webrtc_id` 归属后转发 `/webrtc/offer`。照片会话会先用内部令牌暂存照片与音色（`/internal/v1/portraits/{id}`） |
+| ⑤ | OAC → 编排器 | `POST /llm/v1/chat/completions` | 桥接处理器带 `DA_INTERNAL_LLM_KEY` 与 `X-DA-Session-Id`。编排器融合感知上下文、解析触发令牌，需要时取帧并调用 VLM，然后流式返回 |
+| ⑥ | 编排器 → 模型 | OpenAI 兼容 API / `codex app-server` | `DA_LLM_PROVIDER`、`DA_VLM_PROVIDER` 可选 `mock`、`openai`（本地 vLLM 或云端）或 `codex`。当前：对话用本地 vLLM，视觉用 Codex（视觉问答未实测） |
+| ⑦ | OAC → Edge TTS | wss | 复用长连接，边接收边解码。用户打断后丢弃旧文本流 |
+
+OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → Edge TTS → 数字人引擎 → RtcClient`。上游代码不做修改，自有 `da_bridge` 处理器以子类方式注入（[ADR-0001](docs/decisions/0001-orchestrator-as-oac-llm.md)、[ADR-0005](docs/decisions/0005-adapter-side-interrupt-fix.md)）。数字人引擎二选一：
+
+- **LiteAvatar**：默认，使用示例形象。
+- **FlashHead Lite**：单张照片形象。相册照片可按会话上传，整图由 Ditto 渲染，动物正脸改用 LivePortrait 动物网络。
+
+云端 LLM/VLM 密钥只保存在编排器中，OAC 只拿到内部密钥，桌面端只有访问令牌。
 
 ## 技术栈
 
-| 层 | 首选 | 备注 |
+| 层 | 当前实现 | 备注 |
 | --- | --- | --- |
-| 写实数字人 | [OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat) | 优先验证内置示例，再比较引擎 |
-| 渲染候选 | LiteAvatar / MuseTalk / FlashHead | GPU/模型/许可分别核验 |
+| 写实数字人框架 | [OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat)（锁定 `8b7b3b4`） | 通过 `services/avatar-adapter` 的配置模板与 `da_bridge` 子类处理器适配，不改上游源码 |
+| 数字人引擎 | LiteAvatar（默认）/ FlashHead Lite（单图，当前在用） | 相册整图默认 Ditto，动物正脸用 LivePortrait 动物网络。EchoMimicV2/V3、Wav2Lip 只做过离线对照；MuseTalk 未评估 |
 | 动作与手势 | [MediaPipe](https://github.com/google-ai-edge/mediapipe) | 本地运行；动作事件需时间窗口判断 |
-| 视觉理解 | Qwen-VL 系列兼容 API | 按需上传图像，云端推理 |
-| ASR / TTS | FunASR / CosyVoice 或云 API | 先 API 后自托管，避免首期复杂度 |
+| 语音 | SileroVAD + SenseVoice（运行于 OAC 内）/ Edge TTS（在线） | Edge TTS 为非官方接口；CosyVoice 等自托管 TTS 未接入 |
+| 对话 LLM | 本地 vLLM + Qwen3-32B-AWQ（当前）/ Codex CLI（原型）/ OpenAI 兼容云 API / mock | 编排器统一路由，见 [ADR-0006](docs/decisions/0006-mock-providers.md)、[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md) |
+| 视觉理解 | 按需抽帧 + VLM（Codex 原型 / OpenAI 兼容 API，如 Qwen-VL） | 授权门控、限流、不落盘，见 [ADR-0003](docs/decisions/0003-on-demand-vision-frames.md)；真实 VLM 未实测 |
 | 服务端 | Python + FastAPI | 鉴权、会话、事件融合、编排 |
 | 客户端 | Electron + React + TypeScript | Windows/macOS；界面参考 iPhone 相机，见 [ADR-0008](docs/decisions/0008-electron-desktop-shell.md) |
-| 实时传输 | WebRTC + WebSocket | 媒体与控制通道分离 |
-| 数据 | PostgreSQL（按需） | 会话元数据；不默认存储原始音视频 |
+| 实时传输 | WebRTC（fastrtc / aiortc）+ WebSocket | 媒体与控制通道分离，见 [ADR-0002](docs/decisions/0002-control-ws-vs-datachannel.md) |
+| 部署 | Docker Compose（host 网络）+ `simple_run.py` | 自建 OAC 镜像，见 [ADR-0009](docs/decisions/0009-oac-container-image.md) |
+| 数据 | PostgreSQL（按需，未实现） | 会话元数据；不默认存储原始音视频 |
 
 ## 硬件与 GPU 规划
 
 - 主机：Ubuntu 24.04 LTS（建议），**2 × NVIDIA GeForce RTX 5090，每卡 32GB 显存**。
 - 推荐主机 RAM ≥ 64GB、足够的 NVMe SSD、供电/散热/PCIe 空间；根据实际模型缓存和数据集扩容。
 - NVIDIA 驱动、CUDA、PyTorch、xFormers/FlashAttention 等需匹配 **Blackwell sm_120**。不要默认旧 CUDA 镜像或扩展可直接运行。
-- **GPU 0**：数字人视频生成/渲染（OpenAvatarChat Avatar 引擎）。
-- **GPU 1**：可选本地 ASR/TTS、VLM 或第二路数字人渲染；初期可留作隔离测试。
-- 使用 `CUDA_VISIBLE_DEVICES` 或容器 GPU device 绑定进行隔离；显存和吞吐必须逐引擎实测。双卡显存**不会自动合并为 64GB**。
+- 通过 Compose `device_ids` 绑定显卡（容器内索引会被重映射为 0）：
+  - `DA_OAC_GPU`：OAC 数字人引擎，默认 GPU 0。
+  - `DA_LLM_GPU`：可选本地 vLLM，默认 GPU 1。
+- **当前单机配置**：vLLM + Qwen3-32B-AWQ 在 GPU 0（实测约 28 GB），OAC（FlashHead Lite + Ditto）在 GPU 1（[部署指南](docs/deployment.md#本地-llmvllm已在线上使用)）。
+- 显存和吞吐必须逐引擎实测。双卡显存**不会自动合并为 64GB**。
 
 ## 部署前置条件（Ubuntu）
 
@@ -92,21 +84,24 @@ flowchart TB
    docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu24.04 nvidia-smi
    ```
 
-3. 获取上游项目并固定版本：
+3. 按 `third_party/LOCK.json` 拉取锁定版本的上游，不要直接跟随上游最新提交：
 
    ```bash
-   git clone https://github.com/HumanAIGC-Engineering/OpenAvatarChat.git third_party/OpenAvatarChat
-   cd third_party/OpenAvatarChat
-   git submodule update --init --recursive
+   scripts/fetch_third_party.sh   # OpenAvatarChat；FlashHead 子模块由 oac_setup_flashhead.sh 自动拉取
    ```
 
-4. **先阅读对应 commit 的上游 README、Docker 文档和配置样例**，确认 CUDA 12.8 / RTX 5090 的实际构建和运行命令，再执行。不要在未核验前把历史版本脚本当成稳定接口。
-5. 使用最小配置先启动单路 LiteAvatar/可用引擎，逐步测试 MuseTalk、FlashHead；记录 `nvidia-smi`、GPU 利用率、首帧、首音、FPS、打断时延和日志。
+4. 准备模型与运行环境：
+   - LiteAvatar 路线：`scripts/oac_setup_native.sh`。
+   - FlashHead Lite：再运行 `scripts/oac_setup_flashhead.sh`。
+   - Ditto / LivePortrait 整图渲染：再运行 `scripts/oac_setup_ditto.sh`。
+
+   上游版本升级前，先阅读对应 commit 的上游 README 与配置样例，并在原生环境复测。
+5. 复制 `deploy/.env.example` 为 `deploy/.env` 并填写密钥，然后用 `./simple_run.py start --build` 启动 Compose 服务栈。记录 `nvidia-smi`、首帧、首音、FPS、打断时延和日志（详见[部署指南](docs/deployment.md)）。
 6. 配置 HTTPS/WSS、鉴权、TURN（若 NAT 环境需要），API 密钥仅保存在服务端环境变量或密钥管理系统中。
 
 > 生产部署前还需核查各组件代码许可、模型权重许可、肖像/声音素材授权及用户隐私合规要求。
 
-## 代码仓库规划
+## 代码仓库结构
 
 ```text
 .
@@ -114,24 +109,25 @@ flowchart TB
 ├── AGENTS.md
 ├── simple_run.py          # 服务入口：启动 / 重启 / 停止 / 监控 Docker 服务栈
 ├── apps/
-│   └── desktop/           # Electron + React 客户端
+│   └── desktop/           # Electron + React 客户端（相机风格界面、电子相册）
 ├── services/
-│   ├── orchestrator/      # FastAPI 会话与事件编排
-│   ├── perception/        # 预留：可选服务端视觉适配（未实现）
-│   └── avatar-adapter/    # OpenAvatarChat 适配层
+│   ├── orchestrator/      # FastAPI：鉴权、会话、控制 WS、事件融合、按需视觉、LLM/VLM 路由
+│   ├── avatar-adapter/    # OAC 配置渲染、信令辅助、da_bridge 处理器、端到端基准
+│   └── perception/        # 预留：可选服务端视觉适配（未实现）
 ├── packages/
-│   ├── protocol/          # 共享消息 schema / 类型
-│   └── perception-client/ # MediaPipe 本地识别
+│   ├── protocol/          # 控制协议 v1：Pydantic → JSON Schema → TS 类型 / 校验器
+│   └── perception-client/ # MediaPipe 本地手势 / 姿态 / 在场检测
 ├── deploy/
-│   ├── docker/            # Compose / Dockerfile
-│   └── configs/           # 非敏感配置样例
+│   ├── docker-compose*.yml # 基础栈 + codex / flashhead 叠加配置
+│   ├── docker/            # Dockerfile 与哈希锁定的依赖
+│   └── configs/           # 非敏感配置样例；generated/ 为渲染结果（不入库）
 ├── docs/
-│   ├── architecture/
+│   ├── architecture/      # 架构概览、协议、draw.io 架构图
 │   ├── benchmarks/
 │   └── decisions/
 ├── scripts/               # 拉取上游、安装、运行、GPU 冒烟
 ├── tests/                 # 仓库级测试（目前覆盖 simple_run.py）
-└── third_party/           # 上游项目（按 LOCK.json 锁定版本拉取，不入库）
+└── third_party/           # OAC、FlashHead、Ditto、LivePortrait（按 LOCK.json 锁定版本拉取，不入库）
 ```
 
 除 `services/perception` 外均已实现。各模块说明见 [架构概览](docs/architecture/overview.md)。
@@ -149,20 +145,30 @@ npm run electron:dev -w apps/desktop
 
 服务端（OAC + 编排器）的拉取、安装、启动与 Compose 部署见 [部署指南](docs/deployment.md)。推荐用容器方式：`scripts/compose_up.sh --build`；日常启停和监控用 `./simple_run.py status`、`./simple_run.py restart [--build] [oac]`、`./simple_run.py logs -f oac`（见部署指南第 3 节）。没有 LLM API Key 时可先用 Codex CLI 做原型，见部署指南第 2、3 节。协议见 [docs/architecture/protocol.md](docs/architecture/protocol.md)；第三方许可见 [docs/licenses.md](docs/licenses.md)。
 
-## 核心事件协议（草案）
+## 核心事件协议（v1）
+
+桌面端与编排器之间的控制事件都使用同一信封，经 WSS `/v1/ws` 传输：
 
 ```json
 {
+  "schema_version": "1.0",
   "type": "perception.gesture",
-  "session_id": "example-session",
+  "event_id": "c-01HZY...",
+  "session_id": "s_abc123",
+  "seq": 42,
   "timestamp_ms": 1730000000000,
-  "gesture": "wave_hand",
-  "confidence": 0.91,
-  "source": "mediapipe-local"
+  "source": "mediapipe-local",
+  "ack": 17,
+  "payload": { "gesture": "wave_hand", "confidence": 0.91, "started_at_ms": 1729999999200, "duration_ms": 800, "detector": "wave-v1" }
 }
 ```
 
-协议需补充 schema 版本、序列号、幂等性、时间戳基准、权限和重连行为。用户摄像头帧应由明确的授权状态和采样策略控制。
+- `event_id`：幂等去重。
+- `seq` / `ack`：用于续传；断线重连后由有界 outbox 重放。
+- 授权：`consent.update` 按 seq 单调生效，摄像头上传默认关闭。
+- 兼容：次版本只新增可选字段。
+
+唯一来源是 `packages/protocol/python/da_protocol/models.py`，由它导出 JSON Schema 与 TS 类型。完整事件表、REST 接口和 OAC DataChannel 格式见 [docs/architecture/protocol.md](docs/architecture/protocol.md)。
 
 ## 实施里程碑
 
@@ -196,6 +202,10 @@ npm run electron:dev -w apps/desktop
 ## 参考链接
 
 - [OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat)
+- [SoulX-FlashHead](https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B)
+- [Ditto](https://github.com/antgroup/ditto-talkinghead)
+- [LivePortrait](https://github.com/KlingAIResearch/LivePortrait)
+- [vLLM](https://github.com/vllm-project/vllm)
 - [LiveTalking（备选）](https://github.com/lipku/LiveTalking)
 - [MediaPipe](https://github.com/google-ai-edge/mediapipe)
 - [FunASR](https://github.com/modelscope/FunASR)
@@ -207,13 +217,23 @@ npm run electron:dev -w apps/desktop
 - [x] 双 RTX 5090 环境验证（[P0](docs/benchmarks/p0-environment.md)）
 - [x] P1 数字人 PoC：LiteAvatar + Edge TTS 单路对话、口型、打断（mock LLM，[P1 基线](docs/benchmarks/p1-liteavatar-baseline.md)）
 - [ ] 接入真实云 LLM/VLM 并复测端到端延迟（代码已支持 OpenAI 兼容接口，未实测）
-- [ ] 原型用 Codex CLI 作为 LLM/VLM（`DA_LLM_PROVIDER=codex`，[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)）：已用登录账号跑通文字对话与打断。首 token P50 约 4.8 s / P95 约 7.0 s（[实测](docs/benchmarks/codex-llm-smoke.md)）。线程复用后，复用轮次首 token 约 1.6–1.9 s、首音约 2.8–3.3 s；服务端 ICE 修复后，信令从 5.1 s 降到约 0.13 s（[时延分析](docs/benchmarks/latency-analysis.md)）。只适合验证功能，视觉问答未测
-- [ ] 语音输入路径（VAD + SenseVoice）延迟测量
+- [x] 本地 LLM：vLLM v0.33.0 + Qwen3-32B-AWQ 在 RTX 5090（sm_120）上运行无内核报错，单路 11 轮首字中位 84 ms，已用于线上对话。改用后的完整语音链路端到端时延待测（[实测](docs/benchmarks/container-stack.md#本地-llm-评估vllm--qwen32026-11-23)）
+- [ ] 原型用 Codex CLI 作为 LLM/VLM（`DA_*_PROVIDER=codex`，[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)），当前仍作为 VLM 使用：
+  - 已用登录账号跑通文字对话与打断。首 token P50 约 4.8 s / P95 约 7.0 s（[实测](docs/benchmarks/codex-llm-smoke.md)）。
+  - 线程复用后，复用轮次首 token 约 1.6–1.9 s、首音约 2.8–3.3 s。服务端 ICE 修复后，信令从 5.1 s 降到约 0.13 s（[时延分析](docs/benchmarks/latency-analysis.md)）。
+  - 只适合验证功能，视觉问答未测。
+- [x] 语音输入路径分段时延：Codex 时期线上 26 轮真实语音，说完到听到回复中位约 4 s。已完成的优化：
+  - Edge TTS 长连接池、流式解码与首句对冲；
+  - 空 ASR 恢复收音，VAD 判停改为 0.6 s；
+  - 首个会话的 AGC 预热。
+
+  见[语音多轮](docs/benchmarks/voice-multiturn.md)与[容器化基准](docs/benchmarks/container-stack.md#语音回复延迟优化2026-11-22)。
 - [ ] P2/P3 感知融合（部分完成）：协议、本地检测器、编排器触发与按需视觉已实现并有单元测试；真实摄像头误报/漏报统计未做
 - [ ] 桌面客户端（部分完成）：Electron + React 相机风格界面，单测通过；已在 Linux + Xvfb（假媒体设备）下对接真实后端跑通端到端；macOS / Windows 真机、安装包与 CI 打包未验证
-- [x] 服务端容器化：`da-oac`（GPU0）+ `da-orchestrator`（含 Codex 变体）以 Docker Compose 跑通端到端，显存与帧率和原生一致（[ADR-0009](docs/decisions/0009-oac-container-image.md)、[实测](docs/benchmarks/container-stack.md)）
+- [x] 服务端容器化：`da-oac` + `da-orchestrator`（含 Codex 变体）以 Docker Compose 跑通端到端，显存与帧率和原生一致；可选 vLLM（`local-llm` profile）（[ADR-0009](docs/decisions/0009-oac-container-image.md)、[实测](docs/benchmarks/container-stack.md)）
 - [x] 单图形象 PoC：FlashHead Lite 在单张 RTX 5090 上完成 WebRTC 语音对话和打断测试，支持通过服务端配置换图（[部署指南](docs/deployment.md)、[实测](docs/benchmarks/container-stack.md#flashhead-lite-单图形象)）
-- [x] 桌面电子相册：本地保存、全屏显示和定时换图。选择已授权的人物照片后可使用 FlashHead Lite 发起会话（[客户端说明](apps/desktop/README.md#电子相册)）
+- [x] 桌面电子相册：本地保存、全屏显示和定时换图。选择已授权的人物照片后可使用 FlashHead Lite 发起会话，每张照片可设音色、语速与音高（[客户端说明](apps/desktop/README.md#电子相册)）
+- [x] 相册照片整图渲染：Ditto（默认）移动原照片像素，动物正脸改由 LivePortrait 动物网络渲染；也可按照片改选「画作口型」，可附加分层头肩动作（[部署指南](docs/deployment.md#flashhead-lite可选)、[实测](docs/benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)）
 - [ ] 生产化：TURN 跨网络、多会话压测、监控告警、镜像仓库与 CI 构建
 
 开发代理请先阅读 [AGENTS.md](AGENTS.md)。
