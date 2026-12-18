@@ -9,11 +9,12 @@ interface SheetProps {
   className?: string;
 }
 
-/** Right-hand glass sheet (Esc / backdrop click closes; handled by the caller for Esc). */
+/** Glass panel next to the sidebar (Esc / backdrop click closes; handled by the caller for Esc). */
 export function Sheet({ title, onClose, children, footer, className }: SheetProps) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
-    panel.current?.focus();
+    // Keep focus on a field the content autofocused (e.g. the search box).
+    if (!panel.current?.contains(document.activeElement)) panel.current?.focus();
   }, []);
   return (
     <div className="sheet-layer">

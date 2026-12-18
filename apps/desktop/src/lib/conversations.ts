@@ -141,6 +141,27 @@ export function searchConversations(list: readonly Conversation[], query: string
     c.title.toLocaleLowerCase().includes(needle) || c.messages.some((m) => m.text.toLocaleLowerCase().includes(needle)));
 }
 
+/** Text around the first message that contains `query`, or `null` (e.g. only the title matched). */
+export function matchSnippet(conversation: Conversation, query: string, radius = 24): string | null {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) return null;
+  for (const message of conversation.messages) {
+    const text = message.text.replace(/\s+/g, " ");
+    const at = text.toLocaleLowerCase().indexOf(needle);
+    if (at < 0) continue;
+    const start = Math.max(0, at - radius);
+    const end = Math.min(text.length, at + needle.length + radius);
+    return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+  }
+  return null;
+}
+
+/** The latest turn, shortened, for result lists. */
+export function conversationPreview(conversation: Conversation, max = 40): string {
+  const last = conversation.messages[conversation.messages.length - 1];
+  return last ? clip(last.text.replace(/\s+/g, " ").trim(), max) : "";
+}
+
 export interface ConversationGroup {
   label: string;
   items: Conversation[];

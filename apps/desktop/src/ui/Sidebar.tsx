@@ -13,12 +13,11 @@ import {
   Sparkles,
   SquarePen,
   Trash2,
-  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { groupConversations, searchConversations, type Conversation } from "../lib/conversations.js";
+import { groupConversations, type Conversation } from "../lib/conversations.js";
 
-export type SidebarSheet = "transcript" | "skills" | "album" | "settings";
+export type SidebarSheet = "search" | "transcript" | "skills" | "album" | "settings";
 
 interface Props {
   collapsed: boolean;
@@ -78,20 +77,10 @@ export function Sidebar({
   activeConversationId, locked, onNewConversation, onSelectConversation, onRenameConversation, onPinConversation,
   onDeleteConversation,
 }: Props) {
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-
-  const searching = searchOpen && query.trim() !== "";
-  const groups = useMemo(
-    () => (searching
-      ? [{ label: "搜索结果", items: searchConversations(conversations, query) }]
-      : groupConversations(conversations, Date.now())),
-    [conversations, query, searching],
-  );
+  const groups = useMemo(() => groupConversations(conversations, Date.now()), [conversations]);
 
   useEffect(() => {
     if (!menu) return;
@@ -115,20 +104,6 @@ export function Sidebar({
   useEffect(() => {
     if (collapsed) setMenu(null);
   }, [collapsed]);
-
-  useEffect(() => {
-    if (searchOpen && !collapsed) searchRef.current?.focus();
-  }, [searchOpen, collapsed]);
-
-  const openSearch = () => {
-    if (collapsed) onToggleCollapsed();
-    setSearchOpen(true);
-    searchRef.current?.focus();
-  };
-  const closeSearch = () => {
-    setSearchOpen(false);
-    setQuery("");
-  };
 
   const openMenu = (id: string, anchor: HTMLElement) => {
     if (menu?.id === id) {
@@ -186,7 +161,13 @@ export function Sidebar({
             title={locked ? LOCKED_HINT : `新对话（${MOD}Shift+O）`}
             onClick={onNewConversation}
           />
-          <NavItem icon={<Search size={18} />} label="搜索对话" active={searchOpen && !collapsed} onClick={openSearch} />
+          <NavItem
+            icon={<Search size={18} />}
+            label="搜索对话"
+            title={`搜索对话（${MOD}K）`}
+            active={activeSheet === "search"}
+            onClick={() => onOpenSheet("search")}
+          />
           <div className="sidebar-section">工具</div>
           <NavItem
             icon={<MessageSquareText size={18} />}
@@ -206,32 +187,9 @@ export function Sidebar({
         </nav>
 
         <div className="sidebar-history" hidden={collapsed}>
-          {searchOpen && (
-            <div className="sidebar-search">
-              <Search size={15} />
-              <input
-                ref={searchRef}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.stopPropagation();
-                    closeSearch();
-                  }
-                }}
-                placeholder="搜索对话"
-                aria-label="搜索对话"
-                spellCheck={false}
-              />
-              <button type="button" onClick={closeSearch} aria-label="关闭搜索" title="关闭搜索">
-                <X size={14} />
-              </button>
-            </div>
-          )}
-          {conversations.length === 0 && !searching && (
+          {conversations.length === 0 && (
             <p className="sidebar-empty">开始通话后，对话会自动保存在这里；选中一个对话再开始通话即可接着聊。</p>
           )}
-          {searching && groups[0]?.items.length === 0 && <p className="sidebar-empty">没有匹配的对话</p>}
           {groups.map((group) => group.items.length > 0 && (
             <section key={group.label} className="sidebar-group" aria-label={group.label}>
               <h3 className="sidebar-section">{group.label}</h3>

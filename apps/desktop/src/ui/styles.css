@@ -21,7 +21,6 @@
   --sidebar-chrome: 0px;
   --chrome-left: 16px;
   --chrome-right: 16px;
-  --sheet-top: 0px;
   font-size: 15px;
   -webkit-font-smoothing: antialiased;
 }
@@ -72,12 +71,10 @@ button:disabled {
 .app[data-platform="linux"] {
   /* Space for the titleBarOverlay caption buttons (see electron/main.ts). */
   --chrome-right: 150px;
-  --sheet-top: var(--topbar-h);
 }
 :fullscreen .app {
   --chrome-left: 16px;
   --chrome-right: 16px;
-  --sheet-top: 0px;
   --sidebar-w: 0px;
 }
 :fullscreen .sidebar {
@@ -262,40 +259,6 @@ button:disabled {
 }
 .sidebar-history[hidden] {
   display: none;
-}
-.sidebar-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  margin: 10px 4px 2px;
-  padding: 0 6px 0 10px;
-  border-radius: 9px;
-  background: rgba(118, 118, 128, 0.24);
-  color: var(--label-2);
-}
-.sidebar-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: #fff;
-  font: inherit;
-  font-size: 13.5px;
-  outline: none;
-  user-select: text;
-  -webkit-user-select: text;
-}
-.sidebar-search button {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--label-2);
 }
 .sidebar-empty {
   margin: 12px 12px 0;
@@ -1033,7 +996,7 @@ button:disabled {
 /* ---------------------------------------------------------------- sheets */
 .sheet-layer {
   position: absolute;
-  inset: var(--sheet-top) 0 0 0;
+  inset: 0;
   z-index: 20;
 }
 .sheet-backdrop {
@@ -1042,20 +1005,28 @@ button:disabled {
   background: rgba(0, 0, 0, 0.35);
   animation: fade 0.18s ease-out;
 }
+/*
+ * Floating panel next to the sidebar. It overlaps the top bar's window-drag region, and Electron hit-tests
+ * drag regions by rectangle regardless of stacking, so the panel must opt out or its buttons cannot be clicked.
+ * The width leaves the Windows/Linux caption buttons (top right) uncovered.
+ */
 .sheet {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(400px, 100%);
+  top: 8px;
+  left: 8px;
+  bottom: 8px;
+  width: min(400px, calc(100% - 8px - var(--chrome-right)));
   display: flex;
   flex-direction: column;
-  background: rgba(18, 18, 20, 0.9);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  background: rgba(18, 18, 20, 0.92);
   backdrop-filter: blur(40px) saturate(180%);
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: -20px 0 50px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
   animation: slide-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
   outline: none;
+  -webkit-app-region: no-drag;
 }
 .sheet-header {
   flex: none;
@@ -1345,6 +1316,108 @@ button:disabled {
 .portrait-crop-actions {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+/* search */
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  margin-top: 4px;
+  padding: 0 8px 0 12px;
+  border-radius: 10px;
+  background: var(--cell);
+  color: var(--label-2);
+}
+.search-field:focus-within {
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.search-field input::placeholder {
+  color: var(--label-3);
+}
+.search-field button {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(118, 118, 128, 0.32);
+  color: var(--label-2);
+}
+.search-empty {
+  margin: 16px 4px 0;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.search-group ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.search-group-title {
+  margin: 16px 12px 6px;
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.search-item {
+  width: 100%;
+  display: grid;
+  gap: 3px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+}
+.search-item:hover:not(:disabled),
+.search-item:focus-visible {
+  outline: none;
+  background: rgba(255, 255, 255, 0.07);
+}
+.search-item.active {
+  background: rgba(255, 255, 255, 0.12);
+}
+.search-item:disabled {
+  opacity: 0.45;
+}
+.search-item-title {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.search-item-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.search-item mark {
+  border-radius: 3px;
+  background: rgba(255, 214, 10, 0.3);
+  color: #fff;
 }
 
 /* transcript */
@@ -1851,7 +1924,7 @@ button:disabled {
 }
 @keyframes slide-in {
   from {
-    transform: translateX(100%);
+    transform: translateX(calc(-100% - 8px));
   }
 }
 @media (prefers-reduced-motion: reduce) {

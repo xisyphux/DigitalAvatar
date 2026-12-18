@@ -30,6 +30,7 @@ import { useNow, useTransient } from "./hooks.js";
 import { Sidebar } from "./Sidebar.js";
 import { MediaView } from "./MediaView.js";
 import { CaptionView, GestureTag, Hud, StagePlaceholder, Toast } from "./Overlays.js";
+import { SearchSheet } from "./SearchSheet.js";
 import { SettingsSheet } from "./SettingsSheet.js";
 import { SkillSheet, type SkillDraft } from "./SkillSheet.js";
 import { SlideStage } from "./SlideStage.js";
@@ -48,7 +49,7 @@ const store = browserStore();
 const tokens = desktop ? vaultTokenStore(desktop.token) : localTokenStore(store);
 const conversationRepository = indexedDbConversations();
 
-type SheetId = "settings" | "transcript" | "album" | "skills";
+type SheetId = "search" | "settings" | "transcript" | "album" | "skills";
 
 type PendingDelete =
   | { kind: "conversation"; id: string; title: string }
@@ -336,6 +337,11 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const blocked = pendingPortrait || pendingMode || pendingDelete;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !blocked && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSheet((current) => (current === "search" ? null : "search"));
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && !blocked) {
         const key = e.key.toLowerCase();
         if (key === "s") {
@@ -534,6 +540,15 @@ export function App() {
             desktop={desktop}
             conversationCount={conversations.list.length}
             onDeleteAllConversations={() => setPendingDelete({ kind: "conversations" })}
+            onClose={() => setSheet(null)}
+          />
+        )}
+        {sheet === "search" && (
+          <SearchSheet
+            conversations={conversations.list}
+            activeId={conversations.activeId}
+            locked={locked}
+            onSelect={selectConversation}
             onClose={() => setSheet(null)}
           />
         )}

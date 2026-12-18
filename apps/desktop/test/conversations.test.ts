@@ -5,7 +5,9 @@ import {
   conversationChanges,
   conversationsReducer,
   EMPTY_CONVERSATIONS,
+  conversationPreview,
   groupConversations,
+  matchSnippet,
   parseConversation,
   searchConversations,
   transcriptMessages,
@@ -131,6 +133,17 @@ describe("sidebar list", () => {
     ];
     expect(searchConversations(list, "hangzhou").map((c) => c.id)).toEqual(["a"]);
     expect(searchConversations(list, "西湖").map((c) => c.id)).toEqual(["b"]);
+  });
+
+  it("shows the text around the first match, or the latest turn when not searching", () => {
+    const c = conversation("c", 1, {
+      title: "Hangzhou",
+      messages: [msg("1", "user", "第一天去哪里？"), msg("2", "assistant", `${"很".repeat(30)}推荐西湖\n断桥${"好".repeat(30)}`)],
+    });
+    expect(matchSnippet(c, "西湖 ", 4)).toBe("…很很推荐西湖 断桥好…");
+    expect(matchSnippet(c, "第一天", 4)).toBe("第一天去哪里？");
+    expect(matchSnippet(c, "hangzhou")).toBeNull();
+    expect(conversationPreview(c, 6)).toBe("很很很很很很…");
   });
 });
 
