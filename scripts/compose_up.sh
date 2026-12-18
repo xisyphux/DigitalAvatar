@@ -46,6 +46,26 @@ set -a; source "$ENV_FILE"; set +a
 # Container users must own the bind-mounted data / Codex login: default to the invoking user.
 export DA_UID="${DA_UID:-$(id -u)}" DA_GID="${DA_GID:-$(id -g)}"
 
+# Whole-photo renderer (simple_run.py model ditto|flashhead|realita). Realita needs all of DA_REALITA_GPU: a local
+# vLLM on that GPU is left out of this run and the LLM falls back to DA_REALITA_LLM_PROVIDER (default codex).
+# deploy/.env keeps the vLLM settings, so switching back to ditto restores them. Keep in sync with
+# simple_run.py:effective_stack().
+gpu_service_off=realita
+if [[ "${DA_AVATAR_ENGINE:-liteavatar}" == flashhead-lite && "${DA_WHOLE_SCENE_RENDERER:-ditto}" == realita ]]; then
+  gpu_service_off=""
+  if [[ ",${COMPOSE_PROFILES:-}," == *",local-llm,"* && "${DA_LLM_GPU:-1}" == "${DA_REALITA_GPU:-0}" ]]; then
+    profiles=",${COMPOSE_PROFILES},"
+    profiles="${profiles//,local-llm,/,}"
+    profiles="${profiles#,}"
+    export COMPOSE_PROFILES="${profiles%,}"
+    gpu_service_off=vllm
+    if [[ "${DA_LLM_PROVIDER:-mock}" == openai && "${DA_LLM_BASE_URL:-}" =~ ^https?://(127\.0\.0\.1|localhost):8000(/|$) ]]; then
+      export DA_LLM_PROVIDER="${DA_REALITA_LLM_PROVIDER:-codex}"
+    fi
+    echo "Realita needs GPU ${DA_REALITA_GPU:-0}: local vLLM stays stopped; LLM provider for this run: ${DA_LLM_PROVIDER:-mock}"
+  fi
+fi
+
 COMPOSE=(docker compose -f "$ROOT/deploy/docker-compose.yml")
 if [[ "${DA_LLM_PROVIDER:-mock}" == codex || "${DA_VLM_PROVIDER:-mock}" == codex ]]; then
   codex_dir="${DA_CODEX_HOST_DIR:-$HOME/.codex}"
@@ -94,11 +114,6 @@ PY
                  compact-original verified-adaln-cache runtime-extras; do
           [[ -e "$DA_REALITA_ROOT/$f" ]] || { echo "missing $DA_REALITA_ROOT/$f (docs/realita-live.md)" >&2; exit 1; }
         done
-        if [[ ",${COMPOSE_PROFILES:-}," == *",local-llm,"* && "${DA_LLM_GPU:-1}" == "${DA_REALITA_GPU:-0}" ]]; then
-          echo "Realita needs all of GPU ${DA_REALITA_GPU:-0}; remove local-llm from COMPOSE_PROFILES" \
-               "(and use another DA_LLM_PROVIDER) or move one of them" >&2
-          exit 1
-        fi
         export DA_REALITA_CACHE="${DA_REALITA_CACHE:-$HOME/.cache/da-realita}"
         mkdir -p "$DA_REALITA_CACHE"
         global+=(--profile realita)
@@ -154,5 +169,9 @@ EOF
   chmod 644 "$GEN/turnserver.conf"
 fi
 
+if [[ "$start_oac" == true && -n "$gpu_service_off" ]]; then
+  # Free the GPU of the other whole-photo mode before its replacement starts (no-op when it is not running).
+  "${COMPOSE[@]}" --profile realita --profile local-llm stop "$gpu_service_off"
+fi
 "${COMPOSE[@]}" "${global[@]}" up -d "${up[@]}"
 "${COMPOSE[@]}" "${global[@]}" ps

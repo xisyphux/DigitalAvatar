@@ -25,6 +25,8 @@ services:
     environment:
       DA_HOST: ${DA_HOST:-0.0.0.0}
       DA_OAC_BASE_URL: https://127.0.0.1:8282
+      # scripts/compose_up.sh may override the provider for one run (Realita taking the local vLLM's GPU).
+      DA_LLM_PROVIDER: ${DA_LLM_PROVIDER:-mock}
     restart: unless-stopped
     depends_on:
       oac:

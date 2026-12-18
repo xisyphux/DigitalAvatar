@@ -179,6 +179,8 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 ./simple_run.py logs -f oac               # 跟随日志；-n 行数、--since 10m、-t 显示时间戳
 ./simple_run.py stop                      # 停止（保留容器）
 ./simple_run.py down                      # 停止并删除容器（镜像与挂载数据保留）
+./simple_run.py model [ditto|realita]     # 查看或一行切换相册整图的后台模型（也可选 flashhead）
+./simple_run.py client --server URL       # 在 Mac / Windows 的仓库副本里启动桌面客户端（见 apps/desktop/README.md）
 ```
 
 - **复用 `compose_up.sh`**：`start` / `restart` 最终调用 `scripts/compose_up.sh`，因此沿用配置渲染、权重与证书检查以及 Codex 和 FlashHead 的 Compose 叠加配置。`restart` 额外传 `--force-recreate`。指定服务名时会加 `--no-deps`，只重启指定的容器。
@@ -186,7 +188,9 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 - **活动会话保护**：`restart`、`start --build`、`stop`、`down` 会先读取编排器 `/readyz`，有活动会话时拒绝执行，加 `--force` 才继续（会中断通话）。`--dry-run` 只打印将执行的命令。
 - **等待就绪**：要求容器 `running` 且 `healthy`，编排器还要求 `/readyz` 为 `ok`。容器退出或反复重启时立即失败并打印最近 30 行日志，不会空等到超时（`--timeout` 默认 300 s，`--no-wait` 不等待）。
 - **用于监控**：容器或 `/readyz` 异常时 `status` 退出码为 1，可以接到 cron / systemd 做探活。其余退出码：`2` 参数错误，`130` 被 Ctrl-C 中断。
-- **范围**：只管理 `oac` 与 `orchestrator`。coturn（`turn`）档位未纳入，仍用 `scripts/compose_up.sh --profile …`。在 `deploy/.env` 设置 `COMPOSE_PROFILES=local-llm` 后，不指定服务的 `start`/`restart` 会一并启动 vLLM；`status` 不显示 vLLM，可用 `docker ps` 查看其健康状态。
+- **范围**：管理 `oac` 与 `orchestrator`，以及当前配置要求运行的 GPU 服务：`COMPOSE_PROFILES=local-llm` 时的 `vllm`，整图渲染器为 `realita` 时的 `realita`。不指定服务的 `start`/`restart` 会一并启动并等待它们，`status` 也会显示它们。coturn（`turn`）档位未纳入，仍用 `scripts/compose_up.sh --profile …`。
+- **客户端**：`client` 在有桌面的机器上运行（没有 `DISPLAY` 的 Linux 服务器会拒绝），按需 `npm ci` 后启动 Electron，并先检查服务器 `/readyz` 与开发模式的 CORS 来源。脚本只用标准库，macOS 自带的 Python 3.9 可直接运行。在本机 Xvfb 中实测启动过 Electron 窗口；Mac / Windows 真机未测。
+- **切换整图模型**：`model ditto|flashhead|realita` 改写 `deploy/.env` 的 `DA_WHOLE_SCENE_RENDERER`，执行 `compose_up.sh --force-recreate` 并等待就绪；同一模型只确保服务在运行，不重建。切到 `realita` 时，同卡的本地 vLLM 自动停用，LLM 改走 `DA_REALITA_LLM_PROVIDER`（默认 `codex`），切回后恢复（[Realita 实时体验模式](realita-live.md#启用与恢复)）。2026-12-18 在真实服务上依次执行 Realita → Ditto → Realita → Ditto 三次切换，用时 158 s、95 s、155 s。
 - **验证情况**：单元测试覆盖参数解析、会话守卫、就绪等待与失败路径（`tests/test_simple_run.py`）；真实服务上执行过 `status`、`logs`、`--dry-run` 与两次 `restart --build oac`。**`stop` / `down` / `start` 只做过 `--dry-run` 与单元测试，没有在真实服务上执行。**
 - **会话残留**：守卫只看 `/readyz.sessions`。客户端断开后，会话最多保留 `DA_IDLE_TIMEOUT_S`（默认 120 s）；仍显示为已连接的会话最长保留到 `DA_SESSION_TTL_S`（默认 900 s）。此期间如果确认没人在用，可以加 `--force`。
 

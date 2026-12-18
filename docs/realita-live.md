@@ -18,32 +18,19 @@
 
 ## 启用与恢复
 
-前置：已按 [Realita 双模型原型](benchmarks/ditto-realita-poc.md)准备好 `DA_REALITA_ROOT`（LightX2V 检出与 FP8 权重，目录下有 `LightX2V/`、`base/`、`fp8/`、`compact-original/`、`runtime-extras/`、`verified-adaln-cache/`）。
-
-在 `deploy/.env` 中：
+前置：已按 [Realita 双模型原型](benchmarks/ditto-realita-poc.md)准备好 Realita 目录（LightX2V 检出与 FP8 权重，目录下有 `LightX2V/`、`base/`、`fp8/`、`compact-original/`、`runtime-extras/`、`verified-adaln-cache/`），并在 `deploy/.env` 写入一次 `DA_REALITA_ROOT=/absolute/path/to/realita-poc`。之后一行命令切换：
 
 ```bash
-DA_LLM_PROVIDER=codex          # GPU0 让给 Realita，LLM 改用 Codex（原值 openai）
-COMPOSE_PROFILES=              # 去掉 local-llm，vLLM 不启动
-DA_WHOLE_SCENE_RENDERER=realita
-DA_REALITA_ROOT=/absolute/path/to/realita-poc
+./simple_run.py model realita   # 切到 Realita
+./simple_run.py model ditto     # 恢复 Ditto + 本地 vLLM
+./simple_run.py model           # 查看当前模型
 ```
 
-然后停掉 vLLM 并重建：
+`model` 会改写 `deploy/.env` 中的 `DA_WHOLE_SCENE_RENDERER`，重建 `oac` 和编排器，停掉另一模式占用 GPU 的服务，然后等待全部就绪。有活动会话时会拒绝执行，加 `--force` 才继续。`--dry-run` 只打印将执行的操作。
 
-```bash
-docker stop digital-avatar-vllm-1
-./simple_run.py start --build
-```
-
-`scripts/compose_up.sh` 会检查权重是否齐全，自动加上 `realita` profile，并拒绝与同一张卡上的 `local-llm` 同时启动。服务启动约 95 s（加载 21 s，用 2:3 画布预热 69 s）。`docker logs digital-avatar-realita-1` 出现 `Realita engine ready` 后可用；之前开始的通话先显示原图并正常对话，服务就绪后自动切到实时画面。
-
-恢复默认（Ditto + 本地 vLLM）：把上面四项改回原值（`DA_LLM_PROVIDER=openai`、`COMPOSE_PROFILES=local-llm`，删除两行 `DA_REALITA_*`/`DA_WHOLE_SCENE_RENDERER`），再执行：
-
-```bash
-docker stop digital-avatar-realita-1
-./simple_run.py start --build
-```
+- **LLM 自动回退**：Realita 需要整张 `DA_REALITA_GPU`。本地 vLLM 在同一张卡上时（`COMPOSE_PROFILES` 含 `local-llm` 且 `DA_LLM_GPU` 相同），`scripts/compose_up.sh` 在本次运行中不启动 vLLM。原来指向本地 vLLM 的 `DA_LLM_PROVIDER=openai` 改用 `DA_REALITA_LLM_PROVIDER`（默认 `codex`）。`deploy/.env` 中的 vLLM 配置保持不变，切回 `ditto` 后自动恢复。云端 OpenAI 兼容 LLM，或放在其他 GPU 上的 vLLM，都不受影响。
+- **耗时**：切到 Realita 约 95 s（加载 21 s，用 2:3 画布预热 69 s）。首次启动还要编码动作提示词，每条约 17 s，之后有磁盘缓存。切回 Ditto 约 155 s，主要是 vLLM 加载。之前开始的通话先显示原图并正常对话，Realita 就绪后自动切到实时画面。
+- `compose_up.sh` 会检查 Realita 权重是否齐全，并自动加上 `realita` profile。
 
 其他可选变量：`DA_REALITA_GPU`（默认 0）、`DA_REALITA_VAE_GPU`（默认 1）、`DA_REALITA_PORT`（8390）、`DA_REALITA_PIXELS`（每帧像素预算，默认 221184，即 2:3 照片用 384×576）、`DA_REALITA_CACHE`（默认 `~/.cache/da-realita`，存放编译缓存和动作提示词编码）。服务与 OAC 共用 `DA_INTERNAL_LLM_KEY` 作为连接令牌，只监听 127.0.0.1。
 

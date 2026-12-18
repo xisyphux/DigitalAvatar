@@ -42,7 +42,9 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
 
 可在整图对话中搭配预先生成的 SenseNova-Realita 动作片段，详见[双模型原型](docs/benchmarks/ditto-realita-poc.md)。
 
-也可以切换到 Realita 实时体验模式：整图由 SenseNova-Realita 实时生成，通话中可用按钮或语音让数字人抬手、眨眼等。该模式占用整张 GPU0，期间本地 vLLM 停用，LLM 改走 Codex（[Realita 实时体验模式](docs/realita-live.md)）。
+也可以切换到 Realita 实时体验模式：整图由 SenseNova-Realita 实时生成，通话中可用按钮或语音让数字人抬手、眨眼等。该模式占用整张 GPU0，期间本地 vLLM 停用，LLM 改走 Codex。用 `./simple_run.py model realita` 一行切换，`./simple_run.py model ditto` 恢复（[Realita 实时体验模式](docs/realita-live.md)）。
+
+桌面客户端在 Mac / Windows 的仓库副本里用 `./simple_run.py client --server http://<服务器 IP>:8100` 一行启动（[客户端说明](apps/desktop/README.md#连接远程服务器macwindows--ubuntu)）。
 
 云端 LLM/VLM 密钥只保存在编排器中，OAC 只拿到内部密钥，桌面端只有访问令牌。
 

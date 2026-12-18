@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -54,6 +56,7 @@ class FakeHost:
         self.ps_failure: str | None = None
         self.ports: list[int] = []
         self.on_tick: Callable[[float], None] | None = None
+        self.node_version = "v22.12.0\n"
 
     @property
     def env_file(self) -> Path:
@@ -85,6 +88,8 @@ class FakeHost:
             if not self.has_nvidia_smi:
                 raise self.sr.SimpleRunError("找不到命令: nvidia-smi")
             return 0, GPU_LINE, ""
+        if cmd[1:] == ["--version"]:
+            return 0, self.node_version, ""
         assert cmd == compose("ps", "-a", "--format", "json")
         self.ps_calls += 1
         if self.ps_failure:
@@ -373,6 +378,163 @@ def test_invalid_arguments_exit_with_2_and_run_nothing(sr: ModuleType, host: Fak
         run(sr, host, *argv)
     assert exc.value.code == 2
     assert host.commands() == []
+
+
+# --------------------------------------------------------------------------- Whole-photo model switching
+
+LOCAL_VLLM = (
+    "DA_AVATAR_ENGINE=flashhead-lite\nDA_LLM_PROVIDER=openai\nDA_LLM_BASE_URL=http://127.0.0.1:8000/v1\n"
+    "COMPOSE_PROFILES=local-llm\nDA_LLM_GPU=0\nDA_REALITA_ROOT=/srv/realita\nDA_PORT=9123\n"
+)
+
+
+@pytest.mark.parametrize(("extra", "expected"), [
+    ("", ("ditto", "openai", ("vllm",), False)),
+    ("DA_WHOLE_SCENE_RENDERER=realita\n", ("realita", "codex", ("realita",), True)),
+    ("DA_WHOLE_SCENE_RENDERER=realita\nDA_REALITA_LLM_PROVIDER=mock\n", ("realita", "mock", ("realita",), True)),
+    # vLLM on the other GPU keeps running and stays the LLM.
+    ("DA_WHOLE_SCENE_RENDERER=realita\nDA_REALITA_GPU=1\n", ("realita", "openai", ("realita", "vllm"), False)),
+    # A cloud OpenAI-compatible LLM is unaffected by Realita.
+    ("DA_WHOLE_SCENE_RENDERER=realita\nCOMPOSE_PROFILES=\nDA_LLM_BASE_URL=https://api.example.test/v1\n",
+     ("realita", "openai", ("realita",), False)),
+    ("DA_AVATAR_ENGINE=liteavatar\n", (None, "openai", ("vllm",), False)),
+])
+def test_effective_stack_matches_compose_up_rules(sr: ModuleType, extra: str, expected: tuple[Any, ...]) -> None:
+    stack = sr.effective_stack(sr.parse_env_file(LOCAL_VLLM + extra))
+    assert (stack.renderer, stack.llm, stack.gpu_services, stack.vllm_paused) == expected
+
+
+def test_model_switch_edits_env_recreates_and_waits_for_the_gpu_service(
+    sr: ModuleType, host: FakeHost, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host.env_file.write_text(LOCAL_VLLM + "# keep me\nDA_WHOLE_SCENE_RENDERER=ditto\n", encoding="utf-8")
+    host.states["vllm"] = ("exited", "")
+    host.states["realita"] = ("running", "starting")
+    host.on_tick = lambda now: host.states.update(realita=("running", "healthy")) if now >= 30 else None
+    assert run(sr, host, "model", "realita") == 0
+    assert host.commands() == [compose_up("--force-recreate")]
+    env = host.env_file.read_text(encoding="utf-8")
+    assert "DA_WHOLE_SCENE_RENDERER=realita\n" in env and "# keep me" in env and "DA_LLM_PROVIDER=openai" in env
+    assert host.now >= 30  # waited for the realita container, not for the stopped vLLM
+    assert "LLM codex" in capsys.readouterr().out
+
+    host.streamed.clear()
+    host.states["vllm"] = ("running", "healthy")
+    assert run(sr, host, "model", "ditto") == 0
+    assert host.commands() == [compose_up("--force-recreate")]
+    assert "DA_WHOLE_SCENE_RENDERER=ditto\n" in host.env_file.read_text(encoding="utf-8")
+
+
+def test_model_without_argument_or_unchanged_only_ensures_services(
+    sr: ModuleType, host: FakeHost, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host.env_file.write_text(LOCAL_VLLM, encoding="utf-8")
+    host.states["vllm"] = ("running", "healthy")
+    assert run(sr, host, "model") == 0
+    assert "整图渲染器 ditto，LLM openai" in capsys.readouterr().out
+    assert host.commands() == []
+    host.readyz = {**READY, "sessions": 1}  # an unchanged model does not interrupt calls
+    assert run(sr, host, "model", "ditto") == 0
+    assert host.commands() == [compose_up()]
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ("DA_AVATAR_ENGINE=liteavatar\n", "FlashHead Lite"),
+    ("DA_AVATAR_ENGINE=flashhead-lite\n", "DA_REALITA_ROOT"),
+])
+def test_model_switch_refuses_unusable_configurations(
+    sr: ModuleType, host: FakeHost, capsys: pytest.CaptureFixture[str], env: str, message: str
+) -> None:
+    host.env_file.write_text(env, encoding="utf-8")
+    assert run(sr, host, "model", "realita") == 1
+    assert message in capsys.readouterr().err
+    assert host.commands() == []
+    assert "DA_WHOLE_SCENE_RENDERER" not in host.env_file.read_text(encoding="utf-8")
+
+
+def test_model_switch_is_blocked_by_active_sessions_and_dry_run_changes_nothing(
+    sr: ModuleType, host: FakeHost, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host.env_file.write_text(LOCAL_VLLM, encoding="utf-8")
+    host.readyz = {**READY, "sessions": 1}
+    assert run(sr, host, "model", "realita") == 1
+    assert run(sr, host, "model", "realita", "--dry-run") == 0
+    assert host.commands() == []
+    assert host.env_file.read_text(encoding="utf-8") == LOCAL_VLLM
+    assert "[dry-run] $ bash scripts/compose_up.sh --force-recreate" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- Desktop client
+
+NPM, NODE = "/opt/node/bin/npm", "/opt/node/bin/node"
+
+
+@pytest.fixture
+def desktop(sr: ModuleType, host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    (host.root / "apps" / "desktop").mkdir(parents=True)
+    (host.root / "apps" / "desktop" / "package.json").write_text("{}", encoding="utf-8")
+    (host.root / "package-lock.json").write_text("{}", encoding="utf-8")
+    state: dict[str, Any] = {"probe": sr.ServerProbe(dict(READY), True), "probed": []}
+    monkeypatch.setattr(sr.shutil, "which", lambda name: {"npm": NPM, "node": NODE}.get(name))
+    monkeypatch.setattr(sr, "has_display", lambda: True)
+
+    def probe(url: str, timeout: float = 3.0) -> Any:
+        state["probed"].append(url)
+        return state["probe"]
+
+    monkeypatch.setattr(sr, "probe_server", probe)
+    return state
+
+
+def test_client_remembers_the_server_installs_once_and_starts_dev_mode(
+    sr: ModuleType, host: FakeHost, desktop: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(sr, host, "client", "--server", "http://10.0.0.5:8100/") == 0
+    assert host.commands() == [[NPM, "ci"], [NPM, "run", "electron:dev", "-w", "apps/desktop"]]
+    env_local = (host.root / "apps" / "desktop" / ".env.local").read_text(encoding="utf-8")
+    assert "VITE_ORCHESTRATOR_URL=http://10.0.0.5:8100\n" in env_local
+    assert desktop["probed"] == ["http://10.0.0.5:8100"]
+    assert "ok · 数字人引擎 ok" in capsys.readouterr().out
+
+    # Dependencies installed after the lock file: no reinstall; the saved server is reused; Electron args pass through.
+    installed = host.root / "node_modules" / ".package-lock.json"
+    installed.parent.mkdir()
+    installed.write_text("{}", encoding="utf-8")
+    os.utime(installed, (time.time() + 10, time.time() + 10))
+    host.streamed.clear()
+    assert run(sr, host, "client", "--app", "--", "--no-sandbox") == 0
+    assert host.commands() == [[NPM, "run", "build", "-w", "apps/desktop"],
+                               [NPM, "start", "-w", "apps/desktop", "--", "--no-sandbox"]]
+    assert desktop["probed"][-1] == "http://10.0.0.5:8100"
+
+
+@pytest.mark.parametrize(("setup", "message"), [
+    # No --server, nothing saved, and no deploy/.env (a laptop checkout).
+    (lambda sr, host, mp: host.env_file.unlink(), "--server"),
+    (lambda sr, host, mp: mp.setattr(sr, "has_display", lambda: False), "图形界面"),
+    (lambda sr, host, mp: mp.setattr(sr.shutil, "which", lambda name: None), "Node.js"),
+    (lambda sr, host, mp: setattr(host, "node_version", "v20.11.1\n"), "过旧"),
+])
+def test_client_explains_what_is_missing(
+    sr: ModuleType, host: FakeHost, desktop: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], setup: Callable[..., None], message: str,
+) -> None:
+    setup(sr, host, monkeypatch)
+    argv = ["client"] if message == "--server" else ["client", "--server", "http://10.0.0.5:8100"]
+    assert run(sr, host, *argv) == 1
+    assert message in capsys.readouterr().err
+    assert host.commands() == []
+
+
+def test_client_warns_when_the_server_rejects_the_dev_origin(
+    sr: ModuleType, host: FakeHost, desktop: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    desktop["probe"] = sr.ServerProbe(dict(READY), False)
+    assert run(sr, host, "client", "--server", "http://10.0.0.5:8100") == 0
+    assert "DA_CORS_ORIGINS" in capsys.readouterr().err
+    desktop["probe"] = sr.ServerProbe(None, None)
+    assert run(sr, host, "client") == 0  # an unreachable server only warns; the app can still be configured
+    assert "连不上服务器" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------- Match the deployment files

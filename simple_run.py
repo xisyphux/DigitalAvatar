@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Service entry point for starting, restarting, stopping, and monitoring the Docker Compose stack.
 
-Uses only the Python standard library and runs with the system Python 3 (no uv required).
+Uses only the Python standard library and runs with the system Python 3 (3.9+, no uv required), including on the
+Mac/Windows machine that runs the desktop client (`client`).
 
     ./simple_run.py status                  # Container state, orchestrator /readyz, and GPU memory
     ./simple_run.py start [--build]         # Render configuration, start services, and wait for readiness
     ./simple_run.py restart [--build] [oac] # Recreate services; defaults to restarting all services
     ./simple_run.py logs -f oac             # Follow logs (-n lines, --since 10m)
     ./simple_run.py stop | down             # Stop services / stop and remove containers
+    ./simple_run.py model [ditto|realita]   # Show or switch the album whole-photo renderer (one command)
+    ./simple_run.py client [--server URL]   # Desktop client on this Mac/Windows/Linux desktop (npm ci + Electron)
 
 start and restart reuse scripts/compose_up.sh to render OAC configuration, check weights and certificates,
 and apply the Codex overlay when needed. With --build, the locked OAC source is fetched first. Restart
@@ -23,10 +26,13 @@ import argparse
 import http.client
 import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -37,6 +43,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent
 PROJECT = "digital-avatar"  # Top-level `name` in deploy/docker-compose.yml.
 SERVICES = ("oac", "orchestrator")  # The orchestrator depends on OAC.
+# Album whole-photo renderers of the FlashHead Lite engine (DA_WHOLE_SCENE_RENDERER).
+WHOLE_SCENE_MODELS = ("ditto", "flashhead", "realita")
+_LOCAL_VLLM_URL = re.compile(r"^https?://(127\.0\.0\.1|localhost):8000(/|$)")
 DEFAULT_PORT = 8100
 POLL_INTERVAL_S = 2.0
 # A crashed or missing container will not recover by waiting; fail immediately and show its logs.
@@ -84,6 +93,46 @@ class Context:
             return int(self.env.get("DA_PORT") or DEFAULT_PORT)
         except ValueError:
             return DEFAULT_PORT
+
+
+@dataclass(frozen=True)
+class Stack:
+    """What scripts/compose_up.sh runs for a deploy/.env (keep in sync with its Realita block)."""
+
+    renderer: str | None  # whole-photo renderer; None for the LiteAvatar engine
+    llm: str  # effective DA_LLM_PROVIDER
+    gpu_services: tuple[str, ...]  # optional GPU services that should be running (realita, vllm)
+    vllm_paused: bool  # local vLLM shares DA_REALITA_GPU and is left out while Realita runs
+
+
+def effective_stack(env: Mapping[str, str]) -> Stack:
+    flashhead = (env.get("DA_AVATAR_ENGINE") or "liteavatar") == "flashhead-lite"
+    renderer = (env.get("DA_WHOLE_SCENE_RENDERER") or "ditto") if flashhead else None
+    llm = env.get("DA_LLM_PROVIDER") or "mock"
+    local_llm = "local-llm" in [p.strip() for p in (env.get("COMPOSE_PROFILES") or "").split(",")]
+    services: list[str] = []
+    paused = False
+    if renderer == "realita":
+        services.append("realita")
+        if local_llm and (env.get("DA_LLM_GPU") or "1") == (env.get("DA_REALITA_GPU") or "0"):
+            local_llm, paused = False, True
+            if llm == "openai" and _LOCAL_VLLM_URL.match(env.get("DA_LLM_BASE_URL") or ""):
+                llm = env.get("DA_REALITA_LLM_PROVIDER") or "codex"
+    if local_llm:
+        services.append("vllm")
+    return Stack(renderer, llm, tuple(services), paused)
+
+
+def set_env_value(path: Path, key: str, value: str) -> None:
+    """Replace the last ``KEY=`` assignment in deploy/.env (or append one), keeping every other line."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    pattern = re.compile(rf"^\s*(export\s+)?{re.escape(key)}\s*=")
+    matches = [i for i, line in enumerate(lines) if pattern.match(line)]
+    if matches:
+        lines[matches[-1]] = f"{key}={value}"
+    else:
+        lines.append(f"{key}={value}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def load_env(root: Path) -> dict[str, str]:
@@ -147,6 +196,39 @@ def fetch_readyz(port: int, timeout: float = 3.0) -> dict[str, Any] | None:
     except (OSError, ValueError, http.client.HTTPException):
         return None
     return data if isinstance(data, dict) else None
+
+
+@dataclass(frozen=True)
+class ServerProbe:
+    readyz: dict[str, Any] | None
+    dev_origin_allowed: bool | None  # CORS for the Vite dev origin; None when unknown
+
+
+DEV_ORIGIN = "http://127.0.0.1:1420"  # apps/desktop Vite dev server (npm run electron:dev)
+
+
+def probe_server(base_url: str, timeout: float = 3.0) -> ServerProbe:
+    """/readyz of a (remote) orchestrator and whether it accepts the desktop dev-mode origin, bypassing proxies."""
+    readyz = None
+    try:
+        with _NO_PROXY_OPENER.open(f"{base_url}/readyz", timeout=timeout) as resp:
+            data = json.load(resp)
+        readyz = data if isinstance(data, dict) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    allowed = None
+    if readyz is not None:
+        request = urllib.request.Request(f"{base_url}/v1/sessions", method="OPTIONS", headers={
+            "Origin": DEV_ORIGIN, "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,content-type"})
+        try:
+            with _NO_PROXY_OPENER.open(request, timeout=timeout) as resp:
+                allowed = resp.headers.get("Access-Control-Allow-Origin") in (DEV_ORIGIN, "*")
+        except urllib.error.HTTPError:
+            allowed = False
+        except (OSError, http.client.HTTPException):
+            allowed = None
+    return ServerProbe(readyz, allowed)
 
 
 # --------------------------------------------------------------------------- State collection
@@ -224,14 +306,14 @@ def parse_ps_json(text: str) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)]
 
 
-def list_services() -> list[ServiceStatus]:
+def list_services(names: Sequence[str] = SERVICES) -> list[ServiceStatus]:
     rc, out, err = capture(compose("ps", "-a", "--format", "json"))
     if rc != 0:
         raise SimpleRunError(f"docker compose ps 失败: {(err or out).strip()}")
     found: dict[str, ServiceStatus] = {}
     for row in parse_ps_json(out):
         name = str(row.get("Service") or "")
-        if name not in SERVICES:
+        if name not in names:
             continue
         item = ServiceStatus(
             name,
@@ -244,7 +326,7 @@ def list_services() -> list[ServiceStatus]:
         # During recreation, an old container may briefly remain; prefer the running one.
         if name not in found or item.state == "running":
             found[name] = item
-    return [found.get(name) or ServiceStatus.missing(name) for name in SERVICES]
+    return [found.get(name) or ServiceStatus.missing(name) for name in names]
 
 
 def query_gpus() -> list[GpuInfo]:
@@ -268,8 +350,14 @@ def query_gpus() -> list[GpuInfo]:
     return gpus
 
 
-def take_snapshot(ctx: Context, *, gpus: bool = True) -> Snapshot:
-    return Snapshot(list_services(), fetch_readyz(ctx.port), query_gpus() if gpus else [])
+def expected_services(ctx: Context) -> tuple[str, ...]:
+    """Core services plus the GPU services this configuration runs (realita / vllm)."""
+    return (*SERVICES, *effective_stack(ctx.env).gpu_services)
+
+
+def take_snapshot(ctx: Context, *, gpus: bool = True, names: Sequence[str] | None = None) -> Snapshot:
+    services = list_services(tuple(dict.fromkeys((*expected_services(ctx), *(names or ())))))
+    return Snapshot(services, fetch_readyz(ctx.port), query_gpus() if gpus else [])
 
 
 # --------------------------------------------------------------------------- Display
@@ -297,11 +385,20 @@ def describe_readyz(ready: dict[str, Any] | None, port: int) -> str:
     )
 
 
+def short_image(image: str) -> str:
+    """Abbreviate pinned digests (``repo@sha256:<64 hex>``) for the status table."""
+    return re.sub(r"@sha256:([0-9a-f]{12})[0-9a-f]{52}", r"@sha256:\1…", image)
+
+
 def format_status(ctx: Context, snap: Snapshot, *, color: bool) -> str:
     paint = Painter(color)
     lines = [paint(f"DigitalAvatar 服务状态  {datetime.now():%Y-%m-%d %H:%M:%S}", BOLD)]
-    providers = (("LLM", "DA_LLM_PROVIDER"), ("VLM", "DA_VLM_PROVIDER"))
-    info = [f"{label}={ctx.env[key]}" for label, key in providers if ctx.env.get(key)]
+    stack = effective_stack(ctx.env)
+    info = [f"整图={stack.renderer}"] if stack.renderer else []
+    if ctx.env.get("DA_LLM_PROVIDER") or stack.llm != "mock":
+        info.append(f"LLM={stack.llm}" + ("（本地 vLLM 让出 GPU 给 Realita）" if stack.vllm_paused else ""))
+    if ctx.env.get("DA_VLM_PROVIDER"):
+        info.append(f"VLM={ctx.env['DA_VLM_PROVIDER']}")
     if ctx.env.get("DA_PUBLIC_BASE_URL"):
         info.append(f"客户端入口 {ctx.env['DA_PUBLIC_BASE_URL']}")
     if info:
@@ -309,12 +406,13 @@ def format_status(ctx: Context, snap: Snapshot, *, color: bool) -> str:
     lines.append("")
 
     header = ("SERVICE", "STATE", "HEALTH", "STATUS", "IMAGE")
-    rows = [(s.service, s.state, s.health or "-", s.status or "-", s.image or "-") for s in snap.services]
+    rows = [(s.service, s.state, s.health or "-", s.status or "-", short_image(s.image) or "-") for s in snap.services]
     widths = [max(len(row[i]) for row in (header, *rows)) for i in range(len(header))]
-    lines.append(("  " + paint("  ".join(h.ljust(w) for h, w in zip(header, widths, strict=True)), DIM)).rstrip())
+    # No zip(strict=): this script also runs on macOS's system Python 3.9 (`client`); lengths match by construction.
+    lines.append(("  " + paint("  ".join(h.ljust(w) for h, w in zip(header, widths)), DIM)).rstrip())  # noqa: B905
     health_colors = {"healthy": GREEN, "starting": YELLOW, "unhealthy": RED, "-": DIM}
-    for svc, row in zip(snap.services, rows, strict=True):
-        cells = [cell.ljust(w) for cell, w in zip(row, widths, strict=True)]
+    for svc, row in zip(snap.services, rows):  # noqa: B905
+        cells = [cell.ljust(w) for cell, w in zip(row, widths)]  # noqa: B905
         cells[1] = paint(cells[1], GREEN if svc.state == "running" else RED)
         cells[2] = paint(cells[2], health_colors.get(row[2], RED))
         lines.append(("  " + "  ".join(cells)).rstrip())
@@ -357,7 +455,7 @@ def wait_ready(ctx: Context, targets: Sequence[str], timeout: float) -> bool:
     seen: dict[str, str] = {}
     say(f"→ 等待服务就绪（最长 {timeout:g}s）…")
     while True:
-        snap = take_snapshot(ctx, gpus=False)
+        snap = take_snapshot(ctx, gpus=False, names=targets)
         elapsed = time.monotonic() - started
         by_name = snap.by_name()
         readyz_text = describe_readyz(snap.readyz, ctx.port)
@@ -429,7 +527,7 @@ def cmd_up(ctx: Context, args: argparse.Namespace, *, recreate: bool) -> int:
         return rc
     if ctx.dry_run or args.no_wait:
         return 0
-    return 0 if wait_ready(ctx, args.services or SERVICES, args.timeout) else 1
+    return 0 if wait_ready(ctx, args.services or expected_services(ctx), args.timeout) else 1
 
 
 def cmd_start(ctx: Context, args: argparse.Namespace) -> int:
@@ -450,6 +548,130 @@ def cmd_down(ctx: Context, args: argparse.Namespace) -> int:
     if not guard_active_sessions(ctx, "停止并删除容器", args.force):
         return 1
     return step(ctx, compose("down"))
+
+
+def describe_stack(stack: Stack) -> str:
+    gpu = "、".join(stack.gpu_services) or "无"
+    paused = "，本地 vLLM 暂停" if stack.vllm_paused else ""
+    return f"整图渲染器 {stack.renderer}，LLM {stack.llm}{paused}，GPU 服务 {gpu}"
+
+
+def cmd_model(ctx: Context, args: argparse.Namespace) -> int:
+    """Show or switch the album whole-photo renderer with everything it implies (GPU services, LLM fallback)."""
+    current = effective_stack(ctx.env)
+    if args.model is None:
+        if current.renderer is None:
+            say("当前引擎为 LiteAvatar（DA_AVATAR_ENGINE），没有相册整图渲染器。")
+        else:
+            say(f"当前：{describe_stack(current)}")
+        say(f"切换：./simple_run.py model {{{'|'.join(WHOLE_SCENE_MODELS)}}}")
+        return 0
+    if not ctx.env_file.is_file():
+        raise SimpleRunError("缺少 deploy/.env：先执行 `cp deploy/.env.example deploy/.env` 并填写密钥")
+    if current.renderer is None:
+        raise SimpleRunError(
+            "整图渲染器只用于 FlashHead Lite 引擎：先在 deploy/.env 设置 DA_AVATAR_ENGINE=flashhead-lite")
+    if args.model == "realita" and not ctx.env.get("DA_REALITA_ROOT"):
+        raise SimpleRunError("realita 需要在 deploy/.env 设置 DA_REALITA_ROOT（准备步骤见 docs/realita-live.md）")
+    target_env = {**ctx.env, "DA_WHOLE_SCENE_RENDERER": args.model}
+    target = effective_stack(target_env)
+    if current.renderer == args.model:
+        say(f"已是 {args.model}：{describe_stack(target)}。确保服务在运行…")
+        flags: list[str] = []
+    else:
+        if not guard_active_sessions(ctx, f"切换到 {args.model}", args.force):
+            return 1
+        say(f"切换：{describe_stack(current)}")
+        say(f"  →  {describe_stack(target)}")
+        if ctx.dry_run:
+            say(f"[dry-run] 将在 deploy/.env 设置 DA_WHOLE_SCENE_RENDERER={args.model}")
+        else:
+            set_env_value(ctx.env_file, "DA_WHOLE_SCENE_RENDERER", args.model)
+        # Recreate everything: OAC rereads its rendered config, the orchestrator its LLM provider.
+        flags = ["--force-recreate"]
+    rc = step(ctx, ["bash", "scripts/compose_up.sh", *flags])
+    if rc != 0:
+        fail(f"scripts/compose_up.sh 失败（退出码 {rc}）")
+        return rc
+    if ctx.dry_run or args.no_wait:
+        return 0
+    switched = Context(root=ctx.root, env=target_env, dry_run=ctx.dry_run)
+    return 0 if wait_ready(switched, expected_services(switched), args.timeout) else 1
+
+
+MIN_NODE = (22, 12)
+_NODE_VERSION = re.compile(r"^v?(\d+)\.(\d+)")
+
+
+def has_display() -> bool:
+    """Electron needs a desktop session; headless Linux servers have none (macOS and Windows always do)."""
+    if not sys.platform.startswith("linux"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def cmd_client(ctx: Context, args: argparse.Namespace) -> int:
+    """Install dependencies when needed and start the Electron desktop client against an orchestrator."""
+    desktop = ctx.root / "apps" / "desktop"
+    env_local = desktop / ".env.local"
+    if not (desktop / "package.json").is_file():
+        raise SimpleRunError(f"找不到桌面端工程 {desktop}")
+    saved = parse_env_file(env_local.read_text(encoding="utf-8")) if env_local.is_file() else {}
+    server = (args.server or saved.get("VITE_ORCHESTRATOR_URL") or ctx.env.get("DA_PUBLIC_BASE_URL") or "").rstrip("/")
+    if not re.fullmatch(r"https?://[^/\s?#]+(/[^\s?#]*)?", server):
+        raise SimpleRunError("不知道服务器地址：加 --server http://<服务器 IP>:8100（会记在 apps/desktop/.env.local）")
+    if not has_display():
+        raise SimpleRunError(
+            "这台机器没有图形界面（DISPLAY / WAYLAND_DISPLAY 为空）。在 Mac / Windows 的仓库副本里运行："
+            f"./simple_run.py client --server {server}")
+    npm, node = shutil.which("npm"), shutil.which("node")
+    if npm is None or node is None:
+        raise SimpleRunError(f"需要 Node.js ≥ {MIN_NODE[0]}.{MIN_NODE[1]}（含 npm）：https://nodejs.org/")
+    rc, out, _ = capture([node, "--version"], timeout=10.0)
+    match = _NODE_VERSION.match(out.strip())
+    if rc != 0 or match is None or (int(match.group(1)), int(match.group(2))) < MIN_NODE:
+        raise SimpleRunError(f"Node.js 版本 {out.strip() or '未知'} 过旧，需要 ≥ {MIN_NODE[0]}.{MIN_NODE[1]}")
+
+    if args.pull:
+        rc = step(ctx, ["git", "pull", "--ff-only"])
+        if rc != 0:
+            fail("git pull 失败（本地有未提交或分叉的提交？）")
+            return rc
+    if args.server and saved.get("VITE_ORCHESTRATOR_URL") != server:
+        if ctx.dry_run:
+            say(f"[dry-run] 将在 apps/desktop/.env.local 设置 VITE_ORCHESTRATOR_URL={server}")
+        else:
+            if not env_local.is_file():
+                header = "# Written by ./simple_run.py client --server; no tokens here.\n"
+                env_local.write_text(header, encoding="utf-8")
+            set_env_value(env_local, "VITE_ORCHESTRATOR_URL", server)
+        say("提示：客户端「设置」里保存过的服务器地址优先于这里的默认值；"
+            "访问令牌在「设置」中填写（服务器 deploy/.env 的 DA_CLIENT_ACCESS_TOKENS 之一）。")
+
+    probe = probe_server(server)
+    if probe.readyz is None:
+        warn(f"连不上服务器 {server}/readyz：先在服务器上执行 ./simple_run.py status；客户端仍会启动")
+    else:
+        say(f"服务器 {server}：{describe_readyz(probe.readyz, 0)}")
+        if not args.app and probe.dev_origin_allowed is False:
+            warn(f"服务器的 DA_CORS_ORIGINS 未包含开发模式来源 {DEV_ORIGIN}，会话会被拒绝。"
+                 "在服务器追加后重启编排器，或改用 --app")
+
+    lock, installed = ctx.root / "package-lock.json", ctx.root / "node_modules" / ".package-lock.json"
+    if args.pull or not installed.is_file() or (lock.is_file() and lock.stat().st_mtime > installed.stat().st_mtime):
+        rc = step(ctx, [npm, "ci"])
+        if rc != 0:
+            fail("npm ci 失败")
+            return rc
+    extra = [arg for arg in args.electron_args if arg != "--"]
+    if args.app:
+        # Packaged layout (app://desktop origin), the same code an installer would ship.
+        rc = step(ctx, [npm, "run", "build", "-w", "apps/desktop"])
+        if rc != 0:
+            fail("桌面端构建失败")
+            return rc
+        return step(ctx, [npm, "start", "-w", "apps/desktop", *(["--", *extra] if extra else [])])
+    return step(ctx, [npm, "run", "electron:dev", "-w", "apps/desktop", *(["--", *extra] if extra else [])])
 
 
 def cmd_status(ctx: Context, args: argparse.Namespace) -> int:
@@ -516,7 +738,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="simple_run.py",
         description="DigitalAvatar 服务入口：启动 / 重启 / 停止 / 监控 Docker Compose 服务栈。不带命令等同于 status。",
         epilog=(
-            f"服务名: {', '.join(SERVICES)}。coturn / vLLM 档位（--profile）未纳入，仍可直接用 scripts/compose_up.sh。"
+            f"服务名: {', '.join(SERVICES)}。vLLM / Realita 按 deploy/.env 一并启动和检查；"
+            "coturn 档位未纳入，仍用 scripts/compose_up.sh --profile turn。"
         ),
     )
     sub = parser.add_subparsers(dest="command", metavar="<命令>")
@@ -544,6 +767,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=cmd_stop)
     p = sub.add_parser("down", parents=[mutating], help="停止并删除容器（镜像与挂载数据保留）")
     p.set_defaults(handler=cmd_down)
+
+    text = "查看或切换相册整图的后台模型：ditto / flashhead / realita（Realita 占用 GPU0 时本地 vLLM 自动暂停）"
+    p = sub.add_parser("model", parents=[mutating], help=text, description=text + "。切换会重建服务并等待就绪。")
+    p.add_argument("model", nargs="?", choices=WHOLE_SCENE_MODELS, help="不填则显示当前模型")
+    p.add_argument("--no-wait", action="store_true", help="不等待服务就绪")
+    # Realita loads and warms up in ~2 min; a first start also encodes its prompts (~4 min).
+    p.add_argument("--timeout", type=positive_float, default=900.0, metavar="秒", help="等待就绪的最长时间（默认 900）")
+    p.set_defaults(handler=cmd_model)
+
+    text = "在本机（Mac / Windows / 有桌面的 Linux）启动桌面客户端：按需 npm ci，然后打开 Electron 窗口"
+    p = sub.add_parser("client", help=text, description=text + "。-- 之后的参数传给 Electron。")
+    p.add_argument("--server", metavar="URL",
+                   help="编排器地址，如 http://10.224.170.199:8100；记在 apps/desktop/.env.local")
+    p.add_argument("--app", action="store_true", help="先构建再以打包方式运行（app://desktop），不用 Vite 开发服务器")
+    p.add_argument("--pull", action="store_true", help="先 git pull --ff-only 并重新安装依赖")
+    p.add_argument("--dry-run", action="store_true", help="只打印将执行的命令，不执行")
+    p.add_argument("electron_args", nargs=argparse.REMAINDER, metavar="-- 参数",
+                   help="传给 Electron，如 -- --no-sandbox")
+    p.set_defaults(handler=cmd_client)
 
     p = sub.add_parser("status", help="容器状态、/readyz、GPU 显存；有异常时退出码为 1")
     p.add_argument("--json", action="store_true", help="输出 JSON")

@@ -133,14 +133,20 @@ npm run dist                 # 为当前系统打安装包，输出到 release/�
 - `DA_PUBLIC_BASE_URL=http://<服务器局域网 IP>:8100`。**必须改**，否则返回的 `ws_url` 仍指向 `127.0.0.1`，控制通道连不上。
 - `DA_CORS_ORIGINS` 中包含 `app://desktop`（默认已包含）。用 `npm run electron:dev` 时页面源是 `http://127.0.0.1:1420`，需追加 `http://127.0.0.1:1420,http://localhost:1420` 并重启编排器；`npm run build && npm start` 使用 `app://desktop`，不需要追加。
 
-Mac 上的最短步骤（需要 Node ≥ 22.12 与 git）：
+Mac 上的最短步骤（需要 Node ≥ 22.12、git 和 Python 3.9+，macOS 自带的 `python3` 即可）：
 
 ```bash
 git clone git@github.com:xisyphux/DigitalAvatar.git && cd DigitalAvatar
-npm ci
-printf 'VITE_ORCHESTRATOR_URL=http://<服务器局域网 IP>:8100\n' > apps/desktop/.env.local
-npm run electron:dev -w apps/desktop
+./simple_run.py client --server http://<服务器局域网 IP>:8100
 ```
+
+以后只需 `./simple_run.py client`（服务器地址已记在 `apps/desktop/.env.local`），加 `--pull` 先拉取最新代码。Windows 上用 `python simple_run.py client …`。这条命令会：
+
+- 检查 Node 版本；首次运行或 `package-lock.json` 更新后执行 `npm ci`；
+- 访问服务器的 `/readyz`，并检查编排器是否允许开发模式来源 `http://127.0.0.1:1420`。不允许时给出提示，可加 `--app` 改用打包方式（`npm run build` 后 `npm start`，来源为 `app://desktop`）；
+- 启动 `npm run electron:dev -w apps/desktop`，`--` 之后的参数原样传给 Electron。
+
+`--server` 只设置首次启动的默认地址。客户端「设置」里保存过的地址优先，需要在设置里修改。
 
 启动后在“设置”里填写访问令牌，即服务器 `deploy/.env` 中 `DA_CLIENT_ACCESS_TOKENS` 的其中一个值；然后按快门键开始会话。
 

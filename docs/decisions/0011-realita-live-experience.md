@@ -11,7 +11,8 @@
 ## 决策
 
 - **独立服务** `services/realita-live`：在 LightX2V 镜像中运行，代码和权重从 `DA_REALITA_ROOT` 挂载，Compose profile `realita`。服务复用 LightX2V（锁定 `20701d4`）的调度器、KV 缓存和流式 VAE，自己按块推进：每块接收 16 kHz 音频和可选动作 id，返回上一块的 17 帧 RGB。
-- **GPU 布局**：DiT 常驻 GPU0；视频 VAE 放 GPU1，在线程里与 DiT 的 clean KV 计算重叠。384×576 每块 0.59 s，单卡为 0.69 s。启用时本地 vLLM 停用，LLM 改走 Codex。
+- **GPU 布局**：DiT 常驻 GPU0；视频 VAE 放 GPU1，在线程里与 DiT 的 clean KV 计算重叠。384×576 每块 0.59 s，单卡为 0.69 s。
+- **一行切换**：`./simple_run.py model ditto|flashhead|realita` 只改 `DA_WHOLE_SCENE_RENDERER`。`compose_up.sh` 据此推导本次运行：Realita 与本地 vLLM 同卡时，vLLM 不启动，指向本地 vLLM 的 LLM 改用 `DA_REALITA_LLM_PROVIDER`（默认 Codex），并先停掉另一模式的 GPU 服务。`deploy/.env` 的 LLM 配置不被改写，切回即恢复。
 - **OAC 接入**：`DA_WHOLE_SCENE_RENDERER=realita` 时，整图照片放入固定比例画布（减少编译形状），`RealitaProcessor` 按块送 TTS 音频，把 24 fps 画面映射到 25 fps，每帧配同一时间轴位置的音频。服务不可用、加载中或会话超时时，显示原图并保留语音。
 - **传输**：OAC 与服务之间用回环 TCP，4 字节长度 + JSON 头 + 二进制负载，`start` 校验共享的内部令牌。每块约 11 MB RGB，回环开销可忽略，不引入额外依赖。
 - **动作指令**：协议 1.1 新增 `avatar.motion` / `avatar.motion_state`。预设动作、中文标签和关键词由服务的 `library.json` 统一维护，经 OAC 暂存应答传给编排器；编排器只把 `{id, label}` 转给客户端，用关键词识别语音指令，并在 LLM 提示中说明动作正在进行。
