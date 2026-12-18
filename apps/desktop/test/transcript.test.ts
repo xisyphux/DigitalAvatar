@@ -59,6 +59,8 @@ describe("triggers", () => {
   it("labels reasons in Chinese", () => {
     expect(triggerNote("gesture:wave_hand")).toBe("检测到挥手");
     expect(triggerNote("pose:hand_raised")).toBe("检测到举手");
+    expect(triggerNote("presentation:slide:3")).toBe("讲解第 3 页");
+    expect(triggerNote("presentation:closing")).toBe("讲解收尾");
     expect(triggerNote("custom")).toContain("custom");
   });
 

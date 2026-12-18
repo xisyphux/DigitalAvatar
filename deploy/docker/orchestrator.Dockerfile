@@ -27,6 +27,13 @@ RUN mkdir -p /opt/codex \
  && /opt/codex/bin/codex --version
 
 FROM python:3.12-slim AS runtime
+# PPT presenter slide images: LibreOffice (PPTX → PDF), Poppler (PDF → PNG), CJK and metric-compatible
+# fonts. Without them the presenter still works; the desktop then shows slide text instead of images.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libreoffice-impress poppler-utils fontconfig \
+      fonts-noto-cjk fonts-liberation2 fonts-crosextra-carlito \
+ && rm -rf /var/lib/apt/lists/*
+COPY deploy/docker/orchestrator/fonts.conf /etc/fonts/local.conf
 RUN useradd --system --uid 10001 --home /app da
 COPY --from=build /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 DA_HOST=0.0.0.0 DA_PORT=8100

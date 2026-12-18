@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import io
+import json
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from da_orchestrator import presentation
+from da_orchestrator.deck import parse_pptx
+from da_orchestrator.presentation import deck_paths, resolve_requested_path
+from da_orchestrator.providers import ToolCall
+from da_orchestrator.providers.llm import OpenAICompatibleLLM
+from fastapi.testclient import TestClient
+from orch_helpers import INTERNAL_KEY, EventFactory, create_session
+from pptx import Presentation
+from pptx.util import Inches, Pt
+
+LLM_HEADERS = {"Authorization": f"Bearer {INTERNAL_KEY}"}
+DECK_PATH = "/Users/测试 用户/文档/产品 介绍.pptx"
+SKILL = {
+    "name": "present-ppt",
+    "description": "当用户要求讲解或介绍 PPT 时使用",
+    "body": f"# PPT 讲解\n\nPPT 文件：{DECK_PATH}\n\n第 2 页是附录，不用讲。",
+}
+
+
+def make_deck(hidden: tuple[int, ...] = (2,)) -> bytes:
+    """Five slides with a repeated footer and page numbers; ``hidden`` slides are marked show=0."""
+    prs = Presentation()
+    blank = prs.slide_layouts[6]
+    titles = ["产品介绍与市场机会", "附录：技术参数明细", "核心功能与使用流程", "客户案例与落地效果",
+              "合作方式与报价说明"]
+    for i, title in enumerate(titles, start=1):
+        slide = prs.slides.add_slide(blank)
+        box = slide.shapes.add_textbox(Inches(0.5), Inches(0.3), Inches(9), Inches(1))
+        box.text_frame.text = title
+        box.text_frame.paragraphs[0].runs[0].font.size = Pt(32)
+        number = slide.shapes.add_textbox(Inches(0.5), Inches(1.5), Inches(2), Inches(1.5))
+        number.text_frame.text = f"0{i}"
+        number.text_frame.paragraphs[0].runs[0].font.size = Pt(60)  # big decorative number, not a title
+        body = slide.shapes.add_textbox(Inches(0.5), Inches(3), Inches(9), Inches(2))
+        body.text_frame.text = f"第{i}页正文：要点一\n要点二"
+        footer = slide.shapes.add_textbox(Inches(0.5), Inches(7), Inches(4), Inches(0.4))
+        footer.text_frame.text = "ACME 科技  /  内部资料"
+        page = slide.shapes.add_textbox(Inches(8), Inches(7), Inches(1), Inches(0.4))
+        page.text_frame.text = f"{i} / 5"
+        if i in hidden:
+            slide._element.set("show", "0")
+    out = io.BytesIO()
+    prs.save(out)
+    return out.getvalue()
+
+
+# --------------------------------------------------------------------------- skills and decks
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (f"PPT 文件：{DECK_PATH}\n讲慢一点", [DECK_PATH]),
+    ("[deck](file:///Users/haxi/Downloads/%E9%95%BF%E6%8A%A4%E9%99%A9%201026.pptx)",
+     ["/Users/haxi/Downloads/长护险 1026.pptx"]),
+    ("文件在 C:\\Users\\me\\Desktop\\季度汇报.PPTX 里", ["C:\\Users\\me\\Desktop\\季度汇报.PPTX"]),
+    ("路径: ~/Documents/a.pptx 和 /tmp/b.pptx", ["~/Documents/a.pptx", "/tmp/b.pptx"]),
+    ("终端/平台方案，没有文件", []),
+])
+def test_deck_paths_found_in_skill_text(text: str, expected: list[str]) -> None:
+    assert deck_paths(text) == expected
+
+
+def test_requested_path_must_come_from_the_skills() -> None:
+    allowed = [DECK_PATH, "/tmp/other.pptx"]
+    assert resolve_requested_path(DECK_PATH, allowed) == DECK_PATH
+    # A model that mangles the directory still gets the file named in the skills, never another one.
+    assert resolve_requested_path("/Users/x/产品 介绍.pptx", allowed) == DECK_PATH
+    assert resolve_requested_path("/etc/passwd.pptx", allowed) is None
+    assert resolve_requested_path("/somewhere/else.pptx", [DECK_PATH]) == DECK_PATH
+
+
+def test_parse_pptx_drops_boilerplate_and_keeps_hidden_flag() -> None:
+    deck = parse_pptx(make_deck(), file_name="产品 介绍.pptx", deck_id="deck-1")
+    assert deck.slide_count == 5
+    assert [s.title for s in deck.slides][:3] == ["产品介绍与市场机会", "附录：技术参数明细", "核心功能与使用流程"]
+    assert deck.title == "产品介绍与市场机会"
+    first = deck.slides[0].text
+    assert "要点二" in first and "ACME" not in first and "1 / 5" not in first
+    assert [s.number for s in deck.slides if s.hidden] == [2]
+    assert deck.visible_numbers() == [1, 3, 4, 5]
+
+
+def test_numbers_stay_next_to_their_units() -> None:
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    boxes = ((1, 2, 1.0, "40.28"), (2.6, 2.4, 0.4, "万人"), (5, 2, 1.0, "1.3"), (6.2, 2.4, 0.4, "万家"),
+             (1, 3.3, 0.5, "护理服务人员"), (5, 3.3, 0.5, "定点服务机构，覆盖全部试点城市"))
+    for left, top, height, text in boxes:
+        box = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(1.4), Inches(height))
+        box.text_frame.text = text
+    out = io.BytesIO()
+    prs.save(out)
+    text = parse_pptx(out.getvalue(), file_name="x.pptx", deck_id="d").slides[0].text
+    assert text.splitlines() == ["40.28 万人 1.3 万家", "护理服务人员 定点服务机构，覆盖全部试点城市"]
+
+
+@pytest.mark.parametrize(("chunks", "spoken"), [
+    (["这一页讲的", "是长期护理保险", "监管中的关键问题。"], "长期护理保险监管中的关键问题。"),
+    (["这页", "主要介绍了", "四类信息。"], "四类信息。"),
+    (["长期护理保险经过十年发展，", "这一页之后再说。"], "长期护理保险经过十年发展，这一页之后再说。"),
+    (["好的。"], "好的。"),
+])
+async def test_page_opener_is_dropped_from_narration(chunks: list[str], spoken: str) -> None:
+    async def stream() -> Any:
+        for chunk in chunks:
+            yield chunk
+
+    assert "".join([d async for d in presentation.trim_page_opener(stream())]) == spoken
+
+
+async def test_openai_provider_assembles_streamed_tool_calls() -> None:
+    chunks = [
+        {"choices": [{"delta": {"content": "好的"}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                                 "function": {"name": "open_presentation"}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '{"path": "/a'}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '.pptx"}'}}]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    llm = OpenAICompatibleLLM("http://llm.test/v1", "k", "qwen", 5, transport=httpx.MockTransport(handler))
+    items = [item async for item in llm.stream_chat_tools([{"role": "user", "content": "讲PPT"}],
+                                                          tools=presentation.TOOLS, max_tokens=64)]
+    await llm.aclose()
+    assert items == ["好的", ToolCall("call_1", "open_presentation", '{"path": "/a.pptx"}')]
+    assert sent[0]["tools"] == presentation.TOOLS and sent[0]["tool_choice"] == "auto"
+
+
+# --------------------------------------------------------------------------- presenter flow (MockLLM)
+
+
+@pytest.fixture
+def fast_playback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(presentation, "PLAYBACK_QUIET_S", 0.05)
+    monkeypatch.setattr(presentation, "PLAYBACK_START_TIMEOUT_S", 0.3)
+
+
+def chat(client: TestClient, session_id: str, text: str) -> str:
+    resp = client.post("/llm/v1/chat/completions", headers={**LLM_HEADERS, "X-DA-Session-Id": session_id},
+                       json={"model": "x", "messages": [{"role": "system", "content": "你是数字人"},
+                                                        {"role": "user", "content": text}]})
+    assert resp.status_code == 200, resp.text
+    return str(resp.json()["choices"][0]["message"]["content"])
+
+
+def recv(ws: Any, type_: str, pred: Callable[[dict[str, Any]], bool] = lambda _: True,
+         limit: int = 40) -> dict[str, Any]:
+    for _ in range(limit):
+        msg = ws.receive_json()
+        if msg["type"] == type_ and pred(msg["payload"]):
+            return msg["payload"]  # type: ignore[no-any-return]
+    raise AssertionError(f"did not receive {type_}")
+
+
+def in_thread(fn: Callable[[], str]) -> tuple[threading.Thread, dict[str, str]]:
+    result: dict[str, str] = {}
+    thread = threading.Thread(target=lambda: result.setdefault("text", fn()))
+    thread.start()
+    return thread, result
+
+
+def played(ws: Any, f: EventFactory, key: str) -> None:
+    ws.send_json(f.make("avatar.playback", {"phase": "started", "stream_key": key}))
+    ws.send_json(f.make("avatar.playback", {"phase": "ended", "stream_key": key}))
+
+
+class Talk:
+    """A session with the skill synced and the deck opened and started through the mock LLM's tools."""
+
+    def __init__(self, client: TestClient, ws: Any, session: dict[str, Any]) -> None:
+        self.client, self.ws, self.s = client, ws, session
+        self.f = EventFactory(session["session_id"])
+        self.sid = session["session_id"]
+
+    def open_and_start(self, deck: bytes) -> tuple[str, dict[str, Any]]:
+        self.ws.send_json(self.f.hello())
+        self.ws.receive_json()
+        self.ws.send_json(self.f.make("skill.sync", {"skills": [SKILL]}))
+        thread, result = in_thread(lambda: chat(self.client, self.sid, "请帮我讲解一下这份PPT"))
+        request = recv(self.ws, "presentation.file_request")
+        assert request["path"] == DECK_PATH
+        upload = self.client.put(request["upload_url"], content=deck,
+                                 headers={"Authorization": f"Bearer {self.s['session_token']}"})
+        assert upload.status_code == 204, upload.text
+        ready = recv(self.ws, "presentation.state", lambda p: p["status"] == "ready")
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        return result["text"], ready
+
+    def narrate_next(self, key: str) -> tuple[dict[str, Any], str]:
+        """Report the previous reply as played, then answer the next narration trigger as OAC would."""
+        played(self.ws, self.f, key)
+        trigger = recv(self.ws, "avatar.trigger")
+        return trigger, chat(self.client, self.sid, trigger["token"])
+
+
+def test_presenter_opens_starts_and_paces_slides_by_playback(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        reply, ready = talk.open_and_start(make_deck())
+        assert reply.startswith(presentation.OPEN_PREAMBLE) and "开始讲解" in reply
+        assert ready["slide_count"] == 5 and ready["images"] == "unavailable"
+        assert ready["slides"][0]["title"] == "产品介绍与市场机会"
+        presenting = recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+        assert presenting["plan"] == [1, 3, 4, 5] and presenting["current_slide"] == 1
+
+        # Nothing is narrated until the "let's start" reply has been heard.
+        trigger, text = talk.narrate_next("lead")
+        assert trigger["reason"] == "presentation:slide:1" and text == "现在讲第1页，产品介绍与市场机会。"
+        for key, slide in (("n1", 3), ("n3", 4), ("n4", 5)):
+            trigger, text = talk.narrate_next(key)
+            assert trigger["reason"] == f"presentation:slide:{slide}" and f"第{slide}页" in text
+        trigger, _ = talk.narrate_next("n5")
+        assert trigger["reason"] == "presentation:closing"
+    presenter = client.app.state.manager.get(s["session_id"]).presenter
+    assert presenter.status.value == "finished"
+
+
+def test_narration_prompt_carries_slide_text_and_skill(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+        played(ws, talk.f, "lead")
+        token = recv(ws, "avatar.trigger")["token"]
+        session = client.app.state.manager.get(s["session_id"])
+        trigger = session.consume_trigger(token)
+        narration = session.presenter.begin_narration(trigger, [{"role": "system", "content": "你是数字人"}])
+    system = narration.messages[0]["content"]
+    assert "第1页正文：要点一" in system and "第 2 页是附录" in system and "这是开场" in system
+    assert "ACME" not in system
+    assert narration.messages[-1] == {"role": "user", "content": "请讲第 1 页。"}
+
+
+def test_question_pauses_and_resume_repeats_unfinished_slide(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")  # slide 1 is being narrated
+        chat(client, talk.sid, "这个市场有多大？")
+        paused = recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        assert paused["current_slide"] == 1
+        chat(client, talk.sid, "好的，继续吧")  # the model calls control_presentation(resume)
+        recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+        trigger, _ = talk.narrate_next("resume-reply")
+        assert trigger["reason"] == "presentation:slide:1"  # it was cut off, so it is told again
+
+
+def test_slide_heard_in_full_is_not_repeated_after_a_typed_question(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")  # slide 1 narrated; its audio starts playing
+        ws.send_json(talk.f.make("avatar.playback", {"phase": "started", "stream_key": "n1"}))
+        chat(client, talk.sid, "这个市场有多大？")  # typed: OAC finishes slide 1 before answering
+        recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        ws.send_json(talk.f.make("avatar.playback", {"phase": "ended", "stream_key": "n1"}))
+        chat(client, talk.sid, "好的，继续吧")
+        recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+        trigger, _ = talk.narrate_next("resume-reply")
+        assert trigger["reason"] == "presentation:slide:3"
+
+
+async def test_render_slides_maps_pages_and_reports_priority_first(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    scripts = {
+        # soffice ... --outdir DIR FILE.pptx → DIR/FILE.pdf
+        "soffice": 'for a; do last="$a"; done; out=""; prev=""; for a; do [ "$prev" = "--outdir" ] && out="$a"; '
+                   'prev="$a"; done; base=$(basename "$last" .pptx); echo pdf > "$out/$base.pdf"',
+        "pdfinfo": 'echo "Pages:          3"',
+        # pdftoppm -png -singlefile -f N -l N ... PDF PREFIX → PREFIX.png
+        "pdftoppm": 'for a; do last="$a"; done; echo "$@" > "$last.png"',
+    }
+    for name, body in scripts.items():
+        path = bin_dir / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    from da_orchestrator.deck import render_slides
+
+    source = tmp_path / "source.pptx"
+    source.write_bytes(b"PK")
+    seen: list[int] = []
+
+    async def on_page(number: int, path: Path) -> None:
+        seen.append(number)
+
+    images = await render_slides(
+        source, tmp_path, slide_count=4, visible=[1, 3, 4], soffice=str(bin_dir / "soffice"),
+        pdftoppm=str(bin_dir / "pdftoppm"), width=800, timeout_s=10, priority=[3], on_page=on_page, parallel=1,
+    )
+    assert seen == [3, 1, 4]  # the slide on screen first, then deck order; hidden slide 2 has no page
+    assert sorted(images) == [1, 3, 4]
+    assert "-f 2 -l 2" in images[3].read_text()  # slide 3 is the second exported page
+    assert not (tmp_path / "source.pdf").exists()
+
+
+def test_client_next_supersedes_pending_narration(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        played(ws, talk.f, "lead")
+        stale = recv(ws, "avatar.trigger")["token"]
+        ws.send_json(talk.f.interrupt())
+        ws.send_json(talk.f.make("presentation.control", {"action": "next"}))
+        fresh = recv(ws, "avatar.trigger")
+        assert fresh["reason"] == "presentation:slide:3"
+        assert chat(client, talk.sid, stale) == ""  # the skipped slide is never spoken
+        assert "第3页" in chat(client, talk.sid, fresh["token"])
+
+
+def test_refused_file_is_reported_to_the_llm(
+    app_factory: Callable[..., TestClient], tmp_path: Path,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    f = EventFactory(s["session_id"])
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(f.hello())
+        ws.receive_json()
+        ws.send_json(f.make("skill.sync", {"skills": [SKILL]}))
+        thread, result = in_thread(lambda: chat(client, s["session_id"], "讲解一下PPT"))
+        request = recv(ws, "presentation.file_request")
+        ws.send_json(f.make("presentation.file_status", {"request_id": request["request_id"], "status": "not_found"}))
+        error = recv(ws, "presentation.state", lambda p: p["status"] == "error")
+        thread.join(timeout=5)
+    assert "找不到" in error["message"]
+    assert "没能打开" in result["text"]
+    stale = client.put(request["upload_url"], content=make_deck(),
+                       headers={"Authorization": f"Bearer {s['session_token']}"})
+    assert stale.status_code == 404
+
+
+def test_without_skills_turns_have_no_tools(app_factory: Callable[..., TestClient]) -> None:
+    client = app_factory()
+    s = create_session(client)
+    started = time.monotonic()
+    assert "测试模式" in chat(client, s["session_id"], "请帮我讲解一下这份PPT")
+    assert time.monotonic() - started < 2
+    assert client.app.state.manager.get(s["session_id"]).presenter is None

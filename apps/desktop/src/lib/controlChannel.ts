@@ -545,12 +545,17 @@ export class ControlChannel {
       case "perception.pose":
       case "perception.presence":
       case "avatar.motion":
+      case "avatar.playback":
         return Math.max(0, this._limits.stale_event_ms - 500);
       case "vision.frame":
         return DEFAULT_FRAME_TTL_MS;
       case "control.interrupt":
+      case "presentation.control":
         return INTERRUPT_TTL_MS;
+      case "presentation.file_status":
+        return 30_000;
       case "consent.update":
+      case "skill.sync":
         return Number.POSITIVE_INFINITY;
     }
   }

@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.2",
+  "type": "presentation.state",
+  "event_id": "srv-pres-state-11",
+  "session_id": "sess-example",
+  "seq": 11,
+  "timestamp_ms": 1730000000100,
+  "source": "orchestrator",
+  "payload": {
+    "status": "presenting",
+    "deck_id": "deck-3f2a9c",
+    "title": "产品介绍",
+    "file_name": "产品介绍.pptx",
+    "slide_count": 3,
+    "current_slide": 2,
+    "plan": [
+      1,
+      2,
+      3
+    ],
+    "images": "ready",
+    "image_url_template": "http://127.0.0.1:8100/v1/sessions/sess-example/presentation/deck-3f2a9c/slides/{n}.png",
+    "slides": [
+      {
+        "number": 1,
+        "title": "封面"
+      },
+      {
+        "number": 2,
+        "title": "背景",
+        "text": "市场规模持续扩大"
+      },
+      {
+        "number": 3,
+        "title": "附录",
+        "hidden": true
+      }
+    ]
+  }
+}

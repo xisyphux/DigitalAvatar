@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.2",
+  "type": "skill.sync",
+  "event_id": "evt-skill-sync-13",
+  "session_id": "sess-example",
+  "seq": 13,
+  "timestamp_ms": 1730000000100,
+  "source": "desktop-client",
+  "payload": {
+    "skills": [
+      {
+        "name": "present-ppt",
+        "description": "当用户要求讲解或介绍 PPT 时使用",
+        "body": "# PPT 讲解\n\nPPT 文件：/Users/example/Documents/产品介绍.pptx\n\n每页讲 2 到 4 句话。"
+      }
+    ]
+  }
+}

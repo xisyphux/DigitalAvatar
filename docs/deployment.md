@@ -214,6 +214,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | `DA_TTS_SPLIT_ON_COMMAS` | 默认 `true`，逗号处即可开始合成。设为 `false` 时保留句内逗号，等到句末标点或回复结束再合成；每段回复的第一个分句（至少 5 个字）仍单独合成，以便尽早开口 |
 | `DA_ICE_SERVERS_JSON` / `DA_OAC_TURN_CONFIG_JSON` | 客户端与 OAC 两侧的 TURN 配置 |
 | `DA_TURN_*` | coturn 渲染参数，`DA_TURN_EXTERNAL_IP` 填公网 IP |
+| `DA_PRESENTATION_*` | PPT 讲解（[ADR-0012](decisions/0012-ppt-presenter-skills.md)）：`ENABLED`（默认 true）、`MAX_BYTES`（默认 100 MiB）、`FILE_TIMEOUT_S`（等待客户端上传，默认 120）、`RENDER`（默认 true）与 `RENDER_PARALLEL`（默认 4 个 pdftoppm 进程）、`DIR`（默认系统临时目录下 `da-presentations/`，会话结束即删除）、`SLIDE_CHARS`、`TOOL_STEPS`、`HISTORY_CHARS`。需要 LLM 提供方支持工具调用（`openai` 或 `mock`） |
 | `DA_VAD_STALL_DUMP_S` | 诊断用，默认关闭。设为秒数后，若 VAD 在该时长内没有收到麦克风音频，就把 OAC 进程全部线程的调用栈写入容器内 `/tmp/da-vad-stall-<pid>.log` |
 
 **调整播报节奏**可在服务端的 `deploy/.env` 设置 `DA_TTS_RATE=+15%` 和 `DA_TTS_SPLIT_ON_COMMAS=false`。语速和音高传给合成服务，数字人引擎用合成后的音频生成口型。整句合成保留句内语调，也可能等更久才开始合成第一句。情感和说话风格需要支持风格控制的 TTS 后端。更新处理器代码时运行 `./simple_run.py restart --build oac`。之后仅修改这些配置时运行 `./simple_run.py restart oac`。
@@ -236,7 +237,9 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 
 1. 预先下载权重到 `DA_HF_CACHE`（默认 `~/.cache/huggingface`），vLLM 以离线模式加载，不会自行下载：`huggingface_hub.snapshot_download("Qwen/Qwen3-32B-AWQ", revision=…)`。
 2. `deploy/.env`：`COMPOSE_PROFILES=local-llm`、`DA_LLM_GPU=0`、`DA_LOCAL_LLM_MODEL`、`DA_LOCAL_LLM_REVISION`、`DA_LOCAL_LLM_API_KEY`（随机值），以及 `DA_LLM_PROVIDER=openai`、`DA_LLM_BASE_URL=http://127.0.0.1:8000/v1`、`DA_LLM_API_KEY`（与前者相同）、`DA_LLM_MODEL=qwen3-32b`（同时作为 vLLM 的服务名）。
-3. `scripts/compose_up.sh vllm` 启动并等待健康检查（约 2.5 分钟），再 `./simple_run.py restart orchestrator`。
+3. `scripts/compose_up.sh vllm` 启动并等待健康检查（约 2.5 分钟），再 `./simple_run.py restart orchestrator`。只重建 vLLM 而不动 OAC 和编排器时用 `bash scripts/compose_up.sh --force-recreate --no-deps vllm`。
+
+**工具调用与上下文（PPT 讲解用，2026-12-18 起）**：vLLM 启动参数包含 `--enable-auto-tool-choice --tool-call-parser ${DA_LOCAL_LLM_TOOL_PARSER:-hermes}` 和 `--max-model-len ${DA_LOCAL_LLM_MAX_LEN:-16384}`。Qwen3-32B-AWQ 在一张 5090 上的 KV 池约 31K token，16K 上下文时最多约 1.9 路并发，显存不变。实测流式工具调用约 0.3 s 给出第一个工具调用片段，讲稿首 token 0.13–0.24 s（[PPT 讲解实测](benchmarks/ppt-presenter.md)）。更换模型前见 [本地 LLM 选型调研](benchmarks/llm-survey-2026-12.md)：Qwen3.5 及之后版本的配方使用 `qwen3_coder` 解析器。
 
 **回退到 Codex**：把 `DA_LLM_PROVIDER` 改回 `codex`，运行 `./simple_run.py restart orchestrator`；不再需要 vLLM 时去掉 `COMPOSE_PROFILES` 并 `docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile local-llm stop vllm` 释放 GPU0。
 

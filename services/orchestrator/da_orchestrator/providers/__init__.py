@@ -2,10 +2,17 @@ from __future__ import annotations
 
 from da_orchestrator.config import Settings
 from da_orchestrator.providers.codex import CodexAppServerLLM, CodexVLM
-from da_orchestrator.providers.llm import LLMProvider, MockLLM, OpenAICompatibleLLM, ProviderError
+from da_orchestrator.providers.llm import (
+    LLMProvider,
+    MockLLM,
+    OpenAICompatibleLLM,
+    ProviderError,
+    ToolCall,
+    ToolCallingLLM,
+)
 from da_orchestrator.providers.vlm import MockVLM, OpenAICompatibleVLM, VLMProvider
 
-__all__ = ["LLMProvider", "ProviderError", "VLMProvider", "build_llm", "build_vlm"]
+__all__ = ["LLMProvider", "ProviderError", "ToolCall", "ToolCallingLLM", "VLMProvider", "build_llm", "build_vlm"]
 
 
 def build_codex(settings: Settings) -> CodexAppServerLLM:

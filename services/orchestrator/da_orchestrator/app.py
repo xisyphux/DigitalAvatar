@@ -18,6 +18,7 @@ from da_orchestrator.config import Settings
 from da_orchestrator.llm_proxy import LLMProxy
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.motions import MotionRouter
+from da_orchestrator.presentation import PresentationService
 from da_orchestrator.providers import LLMProvider, VLMProvider, build_llm, build_vlm
 from da_orchestrator.session import SessionManager
 from da_orchestrator.ws import ControlChannel
@@ -50,9 +51,10 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
         internal_key=settings.internal_llm_key.get_secret_value(),
     )
     motions = MotionRouter(signaling, metrics)
-    control = ControlChannel(settings, manager, auth, metrics, motions)
-    api = Api(settings, manager, auth, metrics, control, signaling)
-    proxy = LLMProxy(settings, manager, auth, metrics, llm, vlm, motions)
+    presentations = PresentationService(settings, metrics) if settings.presentation_enabled else None
+    control = ControlChannel(settings, manager, auth, metrics, motions, presentations)
+    api = Api(settings, manager, auth, metrics, control, signaling, presentations)
+    proxy = LLMProxy(settings, manager, auth, metrics, llm, vlm, motions, presentations)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

@@ -5,6 +5,9 @@ import { currentCaption } from "../lib/captions.js";
 import { currentShell, desktopApi, uiPlatform } from "../lib/desktopBridge.js";
 import { adjacentMode, modeSpec, planModeChange, type ModeId } from "../lib/modes.js";
 import { loadPreferences, savePreferences, type Preferences } from "../lib/preferences.js";
+import { presentationOnStage } from "../lib/presentation.js";
+import { loadSkillState, saveSkillState, type SkillState } from "../lib/skillStore.js";
+import { parseSkill } from "../lib/skills.js";
 import type { PortraitRenderer } from "../lib/portraitCrop.js";
 import { SessionController } from "../lib/sessionController.js";
 import {
@@ -26,6 +29,8 @@ import { useNow, useTransient } from "./hooks.js";
 import { MediaView } from "./MediaView.js";
 import { CaptionView, GestureTag, Hud, StagePlaceholder, Toast } from "./Overlays.js";
 import { SettingsSheet } from "./SettingsSheet.js";
+import { SkillSheet } from "./SkillSheet.js";
+import { SlideStage } from "./SlideStage.js";
 import { TopBar } from "./TopBar.js";
 import { TranscriptSheet } from "./TranscriptSheet.js";
 import { useAlbum, type AlbumPhoto } from "./useAlbum.js";
@@ -38,7 +43,7 @@ const desktop = desktopApi();
 const store = browserStore();
 const tokens = desktop ? vaultTokenStore(desktop.token) : localTokenStore(store);
 
-type SheetId = "settings" | "transcript" | "album";
+type SheetId = "settings" | "transcript" | "album" | "skills";
 
 const portraitModes = [
   { value: "whole_scene", label: "整图渲染" },
@@ -90,6 +95,7 @@ export function App() {
       shell: currentShell(desktop),
       camera: modeSpec(preferences.mode).camera,
       mediapipe: { mirrored: false, ...(models ? { models } : {}) },
+      presentationFiles: desktop?.presentation ?? null,
     });
   }, []);
   const state = useSessionState(controller);
@@ -109,6 +115,9 @@ export function App() {
   const [fullscreenError, setFullscreenError] = useState<string | null>(null);
   // Frame-upload consent lives in memory only: asked again on every launch.
   const uploadConsented = useRef(false);
+  const [skill, setSkill] = useState<SkillState>(() => loadSkillState(store));
+  // Deck the user closed with "结束讲解"; it reappears when a talk starts again.
+  const [hiddenDeck, setHiddenDeck] = useState<string | null>(null);
 
   const active = state.phase === "starting" || state.phase === "running";
   const running = state.phase === "running";
@@ -140,6 +149,19 @@ export function App() {
   useEffect(() => {
     savePreferences(store, preferences);
   }, [preferences]);
+
+  useEffect(() => {
+    saveSkillState(store, skill);
+    const timer = setTimeout(() => {
+      controller.setSkills(skill.enabled && parseSkill(skill.text).ok ? [skill.text] : []);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [controller, skill]);
+
+  const presentationStatus = state.presentation?.status;
+  useEffect(() => {
+    if (presentationStatus === "presenting" || presentationStatus === "loading") setHiddenDeck(null);
+  }, [presentationStatus]);
 
   useEffect(() => {
     if (!locked) setConversationPortrait(null);
@@ -260,6 +282,9 @@ export function App() {
       if (e.key === " " && running) {
         e.preventDefault();
         controller.interrupt();
+      } else if ((e.key === "PageDown" || e.key === "PageUp") && state.presentation?.currentSlide) {
+        e.preventDefault();
+        controller.presentationControl(e.key === "PageDown" ? "next" : "previous");
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         requestMode(adjacentMode(preferences.mode, e.key === "ArrowLeft" ? -1 : 1));
@@ -267,7 +292,8 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [controller, pendingMode, pendingPortrait, preferences.mode, requestMode, running, sheet]);
+  }, [controller, pendingMode, pendingPortrait, preferences.mode, requestMode, running, sheet,
+    state.presentation?.currentSlide]);
 
   const caption = preferences.captions && active ? currentCaption(state.transcript.entries) : null;
   const visibleCaption = useTransient(
@@ -302,11 +328,21 @@ export function App() {
     }
   }
   const hudVisible = preferences.hud && active;
+  const presentation = state.presentation;
+  const onStage = active && presentation !== null && presentationOnStage(presentation)
+    && !(hiddenDeck !== null && hiddenDeck === presentation.deckId);
+  const loadSlideImage = useCallback((url: string) => controller.slideImage(url), [controller]);
   const avDiagnostics = useAvSync(hudVisible, avatarVideo, state.remoteStream, avatarStats);
 
   return (
-    <div className="app" data-platform={uiPlatform(desktop)} data-phase={state.phase}>
+    <div className="app" data-platform={uiPlatform(desktop)} data-phase={state.phase} data-presenting={onStage}>
       <main className="stage">
+        {onStage && presentation && (
+          <SlideStage view={presentation} loadImage={loadSlideImage} onControl={(action, slide) => {
+            if (action === "stop") setHiddenDeck(presentation.deckId);
+            controller.presentationControl(action, slide);
+          }} />
+        )}
         {stagePhoto ? (
           <AlbumPhotoStage photo={stagePhoto} stream={locked ? state.remoteStream : null}
             renderer={locked ? state.portraitRenderer : undefined}
@@ -336,6 +372,7 @@ export function App() {
         onToggleMicrophone={() => void controller.setConsent({ microphone: !state.consent.microphone })}
         onOpenAlbum={() => setSheet("album")}
         onOpenTranscript={() => setSheet("transcript")}
+        onOpenSkills={() => setSheet("skills")}
         onOpenSettings={() => setSheet("settings")}
       />
 
@@ -383,6 +420,19 @@ export function App() {
           entries={state.transcript.entries}
           canSend={state.dataChannelOpen}
           onSend={(text) => controller.sendText(text)}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet === "skills" && (
+        <SkillSheet
+          skill={skill}
+          onSkill={setSkill}
+          pathForFile={desktop ? (file) => desktop.presentation.pathForFile(file) : undefined}
+          presentation={state.presentation}
+          canStart={running && state.dataChannelOpen}
+          onStart={() => {
+            if (controller.startPresentation()) setSheet(null);
+          }}
           onClose={() => setSheet(null)}
         />
       )}

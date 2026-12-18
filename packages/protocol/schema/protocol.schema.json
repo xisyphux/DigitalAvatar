@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://digital-avatar.local/schema/protocol.schema.json",
   "title": "DigitalAvatar control protocol",
-  "x-schema-version": "1.1",
+  "x-schema-version": "1.2",
   "x-trigger-token-prefix": "DATRIGGER",
   "x-roots": [
     "ClientEvent",
@@ -20,7 +20,7 @@
     "AssistantTurn": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -136,7 +136,7 @@
       "description": "Since 1.1: ask the avatar to play a preset motion (whole-photo Realita sessions).",
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -225,7 +225,7 @@
       "description": "Since 1.1: outcome of a motion request, including motions recognised in the user's speech.",
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -346,10 +346,84 @@
       "title": "AvatarMotionStatePayload",
       "type": "object"
     },
+    "AvatarPlayback": {
+      "description": "Since 1.2: the avatar reply started / finished / was cut off on the client (paces presentations).",
+      "properties": {
+        "schema_version": {
+          "default": "1.2",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "avatar.playback",
+          "default": "avatar.playback",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PlaybackPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "AvatarPlayback",
+      "type": "object"
+    },
     "AvatarTrigger": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -423,14 +497,18 @@
       "discriminator": {
         "mapping": {
           "avatar.motion": "#/$defs/AvatarMotion",
+          "avatar.playback": "#/$defs/AvatarPlayback",
           "consent.update": "#/$defs/ConsentUpdate",
           "control.interrupt": "#/$defs/ControlInterrupt",
           "perception.gesture": "#/$defs/PerceptionGesture",
           "perception.pose": "#/$defs/PerceptionPose",
           "perception.presence": "#/$defs/PerceptionPresence",
+          "presentation.control": "#/$defs/PresentationControl",
+          "presentation.file_status": "#/$defs/PresentationFileStatusEvent",
           "session.ack": "#/$defs/SessionAck",
           "session.hello": "#/$defs/SessionHello",
           "session.ping": "#/$defs/SessionPing",
+          "skill.sync": "#/$defs/SkillSync",
           "vision.frame": "#/$defs/VisionFrame"
         },
         "propertyName": "type"
@@ -465,6 +543,18 @@
         },
         {
           "$ref": "#/$defs/AvatarMotion"
+        },
+        {
+          "$ref": "#/$defs/SkillSync"
+        },
+        {
+          "$ref": "#/$defs/AvatarPlayback"
+        },
+        {
+          "$ref": "#/$defs/PresentationControl"
+        },
+        {
+          "$ref": "#/$defs/PresentationFileStatusEvent"
         }
       ]
     },
@@ -557,7 +647,7 @@
     "ConsentStateEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -630,7 +720,7 @@
     "ConsentUpdate": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -703,7 +793,7 @@
     "ControlInterrupt": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -776,7 +866,7 @@
     "ControlInterruptAck": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -929,7 +1019,7 @@
     "ErrorEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1153,7 +1243,7 @@
     "FusionState": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1450,7 +1540,7 @@
     "PerceptionGesture": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1523,7 +1613,7 @@
     "PerceptionPose": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1596,7 +1686,7 @@
     "PerceptionPresence": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1677,6 +1767,36 @@
       },
       "title": "PingPayload",
       "type": "object"
+    },
+    "PlaybackPayload": {
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/PlaybackPhase"
+        },
+        "stream_key": {
+          "description": "OAC client_playback stream key from the avatar DataChannel ChatSignal.",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Stream Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "stream_key"
+      ],
+      "title": "PlaybackPayload",
+      "type": "object"
+    },
+    "PlaybackPhase": {
+      "description": "Lifecycle of one avatar reply as played to the client (OAC ``client_playback`` stream).",
+      "enum": [
+        "started",
+        "ended",
+        "cancelled"
+      ],
+      "title": "PlaybackPhase",
+      "type": "string"
     },
     "PongPayload": {
       "properties": {
@@ -1759,6 +1879,551 @@
       "title": "PresencePayload",
       "type": "object"
     },
+    "PresentationAction": {
+      "enum": [
+        "next",
+        "previous",
+        "goto",
+        "pause",
+        "resume",
+        "stop"
+      ],
+      "title": "PresentationAction",
+      "type": "string"
+    },
+    "PresentationControl": {
+      "description": "Since 1.2: presenter buttons (next / previous / goto / pause / resume / stop).",
+      "properties": {
+        "schema_version": {
+          "default": "1.2",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "presentation.control",
+          "default": "presentation.control",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresentationControlPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PresentationControl",
+      "type": "object"
+    },
+    "PresentationControlPayload": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PresentationAction"
+        },
+        "slide": {
+          "anyOf": [
+            {
+              "maximum": 300,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1-based slide number, required for goto.",
+          "title": "Slide"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "PresentationControlPayload",
+      "type": "object"
+    },
+    "PresentationFileRequest": {
+      "description": "Since 1.2: the LLM asked to open a deck; the client uploads it if the path is in the user's skills.",
+      "properties": {
+        "schema_version": {
+          "default": "1.2",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "presentation.file_request",
+          "default": "presentation.file_request",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresentationFileRequestPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PresentationFileRequest",
+      "type": "object"
+    },
+    "PresentationFileRequestPayload": {
+      "properties": {
+        "request_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path the LLM asked to open; the client only reads paths written in the user's own skills.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "max_bytes": {
+          "minimum": 1,
+          "title": "Max Bytes",
+          "type": "integer"
+        },
+        "upload_url": {
+          "description": "PUT the file bytes here with the session token.",
+          "title": "Upload Url",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "maximum": 600000,
+          "minimum": 1000,
+          "title": "Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "path",
+        "max_bytes",
+        "upload_url",
+        "timeout_ms"
+      ],
+      "title": "PresentationFileRequestPayload",
+      "type": "object"
+    },
+    "PresentationFileStatus": {
+      "enum": [
+        "uploading",
+        "denied",
+        "not_found",
+        "too_large",
+        "unsupported",
+        "error"
+      ],
+      "title": "PresentationFileStatus",
+      "type": "string"
+    },
+    "PresentationFileStatusEvent": {
+      "description": "Since 1.2: the client refused or failed a presentation.file_request (success is the REST upload).",
+      "properties": {
+        "schema_version": {
+          "default": "1.2",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "presentation.file_status",
+          "default": "presentation.file_status",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresentationFileStatusPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PresentationFileStatusEvent",
+      "type": "object"
+    },
+    "PresentationFileStatusPayload": {
+      "properties": {
+        "request_id": {
+          "description": "Echo of presentation.file_request.request_id.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PresentationFileStatus"
+        },
+        "message": {
+          "default": "",
+          "maxLength": 256,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "status"
+      ],
+      "title": "PresentationFileStatusPayload",
+      "type": "object"
+    },
+    "PresentationState": {
+      "description": "Since 1.2: deck, current slide and presenter status.",
+      "properties": {
+        "schema_version": {
+          "default": "1.2",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "presentation.state",
+          "default": "presentation.state",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresentationStatePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PresentationState",
+      "type": "object"
+    },
+    "PresentationStatePayload": {
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/PresentationStatus"
+        },
+        "deck_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_\\-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deck Id"
+        },
+        "title": {
+          "default": "",
+          "maxLength": 256,
+          "title": "Title",
+          "type": "string"
+        },
+        "file_name": {
+          "default": "",
+          "maxLength": 256,
+          "title": "File Name",
+          "type": "string"
+        },
+        "slide_count": {
+          "default": 0,
+          "maximum": 300,
+          "minimum": 0,
+          "title": "Slide Count",
+          "type": "integer"
+        },
+        "current_slide": {
+          "anyOf": [
+            {
+              "maximum": 300,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Slide"
+        },
+        "plan": {
+          "description": "Slides the avatar will present, in order.",
+          "items": {
+            "maximum": 300,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 300,
+          "title": "Plan",
+          "type": "array"
+        },
+        "images": {
+          "$ref": "#/$defs/SlideImages",
+          "default": "pending"
+        },
+        "ready_slides": {
+          "description": "Slides whose image can already be fetched while images is still pending.",
+          "items": {
+            "maximum": 300,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 300,
+          "title": "Ready Slides",
+          "type": "array"
+        },
+        "image_url_template": {
+          "default": "",
+          "description": "GET with the session token; replace {n} with the slide number (PNG).",
+          "title": "Image Url Template",
+          "type": "string"
+        },
+        "slides": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SlideSummary"
+              },
+              "maxItems": 300,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sent when a deck is (re)loaded; cache by deck_id.",
+          "title": "Slides"
+        },
+        "message": {
+          "default": "",
+          "maxLength": 512,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "PresentationStatePayload",
+      "type": "object"
+    },
+    "PresentationStatus": {
+      "enum": [
+        "idle",
+        "loading",
+        "ready",
+        "presenting",
+        "paused",
+        "finished",
+        "error"
+      ],
+      "title": "PresentationStatus",
+      "type": "string"
+    },
     "ServerEvent": {
       "discriminator": {
         "mapping": {
@@ -1769,6 +2434,8 @@
           "control.interrupt_ack": "#/$defs/ControlInterruptAck",
           "error": "#/$defs/ErrorEvent",
           "fusion.state": "#/$defs/FusionState",
+          "presentation.file_request": "#/$defs/PresentationFileRequest",
+          "presentation.state": "#/$defs/PresentationState",
           "session.ack": "#/$defs/SessionAck",
           "session.closing": "#/$defs/SessionClosing",
           "session.pong": "#/$defs/SessionPong",
@@ -1809,6 +2476,12 @@
           "$ref": "#/$defs/AvatarMotionState"
         },
         {
+          "$ref": "#/$defs/PresentationFileRequest"
+        },
+        {
+          "$ref": "#/$defs/PresentationState"
+        },
+        {
           "$ref": "#/$defs/ErrorEvent"
         },
         {
@@ -1819,7 +2492,7 @@
     "SessionAck": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1892,7 +2565,7 @@
     "SessionClosing": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1965,7 +2638,7 @@
     "SessionHello": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2071,7 +2744,7 @@
     "SessionPing": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2146,7 +2819,7 @@
     "SessionPong": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2266,7 +2939,7 @@
     "SessionWelcome": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2334,6 +3007,165 @@
         "payload"
       ],
       "title": "SessionWelcome",
+      "type": "object"
+    },
+    "SkillDocument": {
+      "description": "An Agent Skills style document (``SKILL.md``): front-matter name/description plus Markdown body.",
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "body": {
+          "default": "",
+          "maxLength": 16000,
+          "title": "Body",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "title": "SkillDocument",
+      "type": "object"
+    },
+    "SkillSync": {
+      "description": "Since 1.2: the user's skill documents (e.g. \"present this PPT\"); offered to the LLM with its tools.",
+      "properties": {
+        "schema_version": {
+          "default": "1.2",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "skill.sync",
+          "default": "skill.sync",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/SkillSyncPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "SkillSync",
+      "type": "object"
+    },
+    "SkillSyncPayload": {
+      "properties": {
+        "skills": {
+          "description": "The complete set of skills the user enabled; replaces any earlier set.",
+          "items": {
+            "$ref": "#/$defs/SkillDocument"
+          },
+          "maxItems": 8,
+          "title": "Skills",
+          "type": "array"
+        }
+      },
+      "title": "SkillSyncPayload",
+      "type": "object"
+    },
+    "SlideImages": {
+      "enum": [
+        "pending",
+        "ready",
+        "unavailable"
+      ],
+      "title": "SlideImages",
+      "type": "string"
+    },
+    "SlideSummary": {
+      "properties": {
+        "number": {
+          "maximum": 300,
+          "minimum": 1,
+          "title": "Number",
+          "type": "integer"
+        },
+        "title": {
+          "default": "",
+          "maxLength": 200,
+          "title": "Title",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "description": "Excerpt for a text-only fallback.",
+          "maxLength": 600,
+          "title": "Text",
+          "type": "string"
+        },
+        "hidden": {
+          "default": false,
+          "title": "Hidden",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "number"
+      ],
+      "title": "SlideSummary",
       "type": "object"
     },
     "TriggerPayload": {
@@ -2422,7 +3254,7 @@
     "VisionFrame": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2495,7 +3327,7 @@
     "VisionFrameRequest": {
       "properties": {
         "schema_version": {
-          "default": "1.1",
+          "default": "1.2",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"

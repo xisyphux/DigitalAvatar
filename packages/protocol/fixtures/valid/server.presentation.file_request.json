@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.2",
+  "type": "presentation.file_request",
+  "event_id": "srv-pres-file-10",
+  "session_id": "sess-example",
+  "seq": 10,
+  "timestamp_ms": 1730000000100,
+  "source": "orchestrator",
+  "payload": {
+    "request_id": "pfr-0123456789abcdef0123",
+    "path": "/Users/example/Documents/产品介绍.pptx",
+    "max_bytes": 104857600,
+    "upload_url": "http://127.0.0.1:8100/v1/sessions/sess-example/presentation/file?request_id=pfr-0123456789abcdef0123",
+    "timeout_ms": 120000
+  }
+}

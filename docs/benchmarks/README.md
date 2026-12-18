@@ -11,6 +11,8 @@
 | [端到端时延分析](latency-analysis.md) | 用户实测日志拆解；Codex 线程复用与服务端 ICE 修复前后对比 | 2026-11-20 |
 | [语音多轮对话](voice-multiturn.md) | 只响应第一句的根因；Edge TTS 长连接池实测；音画对齐测量与 bench 修正；修复前后对比；空 ASR 结果导致收音关闭的修复 | 2026-11-20 |
 | [低延迟写实数字人模型调研](model-survey-2026-12.md) | GitHub / HF 候选清单（2D 实时、流式 DiT、3D 高斯、框架）与仓库已测范围对照；同一照片同一语音下 MuseTalk 1.5、FlashHead Lite/Pro、Ditto、IMTalker、Avatar Forcing 的速度、显存与口型对比 | 2026-12-17 |
+| [PPT 讲解端到端](ppt-presenter.md) | 技能 + 本地 Qwen3 工具调用讲解 27 页样本 PPT：打开、翻页与开口时延、页面渲染、问答暂停与继续；过程中修复的问题 | 2026-12-18 |
+| [本地 LLM 选型调研](llm-survey-2026-12.md) | 当前 Qwen3-32B-AWQ 与 Qwen3.5/3.6/3.8/4 的对比、单张 5090 可用的量化版本（资料调研，未实测） | 2026-12-18 |
 
 复现：
 

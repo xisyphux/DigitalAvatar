@@ -1,4 +1,4 @@
-import { Images, MessageSquareText, Mic, MicOff, Settings } from "lucide-react";
+import { Images, MessageSquareText, Mic, MicOff, Presentation, Settings } from "lucide-react";
 import type { SessionState } from "../lib/sessionController.js";
 import { diagnosticsRows, formatElapsed, sessionStatus } from "../lib/status.js";
 
@@ -11,6 +11,7 @@ interface Props {
   onToggleMicrophone(): void;
   onOpenAlbum(): void;
   onOpenTranscript(): void;
+  onOpenSkills(): void;
   onOpenSettings(): void;
 }
 
@@ -23,6 +24,7 @@ export function TopBar({
   onToggleMicrophone,
   onOpenAlbum,
   onOpenTranscript,
+  onOpenSkills,
   onOpenSettings,
 }: Props) {
   const status = sessionStatus(state);
@@ -73,6 +75,9 @@ export function TopBar({
         </button>
         <button type="button" className="icon-btn" onClick={onOpenTranscript} aria-label="对话记录" title="对话记录">
           <MessageSquareText size={18} />
+        </button>
+        <button type="button" className="icon-btn" onClick={onOpenSkills} aria-label="技能 · PPT 讲解" title="技能 · PPT 讲解">
+          <Presentation size={18} />
         </button>
         <button type="button" className="icon-btn" onClick={onOpenAlbum} aria-label="相册" title="相册">
           <Images size={18} />

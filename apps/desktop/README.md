@@ -40,6 +40,15 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 
 服务端开启 [Realita 实时体验模式](../../docs/realita-live.md) 后，整图通话左上角显示动作按钮（抬手、眨眼等），由服务端实时生成，约 2 秒后生效。也可以直接说“把手抬起来”“眨眨眼”。按钮列表来自服务端，服务未就绪时不显示。
 
+### PPT 讲解（技能）
+
+1. 点顶栏的「技能 · PPT 讲解」按钮，打开技能面板。面板里的文档采用 Agent Skills 的 `SKILL.md` 格式：开头 `---` 之间写 `name` 和 `description`，下面写正文。
+2. 正文里写上 PPT 的完整路径即可，例如 `PPT 文件位置：/Users/me/Downloads/汇报.pptx`。也可以点「插入 PPT 文件…」选择文件，面板会自动填入路径。支持 `~/`、Windows 路径和 `file://` 链接，只支持 `.pptx`。正文中的其他要求（例如“附录不讲”“每页不超过 4 句”）会交给大模型。
+3. 开始对话后，点「开始讲解」，或直接说“讲解一下这份 PPT”。大模型会调用工具打开文件：客户端读取本地文件并上传给编排器，然后逐页讲解。
+4. 讲解时，左侧显示当前页（页码、状态、上一页 / 暂停或继续 / 下一页 / 结束），数字人移到右侧，字幕显示在数字人下方。键盘 PageUp / PageDown 翻页。讲解中直接提问会暂停讲解，说“继续”接着讲。
+
+技能文档只保存在本机（`localStorage`），关闭「启用技能」后不会发送。客户端只读取**已启用技能里写明的** `.pptx` 路径，即使服务端或大模型要求其他路径也会拒绝。Electron 主进程只读取绝对路径下的常规 `.pptx` 文件，上限 200 MiB。浏览器版（`npm run dev`）不能读取本地文件。
+
 ### 性能 HUD
 
 在设置中打开 HUD，会话进行时才会显示和采样。
@@ -88,7 +97,7 @@ Mac 集成浏览器的三轮预录语音复测与独立 Electron 客户端尚未
 
 ## 安全设计（`electron/`）
 
-- 渲染进程开启 `contextIsolation`、`sandbox`，关闭 `nodeIntegration`，只通过 preload 暴露 `window.daDesktop`：平台信息 + 令牌存取。
+- 渲染进程开启 `contextIsolation`、`sandbox`，关闭 `nodeIntegration`，只通过 preload 暴露 `window.daDesktop`：平台信息、令牌存取，以及为 PPT 讲解读取 `.pptx` 文件（路径须写在已启用的技能里，由主进程再校验扩展名、文件类型和大小）。
 - 页面从自定义协议 `app://desktop` 加载（安全上下文），并附带严格 CSP 响应头：
   - `script-src 'self' 'wasm-unsafe-eval'`；
   - `connect-src` 允许任意 http(s)/ws(s)，因为编排器地址由用户填写。
@@ -179,5 +188,6 @@ git clone git@github.com:xisyphux/DigitalAvatar.git && cd DigitalAvatar
   - 安装包安装与升级；
   - CI 中的打包作业。
 - 手势 / 姿态阈值为启发式取值，需要用真实数据调参。
+- PPT 讲解的端到端脚本见 [`e2e/ppt-presenter`](e2e/ppt-presenter/run.sh)，需要已构建的应用、Xvfb 和运行中的服务栈，结果见 [PPT 讲解实测](../../docs/benchmarks/ppt-presenter.md)。
 - `SessionController` 与 React 组件没有单元测试，靠端到端脚本覆盖；纯逻辑模块（`src/lib`、`electron/` 中的安全与令牌逻辑）有单元测试。
 - 原 Tauri 外壳已删除，如需对比可从提交 `57a0ff5` 恢复。

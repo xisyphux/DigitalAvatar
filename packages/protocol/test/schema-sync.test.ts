@@ -9,9 +9,14 @@ import {
   GESTURES,
   HANDEDNESS,
   INTERRUPT_REASONS,
+  PLAYBACK_PHASES,
   POSES,
+  PRESENTATION_ACTIONS,
+  PRESENTATION_FILE_STATUSES,
+  PRESENTATION_STATUSES,
   SCHEMA_VERSION,
   SERVER_EVENT_TYPES,
+  SLIDE_IMAGES,
   TRIGGER_TOKEN_PATTERN,
   TRIGGER_TOKEN_PREFIX,
   TURN_PHASES,
@@ -46,6 +51,11 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     ["InterruptReason", INTERRUPT_REASONS],
     ["CloseReason", CLOSE_REASONS],
     ["TurnPhase", TURN_PHASES],
+    ["PlaybackPhase", PLAYBACK_PHASES],
+    ["PresentationStatus", PRESENTATION_STATUSES],
+    ["PresentationAction", PRESENTATION_ACTIONS],
+    ["PresentationFileStatus", PRESENTATION_FILE_STATUSES],
+    ["SlideImages", SLIDE_IMAGES],
   ] as const)("enum %s matches", (name, values) => {
     expect([...values].sort()).toEqual(schemaEnum(name));
   });

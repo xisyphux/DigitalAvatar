@@ -18,6 +18,7 @@ from da_orchestrator.auth import Authenticator, AuthError
 from da_orchestrator.config import Settings
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.motions import MotionRouter
+from da_orchestrator.presentation import PresentationService
 from da_orchestrator.session import Connection, Session, SessionManager, new_id, now_ms
 
 log = logging.getLogger(__name__)
@@ -27,12 +28,14 @@ HELLO_TIMEOUT_S = 10.0
 
 class ControlChannel:
     def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator,
-                 metrics: Metrics, motions: MotionRouter | None = None) -> None:
+                 metrics: Metrics, motions: MotionRouter | None = None,
+                 presentations: PresentationService | None = None) -> None:
         self.settings = settings
         self.manager = manager
         self.auth = auth
         self.metrics = metrics
         self.motions = motions
+        self.presentations = presentations
 
     # ------------------------------------------------------------------ connection lifecycle
 
@@ -293,6 +296,39 @@ class ControlChannel:
         await session.emit(m.ControlInterruptAck, m.InterruptAckPayload(cancelled_turns=cancelled,
                                                                         epoch=session.epoch))
         self.metrics.observe("interrupt_ack_ms", (time.perf_counter() - started) * 1000)
+        if session.presenter is not None:
+            await session.presenter.on_interrupt()
+
+    # ------------------------------------------------------------------ skills / presenter
+
+    async def _on_skill_sync(self, session: Session, event: m.SkillSync) -> None:
+        session.skills = list(event.payload.skills)
+        log.info("skills updated", extra={"session_id": session.id, "skills": [s.name for s in session.skills]})
+        self.metrics.inc("skill_syncs_total")
+        if session.presenter is not None:
+            await session.presenter.emit_state(include_slides=True)
+
+    async def _on_avatar_playback(self, session: Session, event: m.AvatarPlayback) -> None:
+        if session.presenter is not None:
+            await session.presenter.on_playback(event.payload.phase, event.payload.stream_key)
+
+    async def _on_presentation_control(self, session: Session, event: m.PresentationControl) -> None:
+        if self.presentations is None or not self.settings.presentation_enabled:
+            await session.emit(m.ErrorEvent, m.ErrorPayload(
+                code=m.ErrorCode.UNSUPPORTED_EVENT, message="presentations are disabled", ref_event_id=event.event_id,
+            ))
+            return
+        presenter = self.presentations.presenter(session)
+        result = await presenter.control(event.payload.action, event.payload.slide, via="client")
+        self.metrics.inc("presentation_controls_total", action=event.payload.action.value)
+        log.info("presentation control", extra={"session_id": session.id, "action": event.payload.action.value,
+                                                "result": result[:200]})
+
+    async def _on_presentation_file_status(self, session: Session, event: m.PresentationFileStatusEvent) -> None:
+        if self.presentations is not None:
+            self.presentations.reject(session.id, event.payload)
+        log.info("presentation file status", extra={"session_id": session.id,
+                                                    "status": event.payload.status.value})
 
     async def _on_avatar_motion(self, session: Session, event: m.AvatarMotion) -> None:
         if session.is_stale(event.timestamp_ms):
@@ -309,6 +345,9 @@ class ControlChannel:
     # ------------------------------------------------------------------ fusion side effects
 
     async def _maybe_trigger(self, session: Session, reason: str) -> None:
+        presenter = session.presenter
+        if presenter is not None and presenter.active:
+            return  # a wave or raised hand must not talk over a slide being presented
         trigger = session.create_trigger(reason)
         if trigger is None:
             return

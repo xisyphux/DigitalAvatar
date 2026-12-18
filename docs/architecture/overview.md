@@ -21,11 +21,11 @@
 | 模块 | 职责 | 不负责 |
 | --- | --- | --- |
 | `packages/protocol` | 控制事件 schema v1（Python Pydantic 为唯一来源 → JSON Schema → TS 类型/校验器）、fixtures | 媒体 |
-| `services/orchestrator` | 鉴权（客户端访问令牌 → 短期会话 JWT）、会话生命周期与限额、WS 控制通道（seq/ack/去重/重放）、感知事件融合、触发器、按需视觉、LLM/VLM 路由（mock / openai / codex，Codex 线程复用与预建）、信令代理与照片/音色暂存、试听代理、打断、指标 | 音视频编解码、ASR/TTS |
+| `services/orchestrator` | 鉴权（客户端访问令牌 → 短期会话 JWT）、会话生命周期与限额、WS 控制通道（seq/ack/去重/重放）、感知事件融合、触发器、按需视觉、LLM/VLM 路由（mock / openai / codex，Codex 线程复用与预建）、技能与 PPT 讲解（LLM 工具调用、讲稿抽取与页面渲染、按播放进度翻页）、信令代理与照片/音色暂存、试听代理、打断、指标 | 音视频编解码、ASR/TTS |
 | `services/avatar-adapter` | 渲染 OAC 配置（引擎、音色、TURN、filler 等）、fastrtc 信令转发与 `webrtc_id` 校验、OAC 侧桥接处理器（`oac_handlers/da_bridge`，见 1.1）、E2E 基准客户端 | 修改上游源码 |
 | `third_party/` | OpenAvatarChat（VAD/ASR/TTS/数字人渲染/WebRTC 媒体）、FlashHead Lite、Ditto、LivePortrait（锁定 commit 见 `third_party/LOCK.json`） | 业务编排 |
 | `packages/perception-client` | 本地 MediaPipe 关键点 → 去抖后的手势/姿态/在场事件 | 上传原始视频 |
-| `apps/desktop` | Electron 外壳（沙箱渲染进程、`app://desktop` + CSP、媒体权限、令牌加密保存）、设备权限、媒体采集与播放、授权 UI、控制/媒体通道管理、电子相册（IndexedDB 本地保存、全屏轮播、按照片设置音色）；**不持有任何云 API 密钥** | 模型推理 |
+| `apps/desktop` | Electron 外壳（沙箱渲染进程、`app://desktop` + CSP、媒体权限、令牌加密保存）、设备权限、媒体采集与播放、授权 UI、控制/媒体通道管理、电子相册（IndexedDB 本地保存、全屏轮播、按照片设置音色）、技能编辑与 PPT 讲解舞台（只读取技能中写明的 .pptx）；**不持有任何云 API 密钥** | 模型推理 |
 | `deploy/`、`scripts/`、`simple_run.py` | Compose 栈（`oac`、`orchestrator`，可选 `vllm` / `coturn`）、OAC 配置渲染、镜像构建、启停与监控 | 存放密钥（只来自被 git 忽略的 `deploy/.env`） |
 
 ### 1.1 OAC 处理器链（`da_bridge`）
@@ -153,12 +153,51 @@ TTS 和 LiteAvatar 两行是 PoC 中发现并修复的问题：上游 EdgeTTS �
 
 照片角色的 SDP 应答带有 `portrait_renderer` 与 `portrait_overlay.source`，客户端据此从首帧起按原构图显示视频。用户也可按照片选择「画作口型」（`layout=scene&renderer=painting`，可附加分层头肩动作），由 CPU 驱动嘴眼区域。`DA_WHOLE_SCENE_RENDERER=flashhead` 可关闭 Ditto。各模式的接口格式见[控制协议 §4](protocol.md#4-rest)，部署与模型准备见[部署指南](../deployment.md#flashhead-lite可选)，效果对照见[容器化基准](../benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)。
 
+### 3.7 PPT 讲解（技能 + LLM 工具，协议 1.2）
+
+用户在桌面端「技能」面板写一份 `SKILL.md`，内容可以只有 PPT 的文件位置。大模型负责决策，编排器负责节奏，见 [ADR-0012](../decisions/0012-ppt-presenter-skills.md)。
+
+```mermaid
+sequenceDiagram
+    participant C as 桌面端
+    participant O as 编排器
+    participant L as 本地 Qwen3（vLLM 工具调用）
+    participant A as OAC
+    C->>O: skill.sync（技能文档）
+    C->>A: "请按照技能文档讲解这份 PPT"（或语音）
+    A->>O: /llm/v1（普通轮次，附技能 + 讲解工具）
+    O->>L: messages + tools
+    L-->>O: open_presentation(path)
+    O->>C: presentation.file_request
+    C->>O: PUT presentation/file（Electron 读取本地 .pptx）
+    O-->>L: 标题、页数、每页标题
+    L-->>O: start_presentation(slides?)
+    O-->>A: "好的，马上开始讲解"
+    O->>C: presentation.state（presenting，第 1 页）
+    C->>O: avatar.playback ended（这句播完）
+    loop 每一页
+        O->>C: avatar.trigger（presentation:slide:N）+ presentation.state
+        C->>A: SendHumanText(token)
+        A->>O: /llm/v1（讲稿轮次）
+        O->>L: 本页文字 + 技能中的讲解要求
+        L-->>A: 讲稿 → TTS → 数字人
+        C->>O: avatar.playback ended
+    end
+```
+
+- **工具**：`open_presentation`、`read_slides`、`start_presentation`、`control_presentation`（next/previous/goto/pause/resume/stop），由编排器执行。需要支持工具调用的 LLM 提供方（`openai` 或 `mock`）。Codex 提供方不开放工具，因为它是原型且本地工具已禁用。
+- **翻页时机**：以 OAC 的 `client_playback` 播放信号为准，不以 LLM 生成完成为准。实测上一页说完约 1.1–1.9 s 后翻页，翻页后约 1.1–1.5 s 开口（[实测](../benchmarks/ppt-presenter.md)）。
+- **讲稿**：python-pptx 抽取文字。先去掉多数页重复出现的页眉页脚和页码，再按纵向重叠分行，大号数字与旁边的单位不会被拆开。每页讲稿在讲到这一页时现写，不预先生成整份讲稿。
+- **页面图片**：LibreOffice 转 PDF 后由 `pdftoppm` 并行逐页渲染，当前页优先。没有 LibreOffice 时客户端显示每页文字。
+- **打断与问答**：讲解中用户提问会暂停讲解，LLM 结合当前页内容回答，用户说“继续”后接着讲。按钮翻页会先打断正在播放的讲稿。
+
 ## 4. 安全与隐私
 
 - 云 LLM/VLM 密钥只在编排器进程环境中。OAC 只拿到内部 key：原生运行时 `scripts/oac_run.sh` 显式 `env -u` 去掉其他密钥，容器中只注入 `DA_INTERNAL_LLM_KEY`。桌面端只有客户端访问令牌，用来换取 15 分钟的会话 JWT。
 - OAC HTTP 只监听 `127.0.0.1`，信令由编排器鉴权后代理。照片暂存与试听这两个 `/internal/*` 接口只接受回环地址和内部令牌。
 - 摄像头：关键点在本地处理；图像仅在用户授权且服务端请求时上传、限速、限大小、不持久化。
 - 相册照片只在用户确认后上传。编排器和 OAC 只在内存中为当前会话保存照片，会话关闭或过期后释放。
+- PPT：路径由 LLM 提出，客户端和编排器都只认用户技能里写明的 `.pptx`。Electron 主进程只读绝对路径下的常规 `.pptx` 文件，最大 200 MiB。文件和渲染图存放在编排器的临时目录（`DA_PRESENTATION_DIR`，默认系统临时目录下的 `da-presentations/<会话>`），会话结束即删除。PPT 文字会进入 LLM 提示，应使用本地模型，或确认云端模型可以处理这些内容。
 - 上游 SenseVoice 会把用户语音写入 `dump_talk_audio.pcm`。镜像中该文件指向 `/dev/null`，适配层也已删除每个会话的写入。
 - 编排器日志为结构化 JSON，不记录帧数据与令牌。**OAC 日志是上游的 loguru 文本，没有打码**，包含 ASR 文字和 LLM 的输入、输出，对外分享前需先检查。
 
@@ -171,7 +210,7 @@ TTS 和 LiteAvatar 两行是 PoC 中发现并修复的问题：上游 EdgeTTS �
   - 仅 FlashHead 时，峰值 7154 MiB。
   - 与 Ditto 同进程时，合计约 10 GB。
   - 加载动物模型后，空闲 OAC 从 9.2 GB 增至 10.8 GB（[容器化基准](../benchmarks/container-stack.md)）。
-- **本地 LLM**：vLLM + Qwen3-32B-AWQ（`--max-model-len 8192`）整卡约 28.1 GB，需要单独一张卡。
+- **本地 LLM**：vLLM + Qwen3-32B-AWQ 整卡约 28.1 GB，需要单独一张卡。为支持 PPT 讲解，2026-12-18 起上下文改为 `--max-model-len 16384`，并开启 Hermes 工具调用。KV 池仍约 31K token，单请求 16K 时最多约 1.9 路并发，显存占用不变。
 - **当前单机分配**：vLLM 在 GPU0（`DA_LLM_GPU=0`），OAC 在 GPU1（`DA_OAC_GPU=1`）。两个变量的 Compose 默认值分别为 1 和 0。
 - **并发**：默认 1 路。FlashHead Lite 的配置渲染强制单会话；LiteAvatar 多路需要提高 OAC `concurrent_limit` 与 `DA_MAX_SESSIONS` 并重新压测，**未验证**。
 

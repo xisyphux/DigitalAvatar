@@ -11,6 +11,7 @@
 - **视觉理解**：客户端经用户授权按需上传压缩视频帧，云端多模态 VLM 识别物体与场景。
 - **动作识别**：客户端通过 MediaPipe 处理人体/手部/面部关键点，形成结构化动作事件；挥手、点头等时序动作需额外分类逻辑。
 - **混合部署**：本地轻量感知，云端 AI 编排与数字人生成；尽量避免持续上传原始摄像头视频。
+- **PPT 讲解**：用户在客户端写一份技能文档（Agent Skills `SKILL.md`），可以只写 PPT 的位置。本地大模型通过工具打开、读取并逐页讲解，翻页跟随数字人的实际说话进度，讲解中可以随时提问和继续（[ADR-0012](docs/decisions/0012-ppt-presenter-skills.md)）。
 - **多客户端**：优先 Windows/macOS 桌面端，后续可扩展 Web。
 
 ### 非目标（首个 PoC）
@@ -27,8 +28,8 @@
 
 | 编号 | 方向 | 协议 / 端点 | 内容 |
 | --- | --- | --- | --- |
-| ① | 桌面端 → 编排器 | HTTPS REST `/v1/...` | 建会话：用客户端访问令牌换取 15 分钟会话 JWT。删会话。上传相册照片与音色（`PUT …/avatar/portrait`）。转发 SDP 信令（`POST …/avatar/offer`）。试听音色（`POST /v1/tts/preview`） |
-| ② | 桌面端 ⇄ 编排器 | WSS `/v1/ws?token=<JWT>` | 控制协议 v1，传输感知事件、授权、打断、触发令牌、按需视觉帧和轮次状态。使用 seq/ack，断线后可重放 |
+| ① | 桌面端 → 编排器 | HTTPS REST `/v1/...` | 建会话：用客户端访问令牌换取 15 分钟会话 JWT。删会话。上传相册照片与音色（`PUT …/avatar/portrait`）。转发 SDP 信令（`POST …/avatar/offer`）。试听音色（`POST /v1/tts/preview`）。上传 PPT（`PUT …/presentation/file`）和读取页面图片（`GET …/presentation/{deck}/slides/{n}.png`） |
+| ② | 桌面端 ⇄ 编排器 | WSS `/v1/ws?token=<JWT>` | 控制协议 v1（1.2），传输感知事件、授权、打断、触发令牌、按需视觉帧、轮次状态，以及技能和 PPT 讲解事件（`skill.sync`、`presentation.*`、`avatar.playback`）。使用 seq/ack，断线后可重放 |
 | ③ | 桌面端 ⇄ OAC | WebRTC（fastrtc / aiortc）+ DataChannel `text` | 上行：麦克风 + 黑色占位视频轨，真实摄像头画面不进入 OAC。下行：数字人 H.264 视频与音频，25 FPS。DataChannel 传送触发令牌和打断 |
 | ④ | 编排器 → OAC | HTTPS `127.0.0.1:8282` | 校验 `webrtc_id` 归属后转发 `/webrtc/offer`。照片会话会先用内部令牌暂存照片与音色（`/internal/v1/portraits/{id}`） |
 | ⑤ | OAC → 编排器 | `POST /llm/v1/chat/completions` | 桥接处理器带 `DA_INTERNAL_LLM_KEY` 与 `X-DA-Session-Id`。编排器融合感知上下文、解析触发令牌，需要时取帧并调用 VLM，然后流式返回 |
@@ -56,7 +57,8 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
 | 数字人引擎 | LiteAvatar（默认）/ FlashHead Lite（单图，当前在用） | 相册整图默认 Ditto，动物正脸用 LivePortrait 动物网络。EchoMimicV2/V3、Wav2Lip 只做过离线对照；MuseTalk 1.5、FlashHead Pro、IMTalker、Avatar Forcing 只做过离线流式对比（[模型调研](docs/benchmarks/model-survey-2026-12.md)） |
 | 动作与手势 | [MediaPipe](https://github.com/google-ai-edge/mediapipe) | 本地运行；动作事件需时间窗口判断 |
 | 语音 | SileroVAD + SenseVoice（运行于 OAC 内）/ Edge TTS（在线） | Edge TTS 为非官方接口；CosyVoice 等自托管 TTS 未接入 |
-| 对话 LLM | 本地 vLLM + Qwen3-32B-AWQ（当前）/ Codex CLI（原型）/ OpenAI 兼容云 API / mock | 编排器统一路由，见 [ADR-0006](docs/decisions/0006-mock-providers.md)、[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md) |
+| 对话 LLM | 本地 vLLM + Qwen3-32B-AWQ（当前，16K 上下文，Hermes 工具调用）/ Codex CLI（原型）/ OpenAI 兼容云 API / mock | 编排器统一路由，见 [ADR-0006](docs/decisions/0006-mock-providers.md)、[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)。新版 Qwen 对比见[选型调研](docs/benchmarks/llm-survey-2026-12.md) |
+| PPT 讲解 | 技能文档 + LLM 工具（`open_presentation`、`start_presentation`、`control_presentation` 等）；python-pptx 抽取文字；LibreOffice + Poppler 渲染页面图片 | 讲稿由 LLM 逐页现写，翻页跟随 OAC 的播放开始/结束信号，见 [ADR-0012](docs/decisions/0012-ppt-presenter-skills.md) |
 | 视觉理解 | 按需抽帧 + VLM（Codex 原型 / OpenAI 兼容 API，如 Qwen-VL） | 授权门控、限流、不落盘，见 [ADR-0003](docs/decisions/0003-on-demand-vision-frames.md)；真实 VLM 未实测 |
 | 服务端 | Python + FastAPI | 鉴权、会话、事件融合、编排 |
 | 客户端 | Electron + React + TypeScript | Windows/macOS；界面参考 iPhone 相机，见 [ADR-0008](docs/decisions/0008-electron-desktop-shell.md) |
@@ -242,6 +244,11 @@ npm run electron:dev -w apps/desktop
 - [x] 桌面电子相册：本地保存、全屏显示和定时换图。选择已授权的人物照片后可使用 FlashHead Lite 发起会话，每张照片可设音色、语速与音高（[客户端说明](apps/desktop/README.md#电子相册)）
 - [x] 相册照片整图渲染：Ditto（默认）移动原照片像素，动物正脸改由 LivePortrait 动物网络渲染；也可按照片改选「画作口型」，可附加分层头肩动作（[部署指南](docs/deployment.md#flashhead-lite可选)、[实测](docs/benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)）
 - [x] Realita 实时体验模式：单路 384×576 每 0.71 s 块耗时约 0.59 s（VAE 拆到 GPU1），回复开口 1.4–2.1 s，支持按钮与语音动作指令；需独占 GPU0（[说明与实测](docs/realita-live.md)）
+- [x] PPT 讲解（技能 + 本地 Qwen3 工具调用）：已在本机 Linux Electron + FlashHead 上，用 27 页样本 PPT 跑通全流程（打开、逐页讲解、问答暂停、继续、按钮翻页、结束）。实测：
+  - 点击开始后 2.2 s 进入第 1 页，约 7.9 s 出现页面图片；
+  - 上一页说完到翻页约 1.0–1.7 s，翻页到开口约 1.1–2.0 s。
+
+  Mac/Windows 真机和真实麦克风插话未验证（[实测](docs/benchmarks/ppt-presenter.md)）
 - [ ] 生产化：TURN 跨网络、多会话压测、监控告警、镜像仓库与 CI 构建
 
 开发代理请先阅读 [AGENTS.md](AGENTS.md)。

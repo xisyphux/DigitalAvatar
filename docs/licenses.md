@@ -23,6 +23,10 @@
 | Electron | 45.4.1（含 Chromium、Node.js） | MIT（内含 Chromium 等组件各自的许可，见随应用分发的 `LICENSES.chromium.html`） | 桌面端外壳 | |
 | electron-builder | 26.18.0 | MIT | 打包（仅构建期） | |
 | lucide-react | 1.76.0 | ISC | 界面图标 | |
+| python-pptx | 1.0.2（见 `uv.lock`） | MIT | PPT 讲解：抽取每页文字 | 依赖 lxml（BSD-3）、Pillow（MIT-CMU）、XlsxWriter（BSD-2） |
+| LibreOffice（Impress，Debian 包） | 编排器镜像内（`apt`，随基础镜像版本浮动） | MPL-2.0 | PPT 讲解：PPTX → PDF | 以独立进程调用，未修改；分发镜像时随附 Debian 的版权文件 |
+| Poppler utils（`pdftoppm`、`pdfinfo`） | 编排器镜像内（`apt`） | GPL-2.0-or-later / GPL-3.0 | PPT 讲解：PDF → PNG | 以独立进程调用，未链接进编排器代码；分发镜像前按 GPL 要求提供对应源码获取方式 |
+| Noto Sans/Serif CJK、Liberation、Carlito 字体 | 编排器镜像内（`apt`） | OFL-1.1 | 渲染幻灯片时替代 Mac/Windows 字体 | 别名见 `deploy/docker/orchestrator/fonts.conf` |
 | coturn（可选） | 官方镜像 | BSD-3-Clause | TURN | |
 | vLLM（可选，`local-llm` profile） | 官方镜像 `vllm/vllm-openai:v0.33.0` | Apache-2.0 | 本地 LLM（线上对话在用） | 镜像与模型见下方“模型与素材” |
 | Codex CLI（可选，原型） | npm `@openai/codex` 0.171.0（原生方式安装在服务器用户目录；容器方式打进 `da-orchestrator:dev-codex` 镜像，不在仓库内） | Apache-2.0 | `DA_LLM_PROVIDER=codex` 的 LLM/VLM 后端 | 模型调用受 OpenAI 账户条款约束，见下文 |

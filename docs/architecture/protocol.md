@@ -8,8 +8,8 @@
 
 | 通道 | 承载 | 端点 | 说明 |
 | --- | --- | --- | --- |
-| REST（HTTPS） | 建会话、查/删会话、相册照片与音色上传、音色试听、WebRTC 信令代理 | 编排器 `/v1/...` | 客户端访问令牌或会话 JWT |
-| WebSocket（WSS） | 控制/感知/授权/视觉帧/打断/状态事件 | 编排器 `/v1/ws?token=<会话 JWT>` | 本协议 |
+| REST（HTTPS） | 建会话、查/删会话、相册照片与音色上传、音色试听、WebRTC 信令代理、PPT 上传与页面图片 | 编排器 `/v1/...` | 客户端访问令牌或会话 JWT |
+| WebSocket（WSS） | 控制/感知/授权/视觉帧/打断/状态事件、技能与 PPT 讲解 | 编排器 `/v1/ws?token=<会话 JWT>` | 本协议 |
 | WebRTC 媒体 | 麦克风音频 → OAC；数字人音视频 → 客户端 | OAC（fastrtc） | 客户端需发送视频轨（默认黑色占位） |
 | WebRTC DataChannel `text` | `SendHumanText`（触发令牌）、`Interrupt`；OAC 回显文本与状态 | OAC | OAC 原生格式，不经过编排器 |
 
@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -65,6 +65,10 @@
 | `vision.frame` | `request_id?`、`mime`（jpeg/webp）、`width/height ≤ 1920`、`captured_at_ms`、`data_b64`（≤ ~512 KiB） | 需授权、限速；仅内存短暂缓存 |
 | `control.interrupt` | `reason`（`user_button`/`barge_in`/`gesture`） | 取消进行中的 LLM 轮次，回 `control.interrupt_ack` |
 | `avatar.motion`（1.1） | `motion`（`avatar_motions` 中的 id，`^[a-z][a-z0-9_]{0,31}$`） | 转给 OAC 播放预设动作，回 `avatar.motion_state` |
+| `skill.sync`（1.2） | `skills[]`（≤ 8）：`name`（`^[a-z0-9][a-z0-9-]{0,63}$`）、`description`（≤ 1024）、`body`（≤ 16000 字） | 替换本会话的全部技能；有技能且 LLM 支持工具调用时，普通轮次带上技能和讲解工具。客户端每次收到 `session.welcome` 都重发 |
+| `avatar.playback`（1.2） | `phase`（started/ended/cancelled）、`stream_key` | 客户端转发 OAC DataChannel 的 `client_playback` 信号（每段回复一条流），编排器据此在上一段回复播完后再讲下一页 |
+| `presentation.control`（1.2） | `action`（next/previous/goto/pause/resume/stop）、`slide?`（goto 必填，从 1 开始） | 讲解按钮。除 resume 外客户端会先打断正在播放的回复，编排器随即讲目标页 |
+| `presentation.file_status`（1.2） | `request_id`、`status`（uploading/denied/not_found/too_large/unsupported/error）、`message` | 客户端拒绝或读取失败时回复 `presentation.file_request`；上传成功走 REST |
 
 ### 服务端 → 客户端
 
@@ -79,6 +83,8 @@
 | `assistant.turn` | `turn_id`、`phase`（started/vision_lookup/first_token/completed/cancelled/failed）、`elapsed_ms`、`used_vision` |
 | `fusion.state` | 感知融合摘要（UI 展示） |
 | `avatar.motion_state`（1.1） | `motion`、`accepted`、`origin`（`client` 按钮 / `voice` 语音识别）、`reason`、`ref_event_id?`。同一会话两次动作至少间隔 1.5 s |
+| `presentation.file_request`（1.2） | `request_id`、`path`、`max_bytes`、`upload_url`、`timeout_ms`。LLM 调用 `open_presentation` 时发出；客户端只读取用户技能里写明的路径 |
+| `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message` |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
 
@@ -110,6 +116,8 @@
 | `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
 | `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
 | `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
+| `PUT /v1/sessions/{id}/presentation/file?request_id=` | `Bearer <会话 JWT>` | 回应 `presentation.file_request`：请求体为 .pptx 原始字节（默认 ≤ 100 MiB，`DA_PRESENTATION_MAX_BYTES`）。未知或已过期的 `request_id` 返回 404，超限 413，空文件 422 |
+| `GET /v1/sessions/{id}/presentation/{deck_id}/slides/{n}.png` | `Bearer <会话 JWT>` | 渲染好的第 n 页图片（PNG，宽 1600 px）；未渲染或不属于当前讲稿返回 404 |
 | `POST /llm/v1/chat/completions` | `Bearer <DA_INTERNAL_LLM_KEY>` + `X-DA-Session-Id` | 仅供 OAC 桥接处理器调用的 OpenAI 兼容接口 |
 
 照片角色使用现有 WebRTC 媒体通道。编排器在每个新 offer 前，为 **已鉴权的 `webrtc_id`** 调用 FlashHead 内部 `PUT /internal/v1/portraits/{webrtc_id}`。OAC 验证内部令牌，成功的媒体会话一次性领取准备好的角色。信令失败时编排器请求删除暂存角色，未领取的角色也会自动过期。重连时用相同会话照片和新的 WebRTC ID。服务端只为当前会话在内存保存照片。
@@ -150,6 +158,15 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 
 **整图动作（1.1，`DA_WHOLE_SCENE_RENDERER=realita`）。** Realita 整图会话的内部注册应答和 SDP 应答可附带 `avatar_motions`。OAC 从 Realita 服务读取预设，内部应答每项为 `{id, label, keywords}`。编排器保留 `keywords` 用于语音指令，只把 `[{id, label}]`（最多 32 项）转给客户端。服务未就绪时省略该字段，客户端不显示动作按钮。客户端发送 `avatar.motion`，编排器调用 OAC 内部的 `POST /internal/v1/sessions/{webrtc_id}/motion`（本机回环、内部令牌，请求体 `{"motion": id}`，202 已排队，404 无可用会话，422 id 无效）。用户语音中出现关键词（如“把手抬起来”“眨眨眼”，前 3 个字内有“别/不要/不用”等否定词时忽略）时，编排器在调用 LLM 前同样转发，并在提示中告诉 LLM 动作已在进行。动作从下一个 0.71 s 渲染块开始，详见 [Realita 实时体验模式](../realita-live.md)。
 
+**PPT 讲解（1.2）。** 流程与设计取舍见 [ADR-0012](../decisions/0012-ppt-presenter-skills.md)，要点如下：
+
+1. 客户端用 `skill.sync` 发送用户编写的技能文档（Agent Skills 的 `SKILL.md` 格式：front matter 中的 `name`、`description`，再加 Markdown 正文）。
+2. 用户说“讲解一下这份 PPT”（或点「开始讲解」，客户端把同样的话作为文字发给数字人），LLM 调用 `open_presentation(path)`。编排器只接受技能中出现过的 `.pptx` 路径，模型写错目录但文件名唯一时纠正为技能里的路径。
+3. 编排器发 `presentation.file_request`。客户端再次核对路径确实写在已启用的技能里，由 Electron 主进程读取本地文件，`PUT` 到上述接口。上传地址只取路径和查询串，拼在客户端配置的编排器地址后面，文件不会被发到其他主机。
+4. 编排器用 python-pptx 抽取每页文字，用 LibreOffice 和 Poppler 渲染页面图片。图片逐页发布（`ready_slides`），当前页优先。
+5. LLM 调用 `start_presentation(from_slide?, slides?)` 后，编排器逐页发 `avatar.trigger`（`reason` 为 `presentation:slide:N`，收尾为 `presentation:closing`）。每页一轮，讲稿由 LLM 根据该页文字现写。只有收到上一段回复的 `avatar.playback` ended，并经过 0.6 s 静默后，才翻到下一页。
+6. 讲解中用户说话（非触发轮次）或打断，状态变为 `paused`。LLM 结合当前页回答，用户说“继续”时调用 `control_presentation(resume)`。被打断的页会重讲，已完整播完的页不重讲。
+
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 
 ## 5. OAC DataChannel（上游格式，客户端直接使用）
@@ -159,7 +176,7 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 {"header": {"name": "Interrupt", "request_id": "<uuid>"}, "payload": {}}
 ```
 
-服务端会回 `EchoHumanText`、`EchoAvatarText`（增量）、`ChatSignal` 等消息。具体格式以锁定 commit 的上游代码为准；[`services/avatar-adapter/bench/rtc_bench.py`](../../services/avatar-adapter/bench/rtc_bench.py) 是可运行的参考实现。
+服务端会回 `EchoHumanText`、`EchoAvatarText`（增量）、`ChatSignal` 等消息。其中 `ChatSignal` 中 `stream_type: "client_playback"` 的 `stream_begin` / `stream_end` / `stream_cancel` 标记一段回复在客户端开始和结束播放（FlashHead 引擎实测：开口前约 0.4–0.6 s 开始，最后一个有声帧后约 0.4–0.5 s 结束）。客户端将其转成 `avatar.playback`。具体格式以锁定 commit 的上游代码为准；[`services/avatar-adapter/bench/rtc_bench.py`](../../services/avatar-adapter/bench/rtc_bench.py) 是可运行的参考实现。
 
 ## 6. 兼容性规则
 

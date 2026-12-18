@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
 
@@ -29,10 +29,16 @@ TRIGGER_TOKEN_PREFIX = "DATRIGGER"
 TRIGGER_TOKEN_RE = re.compile(rf"{TRIGGER_TOKEN_PREFIX}([0-9a-f]{{12}})")
 
 MAX_FRAME_BASE64_CHARS = 700_000  # ~512 KiB of binary JPEG/WebP
+MAX_SKILLS = 8
+MAX_SKILL_BODY_CHARS = 16_000
+MAX_DECK_SLIDES = 300
 
 Identifier = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
 # Preset avatar motion id, e.g. ``raise_hand`` (the avatar engine publishes the available set per session).
 MotionId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
+# Agent Skills naming rule (agentskills.io): lowercase letters, digits and hyphens.
+SkillName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+SlideNumber = Annotated[int, Field(ge=1, le=MAX_DECK_SLIDES)]
 Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
 EpochMs = Annotated[int, Field(ge=0)]
 
@@ -118,6 +124,48 @@ class TurnPhase(StrEnum):
     FAILED = "failed"
 
 
+class PlaybackPhase(StrEnum):
+    """Lifecycle of one avatar reply as played to the client (OAC ``client_playback`` stream)."""
+
+    STARTED = "started"
+    ENDED = "ended"
+    CANCELLED = "cancelled"
+
+
+class PresentationStatus(StrEnum):
+    IDLE = "idle"
+    LOADING = "loading"
+    READY = "ready"
+    PRESENTING = "presenting"
+    PAUSED = "paused"
+    FINISHED = "finished"
+    ERROR = "error"
+
+
+class PresentationAction(StrEnum):
+    NEXT = "next"
+    PREVIOUS = "previous"
+    GOTO = "goto"
+    PAUSE = "pause"
+    RESUME = "resume"
+    STOP = "stop"
+
+
+class PresentationFileStatus(StrEnum):
+    UPLOADING = "uploading"
+    DENIED = "denied"
+    NOT_FOUND = "not_found"
+    TOO_LARGE = "too_large"
+    UNSUPPORTED = "unsupported"
+    ERROR = "error"
+
+
+class SlideImages(StrEnum):
+    PENDING = "pending"
+    READY = "ready"
+    UNAVAILABLE = "unavailable"
+
+
 # --------------------------------------------------------------------------- envelope
 
 
@@ -199,6 +247,38 @@ class AvatarMotionPayload(_Model):
     motion: MotionId = Field(description="One of the avatar_motions ids returned with the avatar SDP answer.")
 
 
+class SkillDocument(_Model):
+    """An Agent Skills style document (``SKILL.md``): front-matter name/description plus Markdown body."""
+
+    name: SkillName
+    description: Annotated[str, Field(min_length=1, max_length=1024)]
+    body: Annotated[str, Field(max_length=MAX_SKILL_BODY_CHARS)] = ""
+
+
+class SkillSyncPayload(_Model):
+    skills: list[SkillDocument] = Field(
+        default_factory=list, max_length=MAX_SKILLS,
+        description="The complete set of skills the user enabled; replaces any earlier set.",
+    )
+
+
+class PlaybackPayload(_Model):
+    phase: PlaybackPhase
+    stream_key: Annotated[str, Field(min_length=1, max_length=128)] = Field(
+        description="OAC client_playback stream key from the avatar DataChannel ChatSignal.")
+
+
+class PresentationControlPayload(_Model):
+    action: PresentationAction
+    slide: SlideNumber | None = Field(default=None, description="1-based slide number, required for goto.")
+
+
+class PresentationFileStatusPayload(_Model):
+    request_id: Identifier = Field(description="Echo of presentation.file_request.request_id.")
+    status: PresentationFileStatus
+    message: Annotated[str, Field(max_length=256)] = ""
+
+
 # --------------------------------------------------------------------------- server -> client payloads
 
 
@@ -273,6 +353,42 @@ class AvatarMotionStatePayload(_Model):
     ref_event_id: Identifier | None = None
 
 
+class PresentationFileRequestPayload(_Model):
+    request_id: Identifier
+    path: Annotated[str, Field(min_length=1, max_length=1024)] = Field(
+        description="Path the LLM asked to open; the client only reads paths written in the user's own skills.")
+    max_bytes: Annotated[int, Field(ge=1)]
+    upload_url: str = Field(description="PUT the file bytes here with the session token.")
+    timeout_ms: Annotated[int, Field(ge=1000, le=600_000)]
+
+
+class SlideSummary(_Model):
+    number: SlideNumber
+    title: Annotated[str, Field(max_length=200)] = ""
+    text: Annotated[str, Field(max_length=600)] = Field(default="", description="Excerpt for a text-only fallback.")
+    hidden: bool = False
+
+
+class PresentationStatePayload(_Model):
+    status: PresentationStatus
+    deck_id: Identifier | None = None
+    title: Annotated[str, Field(max_length=256)] = ""
+    file_name: Annotated[str, Field(max_length=256)] = ""
+    slide_count: Annotated[int, Field(ge=0, le=MAX_DECK_SLIDES)] = 0
+    current_slide: SlideNumber | None = None
+    plan: list[SlideNumber] = Field(default_factory=list, max_length=MAX_DECK_SLIDES,
+                                    description="Slides the avatar will present, in order.")
+    images: SlideImages = SlideImages.PENDING
+    ready_slides: list[SlideNumber] = Field(
+        default_factory=list, max_length=MAX_DECK_SLIDES,
+        description="Slides whose image can already be fetched while images is still pending.")
+    image_url_template: str = Field(
+        default="", description="GET with the session token; replace {n} with the slide number (PNG).")
+    slides: list[SlideSummary] | None = Field(
+        default=None, max_length=MAX_DECK_SLIDES, description="Sent when a deck is (re)loaded; cache by deck_id.")
+    message: Annotated[str, Field(max_length=512)] = ""
+
+
 class ErrorPayload(_Model):
     code: ErrorCode
     message: Annotated[str, Field(max_length=512)]
@@ -338,6 +454,34 @@ class AvatarMotion(EventBase):
     payload: AvatarMotionPayload
 
 
+class SkillSync(EventBase):
+    """Since 1.2: the user's skill documents (e.g. "present this PPT"); offered to the LLM with its tools."""
+
+    type: Literal["skill.sync"] = "skill.sync"
+    payload: SkillSyncPayload
+
+
+class AvatarPlayback(EventBase):
+    """Since 1.2: the avatar reply started / finished / was cut off on the client (paces presentations)."""
+
+    type: Literal["avatar.playback"] = "avatar.playback"
+    payload: PlaybackPayload
+
+
+class PresentationControl(EventBase):
+    """Since 1.2: presenter buttons (next / previous / goto / pause / resume / stop)."""
+
+    type: Literal["presentation.control"] = "presentation.control"
+    payload: PresentationControlPayload
+
+
+class PresentationFileStatusEvent(EventBase):
+    """Since 1.2: the client refused or failed a presentation.file_request (success is the REST upload)."""
+
+    type: Literal["presentation.file_status"] = "presentation.file_status"
+    payload: PresentationFileStatusPayload
+
+
 class SessionWelcome(EventBase):
     type: Literal["session.welcome"] = "session.welcome"
     payload: WelcomePayload
@@ -385,6 +529,20 @@ class AvatarMotionState(EventBase):
     payload: AvatarMotionStatePayload
 
 
+class PresentationFileRequest(EventBase):
+    """Since 1.2: the LLM asked to open a deck; the client uploads it if the path is in the user's skills."""
+
+    type: Literal["presentation.file_request"] = "presentation.file_request"
+    payload: PresentationFileRequestPayload
+
+
+class PresentationState(EventBase):
+    """Since 1.2: deck, current slide and presenter status."""
+
+    type: Literal["presentation.state"] = "presentation.state"
+    payload: PresentationStatePayload
+
+
 class ErrorEvent(EventBase):
     type: Literal["error"] = "error"
     payload: ErrorPayload
@@ -405,7 +563,11 @@ ClientEvent = Annotated[
     | PerceptionPresence
     | VisionFrame
     | ControlInterrupt
-    | AvatarMotion,
+    | AvatarMotion
+    | SkillSync
+    | AvatarPlayback
+    | PresentationControl
+    | PresentationFileStatusEvent,
     Field(discriminator="type"),
 ]
 
@@ -420,6 +582,8 @@ ServerEvent = Annotated[
     | AssistantTurn
     | FusionState
     | AvatarMotionState
+    | PresentationFileRequest
+    | PresentationState
     | ErrorEvent
     | SessionClosing,
     Field(discriminator="type"),
@@ -438,6 +602,10 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         VisionFrame,
         ControlInterrupt,
         AvatarMotion,
+        SkillSync,
+        AvatarPlayback,
+        PresentationControl,
+        PresentationFileStatusEvent,
     )
 )
 SERVER_EVENT_TYPES: frozenset[str] = frozenset(
@@ -453,6 +621,8 @@ SERVER_EVENT_TYPES: frozenset[str] = frozenset(
         AssistantTurn,
         FusionState,
         AvatarMotionState,
+        PresentationFileRequest,
+        PresentationState,
         ErrorEvent,
         SessionClosing,
     )

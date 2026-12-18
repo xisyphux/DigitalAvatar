@@ -16,19 +16,28 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from da_orchestrator.agent import run_tool_loop
 from da_orchestrator.auth import Authenticator, AuthError
 from da_orchestrator.config import Settings
 from da_orchestrator.fusion import build_context_message, clock_text, needs_vision
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.motions import MotionRouter
-from da_orchestrator.providers import LLMProvider, ProviderError, VLMProvider
+from da_orchestrator.presentation import (
+    TOOLS,
+    TRIGGER_PREFIX,
+    PresentationService,
+    Presenter,
+    skills_message,
+    trim_page_opener,
+)
+from da_orchestrator.providers import LLMProvider, ProviderError, ToolCallingLLM, VLMProvider
 from da_orchestrator.session import Session, SessionManager, Turn
 
 log = logging.getLogger(__name__)
@@ -47,6 +56,11 @@ class PreparedTurn:
     messages: list[dict[str, Any]]
     used_vision: bool
     suppressed: bool = False  # e.g. expired trigger: answer with silence
+    # "agent": skills are active and the model may call presenter tools; "narration": one slide of a talk.
+    kind: Literal["chat", "agent", "narration"] = "chat"
+    tools: list[dict[str, Any]] | None = None
+    presenter: Presenter | None = None
+    token: str | None = None
 
 
 def message_text(message: dict[str, Any]) -> str:
@@ -62,10 +76,28 @@ def _replace_text(message: dict[str, Any], text: str) -> dict[str, Any]:
     return {**message, "content": text}
 
 
+def trim_history(messages: list[dict[str, Any]], max_chars: int) -> list[dict[str, Any]]:
+    """Newest messages within ``max_chars`` (the last one is always kept)."""
+    kept: list[dict[str, Any]] = []
+    total = 0
+    for msg in reversed(messages):
+        size = len(message_text(msg))
+        if kept and total + size > max_chars:
+            break
+        kept.append(msg)
+        total += size
+    kept.reverse()
+    while len(kept) > 1 and kept[0].get("role") == "assistant":
+        kept.pop(0)
+    return kept
+
+
 class LLMProxy:
     def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator, metrics: Metrics,
-                 llm: LLMProvider, vlm: VLMProvider, motions: MotionRouter | None = None) -> None:
+                 llm: LLMProvider, vlm: VLMProvider, motions: MotionRouter | None = None,
+                 presentations: PresentationService | None = None) -> None:
         self.motions = motions
+        self.presentations = presentations
         self.settings = settings
         self.manager = manager
         self.auth = auth
@@ -101,14 +133,28 @@ class LLMProxy:
             if trigger is None:
                 self.metrics.inc("triggers_rejected_total")
                 return PreparedTurn(messages=[], used_vision=False, suppressed=True)
+            if trigger.reason.startswith(TRIGGER_PREFIX):
+                presenter = session.presenter if session is not None else None
+                narration = presenter.begin_narration(trigger, system) if presenter is not None else None
+                if narration is None:  # the user moved to another slide before this one was spoken
+                    self.metrics.inc("triggers_rejected_total")
+                    return PreparedTurn(messages=[], used_vision=False, suppressed=True)
+                self.metrics.inc("presentation_narrations_total")
+                return PreparedTurn(messages=narration.messages, used_vision=False, kind="narration",
+                                    presenter=presenter, token=narration.token)
             self.metrics.inc("triggers_consumed_total", reason=trigger.reason)
             rest[-1] = _replace_text(rest[-1], f"[触发事件] {trigger.instruction}")
             user_text = ""
 
+        presenter = self._presenter_for(session)
+        if presenter is not None and user_text:
+            await presenter.on_user_turn()
+
         vision_note: str | None = None
         unavailable: str | None = None
         used_vision = False
-        if session is not None and user_text and needs_vision(user_text):
+        deck_on_screen = presenter is not None and presenter.active
+        if session is not None and user_text and not deck_on_screen and needs_vision(user_text):
             vision_note, unavailable = await self._vision_lookup(session, turn, user_text)
             used_vision = vision_note is not None
 
@@ -118,7 +164,20 @@ class LLMProxy:
         context = build_context_message(summary, vision_note=vision_note, vision_unavailable_reason=unavailable,
                                         clock=clock)
         extra = [{"role": "system", "content": note} for note in (context, motion_note) if note]
+        if presenter is not None and session is not None:
+            extra += [{"role": "system", "content": skills_message(session.skills)},
+                      {"role": "system", "content": presenter.context_message()}]
+            rest = trim_history(rest, self.settings.presentation_history_chars)
+            return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, kind="agent", tools=TOOLS,
+                                presenter=presenter)
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
+
+    def _presenter_for(self, session: Session | None) -> Presenter | None:
+        """Skill turns: the user enabled skills and the LLM provider can call tools."""
+        if (session is None or self.presentations is None or not self.settings.presentation_enabled
+                or not session.skills or not isinstance(self.llm, ToolCallingLLM)):
+            return None
+        return self.presentations.presenter(session)
 
     async def _voice_motion(self, session: Session | None, user_text: str) -> str | None:
         """Play a preset motion the user asked for ("把手抬起来") and tell the LLM it is happening."""
@@ -176,10 +235,19 @@ class LLMProxy:
 
         async def produce() -> None:
             try:
-                async for delta in self.llm.stream_chat(
-                    prepared.messages, max_tokens=self.settings.llm_max_tokens,
-                    conversation_id=session.id if session is not None else None,
-                ):
+                stream: AsyncIterator[str]
+                if prepared.tools and prepared.presenter is not None and isinstance(self.llm, ToolCallingLLM):
+                    stream = run_tool_loop(self.llm, prepared.messages, prepared.tools, prepared.presenter,
+                                           max_tokens=self.settings.llm_max_tokens,
+                                           max_steps=self.settings.presentation_tool_steps)
+                else:
+                    stream = self.llm.stream_chat(
+                        prepared.messages, max_tokens=self.settings.llm_max_tokens,
+                        conversation_id=session.id if session is not None else None,
+                    )
+                    if prepared.kind == "narration":
+                        stream = trim_page_opener(stream)
+                async for delta in stream:
                     await queue.put(delta)
             except ProviderError as exc:
                 await queue.put(exc)
@@ -192,6 +260,7 @@ class LLMProxy:
         )
         outcome = m.TurnPhase.COMPLETED
         first = True
+        spoken: list[str] = []
         try:
             while True:
                 getter = asyncio.create_task(queue.get())
@@ -221,6 +290,7 @@ class LLMProxy:
                         turn_id=turn.turn_id, phase=m.TurnPhase.FIRST_TOKEN, elapsed_ms=turn.elapsed_ms(),
                         used_vision=prepared.used_vision,
                     ))
+                spoken.append(str(item))
                 yield str(item)
         except asyncio.CancelledError:
             outcome = m.TurnPhase.CANCELLED  # OAC closed the HTTP stream (barge-in inside OAC)
@@ -232,6 +302,8 @@ class LLMProxy:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await producer
             self.metrics.inc("turns_total", outcome=outcome.value)
+            if prepared.presenter is not None and prepared.kind != "chat":
+                prepared.presenter.on_turn_finished(prepared.kind, outcome, "".join(spoken), prepared.token)
             if session is not None and turn is not None:
                 session.end_turn(turn)
                 with contextlib.suppress(Exception):

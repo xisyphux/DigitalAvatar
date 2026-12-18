@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.2",
+  "type": "avatar.playback",
+  "event_id": "evt-playback-14",
+  "session_id": "sess-example",
+  "seq": 14,
+  "timestamp_ms": 1730000000100,
+  "source": "desktop-client",
+  "payload": {
+    "phase": "ended",
+    "stream_key": "stream_7194544_0"
+  }
+}

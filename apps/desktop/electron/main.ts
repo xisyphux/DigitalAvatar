@@ -14,6 +14,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { IPC_CHANNELS } from "./api.js";
+import { readPresentationFile } from "./presentationFile.js";
 import {
   APP_ORIGIN,
   APP_SCHEME,
@@ -25,6 +26,9 @@ import {
   resolveAppPath,
 } from "./security.js";
 import { createTokenVault, type TokenVault, type VaultBackend } from "./tokenVault.js";
+
+// Hard ceiling for decks read on behalf of the PPT presenter, whatever the server asks for.
+const MAX_PRESENTATION_BYTES = 200 * 1024 * 1024;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER_ROOT = path.join(here, "..", "dist");
@@ -137,6 +141,13 @@ function registerIpc(vault: TokenVault): void {
   ipcMain.handle(IPC_CHANNELS.tokenClear, (event) => {
     trusted(event);
     return vault.clear();
+  });
+  ipcMain.handle(IPC_CHANNELS.presentationRead, (event, file: unknown, maxBytes: unknown) => {
+    trusted(event);
+    if (typeof file !== "string" || typeof maxBytes !== "number" || !Number.isFinite(maxBytes) || maxBytes <= 0) {
+      throw new Error("invalid presentation read request");
+    }
+    return readPresentationFile(file, Math.min(maxBytes, MAX_PRESENTATION_BYTES));
   });
 }
 

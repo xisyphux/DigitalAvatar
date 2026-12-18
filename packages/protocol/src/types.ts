@@ -58,6 +58,36 @@ export type CloseReason = (typeof CLOSE_REASONS)[number];
 export const TURN_PHASES = ["started", "vision_lookup", "first_token", "completed", "cancelled", "failed"] as const;
 export type TurnPhase = (typeof TURN_PHASES)[number];
 
+export const PLAYBACK_PHASES = ["started", "ended", "cancelled"] as const;
+export type PlaybackPhase = (typeof PLAYBACK_PHASES)[number];
+
+export const PRESENTATION_STATUSES = [
+  "idle",
+  "loading",
+  "ready",
+  "presenting",
+  "paused",
+  "finished",
+  "error",
+] as const;
+export type PresentationStatus = (typeof PRESENTATION_STATUSES)[number];
+
+export const PRESENTATION_ACTIONS = ["next", "previous", "goto", "pause", "resume", "stop"] as const;
+export type PresentationAction = (typeof PRESENTATION_ACTIONS)[number];
+
+export const PRESENTATION_FILE_STATUSES = [
+  "uploading",
+  "denied",
+  "not_found",
+  "too_large",
+  "unsupported",
+  "error",
+] as const;
+export type PresentationFileStatus = (typeof PRESENTATION_FILE_STATUSES)[number];
+
+export const SLIDE_IMAGES = ["pending", "ready", "unavailable"] as const;
+export type SlideImages = (typeof SLIDE_IMAGES)[number];
+
 // --------------------------------------------------------------------------- envelope
 
 export interface EventEnvelope {
@@ -148,6 +178,38 @@ export interface AvatarMotionPayload {
   motion: string;
 }
 
+/** Since 1.2. Agent Skills style document: front-matter `name` / `description` plus Markdown body. */
+export interface SkillDocument {
+  /** Lowercase letters, digits and hyphens (max 64). */
+  name: string;
+  description: string;
+  body?: string;
+}
+
+/** Since 1.2. The complete set of enabled skills; replaces any earlier set. */
+export interface SkillSyncPayload {
+  skills?: SkillDocument[];
+}
+
+/** Since 1.2. Lifecycle of one avatar reply as played to the client (OAC `client_playback` stream). */
+export interface PlaybackPayload {
+  phase: PlaybackPhase;
+  stream_key: string;
+}
+
+/** Since 1.2. Presenter buttons. `slide` (1-based) is required for `goto`. */
+export interface PresentationControlPayload {
+  action: PresentationAction;
+  slide?: number | null;
+}
+
+/** Since 1.2. The client refused or failed a file request (success is the REST upload). */
+export interface PresentationFileStatusPayload {
+  request_id: string;
+  status: PresentationFileStatus;
+  message?: string;
+}
+
 // --------------------------------------------------------------------------- server -> client payloads
 
 export interface SessionLimits {
@@ -202,6 +264,44 @@ export interface AvatarMotionStatePayload {
   ref_event_id?: string | null;
 }
 
+/** Since 1.2. The LLM asked to open a deck; upload it only if `path` is written in the user's skills. */
+export interface PresentationFileRequestPayload {
+  request_id: string;
+  path: string;
+  max_bytes: number;
+  /** PUT the file bytes here with the session token. */
+  upload_url: string;
+  timeout_ms: number;
+}
+
+export interface SlideSummary {
+  number: number;
+  title?: string;
+  /** Excerpt for a text-only fallback. */
+  text?: string;
+  hidden?: boolean;
+}
+
+/** Since 1.2. Deck, current slide and presenter status. */
+export interface PresentationStatePayload {
+  status: PresentationStatus;
+  deck_id?: string | null;
+  title?: string;
+  file_name?: string;
+  slide_count?: number;
+  current_slide?: number | null;
+  /** Slides the avatar will present, in order. */
+  plan?: number[];
+  images?: SlideImages;
+  /** Slides whose image can already be fetched while `images` is still `pending`. */
+  ready_slides?: number[];
+  /** GET with the session token; replace `{n}` with the slide number (PNG). */
+  image_url_template?: string;
+  /** Sent when a deck is (re)loaded; cache by `deck_id`. */
+  slides?: SlideSummary[] | null;
+  message?: string;
+}
+
 export interface InterruptAckPayload {
   cancelled_turns: number;
   epoch: number;
@@ -244,6 +344,10 @@ export type PerceptionPresence = Event<"perception.presence", PresencePayload>;
 export type VisionFrame = Event<"vision.frame", FramePayload>;
 export type ControlInterrupt = Event<"control.interrupt", InterruptPayload>;
 export type AvatarMotion = Event<"avatar.motion", AvatarMotionPayload>;
+export type SkillSync = Event<"skill.sync", SkillSyncPayload>;
+export type AvatarPlayback = Event<"avatar.playback", PlaybackPayload>;
+export type PresentationControl = Event<"presentation.control", PresentationControlPayload>;
+export type PresentationFileStatusEvent = Event<"presentation.file_status", PresentationFileStatusPayload>;
 
 export type SessionWelcome = Event<"session.welcome", WelcomePayload>;
 export type SessionPong = Event<"session.pong", PongPayload>;
@@ -254,6 +358,8 @@ export type ControlInterruptAck = Event<"control.interrupt_ack", InterruptAckPay
 export type AssistantTurn = Event<"assistant.turn", TurnPayload>;
 export type FusionState = Event<"fusion.state", FusionStatePayload>;
 export type AvatarMotionState = Event<"avatar.motion_state", AvatarMotionStatePayload>;
+export type PresentationFileRequest = Event<"presentation.file_request", PresentationFileRequestPayload>;
+export type PresentationState = Event<"presentation.state", PresentationStatePayload>;
 export type ErrorEvent = Event<"error", ErrorPayload>;
 export type SessionClosing = Event<"session.closing", ClosingPayload>;
 
@@ -267,7 +373,11 @@ export type ClientEvent =
   | PerceptionPresence
   | VisionFrame
   | ControlInterrupt
-  | AvatarMotion;
+  | AvatarMotion
+  | SkillSync
+  | AvatarPlayback
+  | PresentationControl
+  | PresentationFileStatusEvent;
 
 export type ServerEvent =
   | SessionWelcome
@@ -280,6 +390,8 @@ export type ServerEvent =
   | AssistantTurn
   | FusionState
   | AvatarMotionState
+  | PresentationFileRequest
+  | PresentationState
   | ErrorEvent
   | SessionClosing;
 
@@ -294,6 +406,10 @@ export const CLIENT_EVENT_TYPES = [
   "vision.frame",
   "control.interrupt",
   "avatar.motion",
+  "skill.sync",
+  "avatar.playback",
+  "presentation.control",
+  "presentation.file_status",
 ] as const satisfies readonly ClientEvent["type"][];
 
 export const SERVER_EVENT_TYPES = [
@@ -307,6 +423,8 @@ export const SERVER_EVENT_TYPES = [
   "assistant.turn",
   "fusion.state",
   "avatar.motion_state",
+  "presentation.file_request",
+  "presentation.state",
   "error",
   "session.closing",
 ] as const satisfies readonly ServerEvent["type"][];

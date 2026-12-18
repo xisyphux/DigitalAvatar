@@ -3,10 +3,21 @@ import type {
   ConsentPayload,
   ConsentState,
   CreateSessionResponse,
+  PresentationAction,
   ServerEventOf,
+  SkillDocument,
 } from "@da/protocol";
+import type { DesktopPresentationApi } from "../../electron/api.js";
 import type { MediaPipePerception, MediaPipePerceptionOptions } from "@da/perception-client";
-import { createSession, deleteSession, detectPlatform, prepareSessionPortrait, setSessionPortrait } from "./api.js";
+import {
+  createSession,
+  deleteSession,
+  detectPlatform,
+  fetchSlideImage,
+  prepareSessionPortrait,
+  setSessionPortrait,
+  uploadPresentation,
+} from "./api.js";
 import { ControlChannel, type ConnectionStatus } from "./controlChannel.js";
 import type { Shell } from "./desktopBridge.js";
 import { canvasJpegEncoder, captureFrame } from "./frameCapture.js";
@@ -16,7 +27,9 @@ import {
   isPortraitScene, type PortraitCrop, type PortraitOverlay, type PortraitRenderer, type WholePortraitOverlay,
 } from "./portraitCrop.js";
 import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
+import { playbackEvent, presentationReducer, type PresentationView } from "./presentation.js";
 import type { Settings } from "./settings.js";
+import { isAllowedDeckPath, parseSkill } from "./skills.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
 import type { VoiceParams } from "./voices.js";
@@ -79,6 +92,8 @@ export interface SessionState {
   microphoneLive: boolean;
   /** Wall-clock ms when the session became `running`. */
   startedAtMs: number | null;
+  /** PPT presenter: deck, current slide and status as reported by the orchestrator. */
+  presentation: PresentationView | null;
 }
 
 const PERCEPTION_OFF: PerceptionStatus = { state: "off", message: null, lastDetection: null };
@@ -109,6 +124,7 @@ const INITIAL_STATE: SessionState = {
   camera: true,
   microphoneLive: false,
   startedAtMs: null,
+  presentation: null,
 };
 
 const GESTURE_TEXT: Record<string, string> = {
@@ -132,6 +148,8 @@ export interface SessionControllerOptions {
   mediapipe?: Partial<MediaPipePerceptionOptions>;
   /** Max avatar (WebRTC) reconnect attempts before giving up. */
   avatarReconnectAttempts?: number;
+  /** Local file access for the PPT presenter (Electron only). */
+  presentationFiles?: DesktopPresentationApi | null;
 }
 
 /**
@@ -168,6 +186,8 @@ export class SessionController {
   private avatarRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribers: Array<() => void> = [];
   private generation = 0;
+  /** Enabled skill documents (SKILL.md text); decks are only read for paths written here. */
+  private skillTexts: string[] = [];
 
   constructor(private readonly options: SessionControllerOptions) {
     this.state = { ...INITIAL_STATE, camera: options.camera ?? INITIAL_STATE.camera };
@@ -281,7 +301,9 @@ export class SessionController {
     this.peer?.dispose();
     this.peer = null;
     this.portraitScene = null;
-    this.update({ remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null });
+    this.update({
+      remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null, presentation: null,
+    });
     this.channel?.close();
     this.channel = null;
 
@@ -453,7 +475,7 @@ export class SessionController {
         app_version: this.options.appVersion,
       },
       limits: session.limits,
-      capabilities: ["avatar.trigger", "vision.frame"],
+      capabilities: ["avatar.trigger", "vision.frame", "presentation"],
     });
     this.channel = channel;
     const subs = this.unsubscribers;
@@ -465,6 +487,7 @@ export class SessionController {
         this.update({ serverConsent: event.payload.consent });
         if (!fresh && !resumed) this.note("控制通道已重连（部分服务器事件已丢失）");
         if (fresh && !this.consentMatches(event.payload.consent)) this.sendConsent();
+        this.syncSkills();
       }),
       channel.on("closed", ({ code, closing }) => {
         if (this.state.phase !== "running") return;
@@ -481,6 +504,10 @@ export class SessionController {
       ),
       channel.onEvent("fusion.state", (e) => this.update({ fusionSummary: e.payload.summary })),
       channel.onEvent("avatar.motion_state", (e) => this.handleMotionState(e.payload)),
+      channel.onEvent("presentation.state", (e) =>
+        this.update({ presentation: presentationReducer(this.state.presentation, e.payload) }),
+      ),
+      channel.onEvent("presentation.file_request", (e) => void this.handleFileRequest(e)),
       channel.onEvent("control.interrupt_ack", (e) => {
         if (e.payload.cancelled_turns > 0) this.note(`已打断 ${e.payload.cancelled_turns} 个回复`);
       }),
@@ -644,6 +671,8 @@ export class SessionController {
   private handleOacMessage(message: OacMessage): void {
     if (message.kind === "error") this.note(`数字人错误：${message.message}`);
     this.transcript({ type: "oac", message, atMs: Date.now() });
+    const playback = playbackEvent(message);
+    if (playback) this.channel?.send("avatar.playback", playback, { requireOpen: true });
     if (this.state.portraitRenderer !== "painting_layers") return;
     if (message.kind === "avatar_text" && message.streamKey) {
       const cue = this.portraitMotion.update(message.streamKey, message.text, message.mode === "full_text",
@@ -687,6 +716,85 @@ export class SessionController {
     const label = this.state.avatarMotions.find((option) => option.id === payload.motion)?.label ?? payload.motion;
     if (payload.origin === "voice" && payload.accepted) this.note(`识别到动作指令：${label}`);
     if (!payload.accepted) this.note(`动作「${label}」未执行${payload.reason ? `：${payload.reason}` : ""}`);
+  }
+
+  // ------------------------------------------------------------------------------------------ PPT presenter
+
+  /** Enabled skill documents (SKILL.md text). Sent now and after every (re)connect of the control channel. */
+  setSkills(texts: readonly string[]): void {
+    this.skillTexts = [...texts];
+    this.syncSkills();
+  }
+
+  private syncSkills(): void {
+    const skills: SkillDocument[] = [];
+    for (const text of this.skillTexts) {
+      const parsed = parseSkill(text);
+      if (parsed.ok) skills.push(parsed.skill);
+    }
+    this.channel?.send("skill.sync", { skills }, { requireOpen: true });
+  }
+
+  /** Asks the avatar (and through it the LLM) to present, exactly as if the user had said it. */
+  startPresentation(): boolean {
+    return this.sendText("请按照技能文档，打开并讲解这份 PPT。");
+  }
+
+  /** Presenter buttons. Everything except "resume" first stops the reply that is playing. */
+  presentationControl(action: PresentationAction, slide?: number): boolean {
+    const channel = this.channel;
+    if (!channel) return false;
+    if (action !== "resume") this.interrupt();
+    return Boolean(channel.send("presentation.control", slide === undefined ? { action } : { action, slide },
+      { requireOpen: true }));
+  }
+
+  async slideImage(url: string): Promise<Blob> {
+    const session = this.session;
+    const settings = this.settings;
+    if (!session || !settings) throw new Error("会话未开始");
+    return fetchSlideImage(settings.baseUrl, url, session.session_token);
+  }
+
+  private async handleFileRequest(event: ServerEventOf<"presentation.file_request">): Promise<void> {
+    const { request_id, path, max_bytes, upload_url } = event.payload;
+    const channel = this.channel;
+    const session = this.session;
+    const settings = this.settings;
+    if (!channel || !session || !settings) return;
+    const refuse = (status: "denied" | "not_found" | "too_large" | "unsupported" | "error", message: string) => {
+      channel.send("presentation.file_status", { request_id, status, message: message.slice(0, 256) });
+      this.note(`没有打开 PPT：${message}`);
+    };
+    // The path comes from the LLM: only files the user named in an enabled skill are ever read.
+    if (!isAllowedDeckPath(path, this.skillTexts)) {
+      refuse("denied", "这个路径不在已启用的技能文档里");
+      return;
+    }
+    const files = this.options.presentationFiles;
+    if (!files) {
+      refuse("unsupported", "浏览器版不能读取本地文件，请使用桌面版");
+      return;
+    }
+    let result: Awaited<ReturnType<DesktopPresentationApi["read"]>>;
+    try {
+      result = await files.read(path, max_bytes);
+    } catch (err) {
+      refuse("error", err instanceof Error ? err.message : String(err));
+      return;
+    }
+    if (!result.ok) {
+      refuse(result.status, result.message);
+      return;
+    }
+    if (this.session !== session) return;
+    channel.send("presentation.file_status", { request_id, status: "uploading" });
+    this.note(`正在上传 PPT：${result.name}（${(result.data.byteLength / 1048576).toFixed(1)} MB）`);
+    try {
+      await uploadPresentation(settings.baseUrl, upload_url, session.session_token, result.data);
+    } catch (err) {
+      if (this.session === session) refuse("error", err instanceof Error ? err.message : String(err));
+    }
   }
 
   /** Interrupt button: tells the orchestrator (cancels LLM turns) and the avatar (stops speech). */

@@ -7,7 +7,8 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Sequence
-from typing import Any, Protocol
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
@@ -20,6 +21,18 @@ class ProviderError(Exception):
     def __init__(self, message: str, *, timeout: bool = False) -> None:
         super().__init__(message)
         self.timeout = timeout
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A complete function call requested by the model (OpenAI ``tool_calls`` entry)."""
+
+    id: str
+    name: str
+    arguments: str
+
+    def as_message_entry(self) -> dict[str, Any]:
+        return {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": self.arguments}}
 
 
 class LLMProvider(Protocol):
@@ -35,6 +48,36 @@ class LLMProvider(Protocol):
         ...
 
     async def aclose(self) -> None: ...
+
+
+@runtime_checkable
+class ToolCallingLLM(Protocol):
+    """Optional capability: stream text deltas and, at the end of a step, the tool calls the model made."""
+
+    def stream_chat_tools(self, messages: Sequence[ChatMessage], *, tools: Sequence[dict[str, Any]],
+                          max_tokens: int, tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]: ...
+
+
+class _ToolCallBuffer:
+    """Accumulates streamed ``delta.tool_calls`` fragments by index."""
+
+    def __init__(self) -> None:
+        self._calls: dict[int, dict[str, str]] = {}
+
+    def add(self, fragments: list[dict[str, Any]]) -> None:
+        for fragment in fragments:
+            entry = self._calls.setdefault(int(fragment.get("index", 0)), {"id": "", "name": "", "arguments": ""})
+            if fragment.get("id"):
+                entry["id"] = str(fragment["id"])
+            function = fragment.get("function") or {}
+            if function.get("name"):
+                entry["name"] += str(function["name"])
+            if function.get("arguments"):
+                entry["arguments"] += str(function["arguments"])
+
+    def calls(self) -> list[ToolCall]:
+        return [ToolCall(id=c["id"] or f"call_{i}", name=c["name"], arguments=c["arguments"] or "{}")
+                for i, c in sorted(self._calls.items()) if c["name"]]
 
 
 class OpenAICompatibleLLM:
@@ -83,6 +126,44 @@ class OpenAICompatibleLLM:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def stream_chat_tools(self, messages: Sequence[ChatMessage], *, tools: Sequence[dict[str, Any]],
+                                max_tokens: int, tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+        """Like ``stream_chat`` but with OpenAI ``tools``; complete tool calls are yielded after the text."""
+        body: dict[str, Any] = {"model": self._model, "messages": list(messages), "stream": True,
+                                "max_tokens": max_tokens}
+        if tools:
+            body["tools"] = list(tools)
+            body["tool_choice"] = tool_choice
+        buffer = _ToolCallBuffer()
+        try:
+            async with self._client.stream("POST", "chat/completions", json=body) as resp:
+                if resp.status_code >= 400:
+                    detail = (await resp.aread())[:300].decode(errors="replace")
+                    raise ProviderError(f"LLM upstream HTTP {resp.status_code}: {detail}")
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        log.warning("llm: skipping malformed SSE chunk")
+                        continue
+                    for choice in chunk.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        if delta.get("content"):
+                            yield delta["content"]
+                        if delta.get("tool_calls"):
+                            buffer.add(delta["tool_calls"])
+        except httpx.TimeoutException as exc:
+            raise ProviderError("LLM upstream timeout", timeout=True) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"LLM upstream error: {exc.__class__.__name__}") from exc
+        for call in buffer.calls():
+            yield call
+
 
 class MockLLM:
     """Deterministic offline LLM used for tests and the GPU PoC when no LLM key is configured.
@@ -111,6 +192,10 @@ class MockLLM:
                     user = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
                 break
         vision = re.search(r"\[视觉观察\](.+)", context)
+        narration = re.search(r"现在讲第 (\d+) 页", context)
+        if narration:
+            title = re.search(r"本页标题：(.*)", context)
+            return f"现在讲第{narration.group(1)}页，{(title.group(1).strip() if title else '')}。"
         if "[触发事件]" in user:
             return "你好呀！很高兴见到你，有什么我可以帮你的吗？"
         if vision:
@@ -130,3 +215,43 @@ class MockLLM:
 
     async def aclose(self) -> None:
         return None
+
+    _PATH_RE = re.compile(r"(?:/|[A-Za-z]:\\)[^\n\"'<>|*?]*?\.pptx", re.IGNORECASE)
+
+    async def stream_chat_tools(self, messages: Sequence[ChatMessage], *, tools: Sequence[dict[str, Any]],
+                                max_tokens: int, tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+        """Scripted presenter agent: open the deck named in the skills, start, and follow simple commands."""
+        names = {str(t.get("function", {}).get("name")) for t in tools} if tool_choice != "none" else set()
+        last = messages[-1] if messages else {}
+        call: ToolCall | None = None
+        reply = ""
+        if last.get("role") == "tool":
+            previous = next((m for m in reversed(messages) if m.get("role") == "assistant" and m.get("tool_calls")),
+                            None)
+            called = previous["tool_calls"][-1]["function"]["name"] if previous else ""
+            ok = '"ok": true' in str(last.get("content", ""))
+            if called == "open_presentation" and ok and "start_presentation" in names:
+                call = ToolCall("mock_start", "start_presentation", "{}")
+            elif called == "start_presentation" and ok:
+                reply = "好的，PPT 已经打开，我们现在开始讲解。"
+            else:
+                reply = "好的。" if ok else "抱歉，PPT 没能打开。"
+        elif last.get("role") == "user":
+            text = str(last.get("content", ""))
+            system = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "system")
+            path = self._PATH_RE.search(system)
+            if "继续" in text and "control_presentation" in names:
+                call = ToolCall("mock_resume", "control_presentation", '{"action": "resume"}')
+            elif "下一页" in text and "control_presentation" in names:
+                call = ToolCall("mock_next", "control_presentation", '{"action": "next"}')
+            elif re.search(r"讲解|介绍", text) and path and "open_presentation" in names:
+                call = ToolCall("mock_open", "open_presentation", json.dumps({"path": path.group(0)}))
+            else:
+                reply = self.compose_reply(messages)
+        else:
+            reply = self.compose_reply(messages)
+        for piece in re.findall(r"[^，。！？,.!?]+[，。！？,.!?]?", reply):
+            await asyncio.sleep(self._delay)
+            yield piece
+        if call is not None:
+            yield call

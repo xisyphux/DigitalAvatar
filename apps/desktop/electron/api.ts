@@ -9,6 +9,7 @@ export const IPC_CHANNELS = {
   tokenLoad: "da:token:load",
   tokenSave: "da:token:save",
   tokenClear: "da:token:clear",
+  presentationRead: "da:presentation:read",
 } as const;
 
 export type TokenSaveResult = { persisted: true } | { persisted: false; reason: string };
@@ -21,6 +22,17 @@ export interface DesktopTokenApi {
   clear(): Promise<void>;
 }
 
+export type PresentationReadResult =
+  | { ok: true; name: string; data: Uint8Array }
+  | { ok: false; status: "not_found" | "too_large" | "unsupported" | "error"; message: string };
+
+export interface DesktopPresentationApi {
+  /** Reads a local `.pptx` (absolute or `~/` path). Callers must only pass paths from the user's skills. */
+  read(path: string, maxBytes: number): Promise<PresentationReadResult>;
+  /** Absolute path of a file picked with `<input type="file">` (Electron `webUtils`). */
+  pathForFile(file: File): string;
+}
+
 /** Exposed on `window.daDesktop` by the preload script. */
 export interface DesktopApi {
   readonly shell: "electron";
@@ -28,4 +40,5 @@ export interface DesktopApi {
   readonly platform: string;
   readonly versions: { readonly electron: string; readonly chrome: string };
   readonly token: DesktopTokenApi;
+  readonly presentation: DesktopPresentationApi;
 }

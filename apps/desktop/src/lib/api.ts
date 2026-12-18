@@ -217,6 +217,49 @@ export async function prepareSessionPortrait(
 }
 
 /** Best-effort session deletion. A 404 counts as success (already gone). */
+/**
+ * Keeps only the path and query of a URL the orchestrator handed out and puts them under the
+ * configured orchestrator address, so a deck is never sent to (or images loaded from) another host.
+ */
+export function rebaseUrl(serverUrl: string, baseUrl: string): string {
+  const url = new URL(serverUrl, baseUrl);
+  return `${new URL(baseUrl).origin}${url.pathname}${url.search}`;
+}
+
+/** Answers a presentation.file_request with the deck bytes. */
+export async function uploadPresentation(
+  baseUrl: string,
+  uploadUrl: string,
+  sessionToken: string,
+  data: Uint8Array,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  const res = await fetchImpl(rebaseUrl(uploadUrl, baseUrl), {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      Authorization: `Bearer ${sessionToken}`,
+    },
+    body: new Blob([data as Uint8Array<ArrayBuffer>]),
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!res.ok) throw await failure(res, "上传 PPT");
+}
+
+export async function fetchSlideImage(
+  baseUrl: string,
+  imageUrl: string,
+  sessionToken: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<Blob> {
+  const res = await fetchImpl(rebaseUrl(imageUrl, baseUrl), {
+    headers: { Authorization: `Bearer ${sessionToken}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw await failure(res, "读取幻灯片");
+  return res.blob();
+}
+
 export async function deleteSession(
   baseUrl: string,
   sessionId: string,

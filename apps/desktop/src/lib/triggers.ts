@@ -18,8 +18,11 @@ const POSE_LABELS: Record<string, string> = {
   leaning_in: "身体前倾",
 };
 
-/** Human-readable note for a trigger reason such as `gesture:wave_hand` or `pose:hand_raised`. */
+/** Human-readable note for a trigger reason such as `gesture:wave_hand` or `presentation:slide:3`. */
 export function triggerNote(reason: string): string {
+  if (reason === "presentation:closing") return "讲解收尾";
+  const slide = /^presentation:slide:(\d+)$/.exec(reason);
+  if (slide) return `讲解第 ${slide[1]} 页`;
   const [kind, value = ""] = reason.split(":", 2);
   const label = kind === "gesture" ? GESTURE_LABELS[value] : kind === "pose" ? POSE_LABELS[value] : undefined;
   return label ? `检测到${label}` : `检测到动作（${reason}）`;

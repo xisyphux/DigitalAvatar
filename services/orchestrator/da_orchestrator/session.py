@@ -135,6 +135,10 @@ class Session:
         self._triggers: dict[str, Trigger] = {}
         self._last_trigger_mono: dict[str, float] = {}
 
+        # skills / PPT presenter (da_orchestrator.presentation.Presenter, created on first use)
+        self.skills: list[m.SkillDocument] = []
+        self.presenter: Any = None
+
         # turns
         self.epoch = 0
         self._active_turns: dict[str, Turn] = {}
@@ -352,6 +356,19 @@ class Session:
         self._prune_triggers()
         return self._triggers.pop(token, None)
 
+    def create_directed_trigger(self, reason: str, instruction: str) -> Trigger:
+        """A trigger the orchestrator itself paces (presentation narration): no cooldown or busy check."""
+        self._prune_triggers()
+        trigger = Trigger(
+            trigger_id=new_id("trg"),
+            token=f"{m.TRIGGER_TOKEN_PREFIX}{secrets.token_hex(6)}",
+            reason=reason,
+            instruction=instruction,
+            expires_at_ms=now_ms() + int(self.settings.trigger_ttl_s * 1000),
+        )
+        self._triggers[trigger.token] = trigger
+        return trigger
+
     def _prune_triggers(self) -> None:
         current = now_ms()
         for token in [t for t, trg in self._triggers.items() if trg.expires_at_ms < current]:
@@ -409,6 +426,11 @@ class Session:
         self.perception.clear()
         self._triggers.clear()
         self._outbox.clear()
+        presenter, self.presenter = self.presenter, None
+        self.skills = []
+        if presenter is not None:
+            with contextlib.suppress(Exception):
+                await presenter.close()
 
 
 class SessionManager:

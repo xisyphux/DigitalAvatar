@@ -8,3 +8,4 @@
 **/.venv
 **/tests
 services/avatar-adapter/bench
+!deploy/docker/orchestrator/**

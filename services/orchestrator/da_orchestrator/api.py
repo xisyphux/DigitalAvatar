@@ -24,11 +24,12 @@ from da_avatar_adapter.signaling import (
 )
 from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Query, Request, WebSocket
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from da_orchestrator.auth import Authenticator, AuthError, SessionClaims, bearer_token
 from da_orchestrator.config import Settings
 from da_orchestrator.metrics import Metrics
+from da_orchestrator.presentation import PresentationService, UploadRejected
 from da_orchestrator.session import SessionLimitError, SessionManager
 from da_orchestrator.ws import ControlChannel
 
@@ -72,13 +73,15 @@ def parse_ice_servers(raw: str) -> list[m.IceServer]:
 
 class Api:
     def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator, metrics: Metrics,
-                 control: ControlChannel, signaling: OacSignalingClient) -> None:
+                 control: ControlChannel, signaling: OacSignalingClient,
+                 presentations: PresentationService | None = None) -> None:
         self.settings = settings
         self.manager = manager
         self.auth = auth
         self.metrics = metrics
         self.control = control
         self.signaling = signaling
+        self.presentations = presentations
         self.ice_servers = parse_ice_servers(settings.ice_servers_json)
 
     def _session_claims(self, authorization: str | None, session_id: str) -> SessionClaims:
@@ -243,6 +246,37 @@ class Api:
                 raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
             self.metrics.inc("avatar_signaling_total", kind=parsed.kind)
             return result
+
+        @router.put("/v1/sessions/{session_id}/presentation/file", status_code=204)
+        async def upload_presentation(session_id: str, request: Request, request_id: str = Query(max_length=64),
+                                      authorization: str | None = Header(default=None)) -> None:
+            """Answer to a presentation.file_request: the raw .pptx bytes."""
+            self._session_claims(authorization, session_id)
+            if self.manager.get(session_id) is None:
+                raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+            if self.presentations is None:
+                raise HTTPException(status_code=404, detail="PRESENTATIONS_DISABLED")
+            declared = request.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > self.settings.presentation_max_bytes:
+                raise HTTPException(status_code=413, detail="PRESENTATION_TOO_LARGE")
+            try:
+                await self.presentations.accept_upload(session_id, request_id, request.stream())
+            except UploadRejected as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+        @router.get("/v1/sessions/{session_id}/presentation/{deck_id}/slides/{number}.png",
+                    response_class=FileResponse, responses={200: {"content": {"image/png": {}}}})
+        async def slide_image(session_id: str, deck_id: str, number: int,
+                              authorization: str | None = Header(default=None)) -> FileResponse:
+            self._session_claims(authorization, session_id)
+            session = self.manager.get(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+            presenter = session.presenter
+            path = presenter.image_path(deck_id, number) if presenter is not None else None
+            if path is None or not path.exists():
+                raise HTTPException(status_code=404, detail="SLIDE_NOT_FOUND")
+            return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
         @router.websocket("/v1/ws")
         async def control_ws(websocket: WebSocket, token: str | None = Query(default=None)) -> None:

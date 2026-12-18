@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.2",
+  "type": "skill.sync",
+  "event_id": "evt-skill-bad-17",
+  "session_id": "sess-example",
+  "seq": 17,
+  "timestamp_ms": 1730000000100,
+  "source": "desktop-client",
+  "payload": {
+    "skills": [
+      {
+        "name": "Present PPT",
+        "description": "uppercase and spaces are not allowed"
+      }
+    ]
+  }
+}

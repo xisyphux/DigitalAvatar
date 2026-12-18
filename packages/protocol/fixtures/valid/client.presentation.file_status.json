@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.2",
+  "type": "presentation.file_status",
+  "event_id": "evt-pres-file-16",
+  "session_id": "sess-example",
+  "seq": 16,
+  "timestamp_ms": 1730000000100,
+  "source": "desktop-client",
+  "payload": {
+    "request_id": "pfr-0123456789abcdef0123",
+    "status": "denied",
+    "message": "path is not in the user's skills"
+  }
+}

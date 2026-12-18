@@ -76,6 +76,23 @@ class Settings(BaseSettings):
     vlm_timeout_s: float = 8.0
     vision_frame_timeout_ms: int = 1500
 
+    # --- skills / PPT presenter (needs an LLM provider with tool calling: openai or mock)
+    presentation_enabled: bool = True
+    presentation_max_bytes: int = 100 * 1024 * 1024
+    presentation_file_timeout_s: float = Field(
+        default=120.0, description="How long open_presentation waits for the client to upload the deck.")
+    presentation_dir: str = Field(default="", description="Per-session deck files; empty = system temp dir.")
+    presentation_render: bool = Field(default=True, description="Render slide images (needs soffice + pdftoppm).")
+    presentation_soffice_bin: str = "soffice"
+    presentation_pdftoppm_bin: str = "pdftoppm"
+    presentation_render_width: int = 1600
+    presentation_render_timeout_s: float = 300.0
+    presentation_render_parallel: int = Field(default=4, description="pdftoppm processes rendering pages at once.")
+    presentation_slide_chars: int = 1500
+    presentation_tool_steps: int = 6
+    presentation_history_chars: int = Field(
+        default=6000, description="Conversation history kept for skill/tool turns (the deck text is added on top).")
+
     # --- Codex CLI (prototype only: `codex app-server` with the local Codex login, see ADR-0007)
     codex_bin: str = "codex"
     codex_model: str = Field(default="", description="Empty = Codex default model.")
