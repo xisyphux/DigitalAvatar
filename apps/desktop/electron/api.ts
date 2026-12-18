@@ -63,6 +63,8 @@ export interface DesktopApi {
   readonly shell: "electron";
   /** Node `process.platform`: `darwin`, `win32`, `linux`. */
   readonly platform: string;
+  /** OS version (`process.getSystemVersion()`), e.g. `26.1` on macOS Tahoe. */
+  readonly systemVersion: string;
   readonly versions: { readonly electron: string; readonly chrome: string };
   readonly token: DesktopTokenApi;
   readonly presentation: DesktopPresentationApi;

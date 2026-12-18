@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { DesktopApi } from "../electron/api.js";
 import { captionText, currentCaption } from "../src/lib/captions.js";
+import { macWindowButtons } from "../src/lib/desktopBridge.js";
 import { adjacentMode, planModeChange } from "../src/lib/modes.js";
 import { DEFAULT_PREFERENCES, parsePreferences } from "../src/lib/preferences.js";
 import { formatElapsed, formatMs, perceptionLabel, sessionStatus } from "../src/lib/status.js";
@@ -89,5 +91,17 @@ describe("status", () => {
     expect(formatMs(null)).toBe("—");
     expect(formatMs(640.4)).toBe("640 ms");
     expect(formatMs(2140)).toBe("2.1 s");
+  });
+});
+
+describe("macWindowButtons", () => {
+  const api = (platform: string, systemVersion: string) => ({ platform, systemVersion }) as DesktopApi;
+
+  it("sizes the sidebar for the larger macOS 26 window buttons, also when reported as 16.x", () => {
+    expect(macWindowButtons(api("darwin", "26.1"))).toBe("large");
+    expect(macWindowButtons(api("darwin", "16.0"))).toBe("large");
+    expect(macWindowButtons(api("darwin", "15.6.1"))).toBe("small");
+    expect(macWindowButtons(api("win32", "10.0.26100"))).toBeNull();
+    expect(macWindowButtons(null)).toBeNull();
   });
 });

@@ -3,7 +3,7 @@ import { albumPortraitMode, albumVoice, type AlbumPortraitMode } from "../lib/al
 import { previewVoice } from "../lib/api.js";
 import { currentCaption } from "../lib/captions.js";
 import { contextHistory, indexedDbConversations, transcriptMessages } from "../lib/conversations.js";
-import { currentShell, desktopApi, uiPlatform } from "../lib/desktopBridge.js";
+import { currentShell, desktopApi, macWindowButtons, uiPlatform } from "../lib/desktopBridge.js";
 import { adjacentMode, modeSpec, planModeChange, type ModeId } from "../lib/modes.js";
 import { loadPreferences, savePreferences, type Preferences } from "../lib/preferences.js";
 import { presentationOnStage } from "../lib/presentation.js";
@@ -435,6 +435,7 @@ export function App() {
     <div
       className="app"
       data-platform={uiPlatform(desktop)}
+      data-mac-buttons={macWindowButtons(desktop) ?? undefined}
       data-phase={state.phase}
       data-presenting={onStage}
       data-sidebar={preferences.sidebarCollapsed ? "collapsed" : "expanded"}

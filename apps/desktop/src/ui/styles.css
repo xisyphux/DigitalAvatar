@@ -60,12 +60,22 @@ button:disabled {
 .app[data-sidebar="collapsed"] {
   --sidebar-w: var(--sidebar-collapsed);
 }
-/* The traffic lights (x 18–70, y 18–32, see electron/main.ts) sit in the sidebar's top strip. */
+/*
+ * The traffic lights start at x 18 / y 18 (electron/main.ts) and sit in the sidebar's top strip: x 18–70,
+ * y 18–30 before macOS 26, x 18–78, y 18–32 on macOS 26. The strip centres them vertically and the
+ * collapsed rail (panel from x 8) leaves 10 px on both sides, so its icons line up with the middle button.
+ */
 .app[data-platform="macos"] {
   --sidebar-chrome: 30px;
 }
 .app[data-platform="macos"][data-sidebar="collapsed"] {
   --sidebar-w: 80px;
+}
+.app[data-mac-buttons="large"] {
+  --sidebar-chrome: 32px;
+}
+.app[data-mac-buttons="large"][data-sidebar="collapsed"] {
+  --sidebar-w: 88px;
 }
 .app[data-platform="windows"],
 .app[data-platform="linux"] {

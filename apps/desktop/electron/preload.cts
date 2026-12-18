@@ -6,6 +6,7 @@ import type { DesktopApi, PresentationReadResult, SkillFile, TokenSaveResult } f
 const api: DesktopApi = {
   shell: "electron",
   platform: process.platform,
+  systemVersion: process.getSystemVersion(),
   versions: { electron: process.versions.electron, chrome: process.versions.chrome },
   token: {
     load: () => electron.ipcRenderer.invoke("da:token:load") as Promise<string | null>,
