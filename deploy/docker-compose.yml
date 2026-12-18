@@ -72,6 +72,67 @@ services:
       - ./configs/generated/turnserver.conf:/etc/coturn/turnserver.conf:ro
     restart: unless-stopped
 
+  realita:
+    # Live SenseNova-Realita renderer for album whole-photo sessions (profile realita, added by scripts/compose_up.sh
+    # when DA_WHOLE_SCENE_RENDERER=realita; docs/realita-live.md). The DiT occupies DA_REALITA_GPU (~27 GB), the
+    # video VAE runs on DA_REALITA_VAE_GPU (~4 GB, next to OAC). Code and weights are bind-mounted from
+    # DA_REALITA_ROOT (LightX2V pinned at 20701d4) and services/realita-live; nothing is downloaded.
+    profiles: ["realita"]
+    image: ${DA_REALITA_IMAGE:-lightx2v/lightx2v@sha256:fdfebaded08f8d68f1ea86e19d3f8804206479a82076ef12dba414f58a452761}
+    network_mode: host
+    init: true
+    user: "${DA_UID:-1000}:${DA_GID:-1000}"
+    entrypoint: ["python", "-m", "realita_live"]
+    working_dir: /src
+    environment:
+      REALITA_HOST: 127.0.0.1
+      REALITA_PORT: ${DA_REALITA_PORT:-8390}
+      REALITA_TOKEN: ${DA_INTERNAL_LLM_KEY:?set DA_INTERNAL_LLM_KEY in deploy/.env}
+      REALITA_MAX_PIXELS: "245760"
+      # Container GPU order follows host indices; with the defaults cuda:0 = GPU0 (DiT), cuda:1 = GPU1 (VAE).
+      REALITA_VAE_DEVICE: ${DA_REALITA_VAE_DEVICE:-cuda:1}
+      PYTHONPATH: /opt/realita-live:/src:/runtime-extras
+      PYTHONDONTWRITEBYTECODE: "1"
+      HF_HUB_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
+      HOME: /cache/home
+      XDG_CACHE_HOME: /cache/xdg
+      TRITON_CACHE_DIR: /cache/triton
+      TORCHINDUCTOR_CACHE_DIR: /cache/inductor
+      FLASHINFER_WORKSPACE_BASE: /cache
+      DTYPE: BF16
+      SENSITIVE_LAYER_DTYPE: BF16
+      PROFILING_DEBUG_LEVEL: "0"
+      PYTORCH_ALLOC_CONF: expandable_segments:True
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+    volumes:
+      - ${DA_REALITA_ROOT:-/nonexistent}/LightX2V:/src:ro
+      - ${DA_REALITA_ROOT:-/nonexistent}/base:/base:ro
+      - ${DA_REALITA_ROOT:-/nonexistent}/fp8:/fp8:ro
+      - ${DA_REALITA_ROOT:-/nonexistent}/compact-original:/compact:ro
+      - ${DA_REALITA_ROOT:-/nonexistent}/runtime-extras:/runtime-extras:ro
+      - ${DA_REALITA_ROOT:-/nonexistent}/verified-adaln-cache:/adaln:ro
+      - ../services/realita-live:/opt/realita-live:ro
+      - ${DA_REALITA_CACHE:-~/.cache/da-realita}:/cache
+    shm_size: "2gb"
+    # Host RAM is 31 GB; the 26 GB text encoder is read through the page cache, which this limit lets the kernel trim.
+    mem_limit: ${DA_REALITA_MEM:-22g}
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "realita_live.health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 900s
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${DA_REALITA_GPU:-0}", "${DA_REALITA_VAE_GPU:-1}"]
+              capabilities: [gpu]
+
   vllm:
     # Optional local LLM (OpenAI-compatible), profile local-llm (COMPOSE_PROFILES=local-llm starts it with
     # the stack). Weights are NOT downloaded by this repo: pre-fetch DA_LOCAL_LLM_MODEL at DA_LOCAL_LLM_REVISION

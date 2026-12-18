@@ -12,5 +12,6 @@
 | [0008](0008-electron-desktop-shell.md) | 桌面端外壳由 Tauri 改为 Electron | 已采纳（真机未验证） |
 | [0009](0009-oac-container-image.md) | 自建 OAC 容器镜像，依赖由已验证的原生 venv 生成哈希锁 | 已采纳（单机端到端已验证；FlashHead 镜像 target 见 0010） |
 | [0010](0010-flashhead-photo-avatar-ditto.md) | 照片角色由 FlashHead Lite 引擎承载，整图默认用 Ditto 移动原图像素 | 已采纳（单路本机验证） |
+| [0011](0011-realita-live-experience.md) | Realita 实时体验模式作为独立 GPU 服务接入整图通话 | 已采纳（体验模式，默认关闭；单路本机验证） |
 
 格式：背景 → 决策 → 后果 → 备选方案。

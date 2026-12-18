@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.1",
+  "type": "avatar.motion_state",
+  "event_id": "srv-motion-state-9",
+  "session_id": "sess-example",
+  "seq": 9,
+  "timestamp_ms": 1730000000020,
+  "source": "orchestrator",
+  "payload": {
+    "motion": "blink",
+    "accepted": true,
+    "origin": "voice"
+  }
+}

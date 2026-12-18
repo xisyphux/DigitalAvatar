@@ -211,8 +211,14 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
                                      frame_whole_scene=whole_scene,
                                      prepare_painting=prepare_painting_portrait,
                                      prepare_layered_painting=layered_painting,
-                                     prepare_whole_scene=(avatar.prepare_ditto_whole_scene
+                                     prepare_whole_scene=(avatar.prepare_realita_whole_scene
+                                                          if avatar.realita is not None
+                                                          else avatar.prepare_ditto_whole_scene
                                                           if avatar.ditto is not None else None),
+                                     whole_scene_motions=(avatar.realita_motions
+                                                          if avatar.realita is not None else None),
+                                     request_motion=(avatar.request_realita_motion
+                                                     if avatar.realita is not None else None),
                                      **voices)
         return super().on_setup_app(app, ui, parent_block)
 

@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from da_avatar_adapter.signaling import AvatarPortrait
+from da_avatar_adapter.signaling import AvatarMotion, AvatarPortrait
 from da_protocol import models as m
 from pydantic import BaseModel
 
@@ -100,6 +100,10 @@ class Session:
         self.avatar_portrait: AvatarPortrait | None = None
         self.avatar_offer_started = False
         self.avatar_lock = asyncio.Lock()
+        # Set from the avatar engine's SDP answer: the peer that receives motion commands and its presets.
+        self.avatar_webrtc_id: str | None = None
+        self.avatar_motions: dict[str, AvatarMotion] = {}
+        self.last_motion_mono = float("-inf")
 
         self.consent = m.ConsentState(
             camera_upload=consent.camera_upload, microphone=consent.microphone, updated_at_ms=self.created_at_ms
@@ -391,6 +395,8 @@ class Session:
         if self.closed:
             return
         self.avatar_portrait = None
+        self.avatar_motions = {}
+        self.avatar_webrtc_id = None
         self.interrupt()
         conn = self.connection
         if conn is not None:

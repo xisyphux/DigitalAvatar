@@ -1,0 +1,2533 @@
+{
+ "date": "2026-12-17",
+ "host": {
+  "gpu": "RTX 5090 32 GB (physical GPU1, shared with idle production OAC ~11.5 GB)",
+  "driver": "595.112.07",
+  "image": "da-oac:flashhead-dev sha256:ea5fad8e (torch 2.8.0+cu128, flash-attn 2.8.3); compile run: da-lab:flashhead-cc (+gcc)",
+  "container": "--network none, 14 GiB RAM cap, torch per-process GPU fraction 0.45"
+ },
+ "inputs": {
+  "photo": "demo_woman_1024.jpg 577x1024 sha256:d9307f79303992a5",
+  "speech": "speech.wav 16 kHz mono 14.38 s Edge TTS zh-CN sha256:92cd7c109b3b3d55"
+ },
+ "revisions": {
+  "MuseTalk": "code 67e7ee3 (OAC pin), HF TMElyralab/MuseTalk b32b9e5 musetalkV15/unet.pth",
+  "FlashHead": "code c2b0b0f (OAC pin), HF Soul-AILab/SoulX-FlashHead-1_3B 74d8168 (Lite, Pro, VAE_Wan)",
+  "Ditto": "code c3e47ee, HF digital-avatar/ditto-talkinghead e4a2f60",
+  "IMTalker": "code bd91867, HF cbsjtu01/IMTalker 9e3149b",
+  "AvatarForcing(KAIST)": "code 507e304, weights Google Drive (flow_transformer.pth sha256:1c258fdcc534941e, motion_autoencoder.pth sha256:41391516d761a376)"
+ },
+ "metric_notes": {
+  "lse": "SyncNet v2 on MediaPipe median face box, same crop as earlier reports",
+  "face_sharpness_lapvar_256": "Laplacian variance of face box resized to 256x256; only comparable within the same framing",
+  "card_mem": "nvidia-smi whole-card samples every 0.5 s; delta includes CUDA context and allocator cache"
+ },
+ "runs": {
+  "avatarforcing_nfe10": {
+   "bench": {
+    "model": "avatarforcing_nfe10",
+    "commit": "TaekyungKi/AvatarForcing 507e304 (talking-only: silent user audio, static user frames)",
+    "nfe": 10,
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 360,
+    "load_s": 1.5,
+    "prep_ms": 2.6,
+    "motion_whole_clip_ms": 1909.9,
+    "motion_ms_per_block_avg": 59.7,
+    "first_block_frames": 50,
+    "block_frames": 10,
+    "decode_ms_per_frame": 2.82,
+    "throughput_fps": 119.9,
+    "rtf": 0.209,
+    "streaming_api": false,
+    "torch_peak_alloc_mib": 8393,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 31199
+   },
+   "eval": {
+    "frames": 360,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     227,
+     227
+    ],
+    "av_offset_frames": -3,
+    "lse_c": 6.05,
+    "lse_d": 8.78,
+    "face_sharpness_lapvar_256": 44.2,
+    "face_temporal_mad": 4.14,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0124,
+     0.0584,
+     0.1516
+    ],
+    "mouth_rms_corr": 0.253
+   }
+  },
+  "ditto_stream_photo": {
+   "bench": {
+    "model": "ditto_stream_photo",
+    "commit": "Ditto c3e47ee + /lab/ditto_stream.py streaming prototype of deployed path (sequential render+composite)",
+    "output_wh": [
+     576,
+     1024
+    ],
+    "frames": 390,
+    "throughput_fps": 19.7,
+    "rtf": 1.206,
+    "audio_lookahead_ms": 1000,
+    "hubert_ms_per5f": 5.0,
+    "lmdm_ms_per10f_p50_p95": [
+     80.3,
+     86.7
+    ],
+    "render_ms_per_frame_p50_p95": [
+     19.6,
+     19.7
+    ],
+    "composite_ms_per_frame_p50_p95": [
+     21.6,
+     22.3
+    ],
+    "torch_peak_alloc_mib": 1287,
+    "note": "includes 2 s tail silence; production runs compositing on a separate thread"
+   },
+   "eval": {
+    "frames": 390,
+    "wh": [
+     576,
+     1024
+    ],
+    "face_box_px": [
+     193,
+     193
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 5.11,
+    "lse_d": 8.74,
+    "face_sharpness_lapvar_256": 53.2,
+    "face_temporal_mad": 2.71,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0775,
+     0.15,
+     0.205
+    ],
+    "mouth_rms_corr": 0.341
+   }
+  },
+  "flashhead_lite_crop": {
+   "bench": {
+    "model": "flashhead_lite_crop",
+    "commit": "SoulX-FlashHead c2b0b0f Lite, OAC FlashHeadProcessor, torch.compile off",
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 359,
+    "load_s": 6.7,
+    "audio_lookahead_ms": 960,
+    "first_frame_compute_ms": 251.8,
+    "chunk_frames": 24,
+    "chunk_ms_p50_p95": [
+     253.7,
+     264.8
+    ],
+    "throughput_fps": 93.8,
+    "rtf": 0.266,
+    "torch_peak_alloc_mib": 5068,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 17809
+   },
+   "eval": {
+    "frames": 359,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     272,
+     272
+    ],
+    "av_offset_frames": -1,
+    "lse_c": 7.49,
+    "lse_d": 8.4,
+    "face_sharpness_lapvar_256": 63.4,
+    "face_temporal_mad": 2.6,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0199,
+     0.0858,
+     0.1367
+    ],
+    "mouth_rms_corr": 0.07
+   }
+  },
+  "flashhead_lite_crop_repeat": {
+   "bench": {
+    "model": "flashhead_lite_crop_repeat",
+    "commit": "SoulX-FlashHead c2b0b0f Lite, OAC FlashHeadProcessor, torch.compile off",
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 359,
+    "load_s": 4.1,
+    "audio_lookahead_ms": 960,
+    "first_frame_compute_ms": 252.4,
+    "chunk_frames": 24,
+    "chunk_ms_p50_p95": [
+     251.9,
+     268.1
+    ],
+    "throughput_fps": 93.9,
+    "rtf": 0.266,
+    "torch_peak_alloc_mib": 5086,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 17809
+   },
+   "eval": {
+    "frames": 359,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     272,
+     272
+    ],
+    "av_offset_frames": -1,
+    "lse_c": 7.49,
+    "lse_d": 8.4,
+    "face_sharpness_lapvar_256": 63.4,
+    "face_temporal_mad": 2.6,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0199,
+     0.0858,
+     0.1367
+    ],
+    "mouth_rms_corr": 0.07
+   },
+   "note": "legacy nn.utils.weight_norm for wav2vec2 pos_conv; output byte-identical to flashhead_lite_crop"
+  },
+  "flashhead_pro_crop": {
+   "bench": {
+    "model": "flashhead_pro_crop",
+    "commit": "SoulX-FlashHead c2b0b0f pro, weights 74d8168, OAC FlashHeadProcessor, torch.compile off",
+    "sample_steps": 4,
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 359,
+    "load_s": 1.9,
+    "audio_lookahead_ms": 1120,
+    "first_frame_compute_ms": 1897.0,
+    "chunk_frames": 28,
+    "chunk_ms_p50_p95": [
+     1918.7,
+     1949.3
+    ],
+    "throughput_fps": 14.4,
+    "rtf": 1.738,
+    "torch_peak_alloc_mib": 6195,
+    "card_mem_baseline_mib": 12123,
+    "card_mem_peak_mib": 19655
+   },
+   "eval": {
+    "frames": 359,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     274,
+     274
+    ],
+    "av_offset_frames": -1,
+    "lse_c": 6.76,
+    "lse_d": 9.01,
+    "face_sharpness_lapvar_256": 87.0,
+    "face_temporal_mad": 3.86,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.026,
+     0.0971,
+     0.1487
+    ],
+    "mouth_rms_corr": 0.07
+   }
+  },
+  "flashhead_pro_crop_compile_model": {
+   "bench": {
+    "model": "flashhead_pro_crop_compile_model",
+    "commit": "SoulX-FlashHead c2b0b0f pro, weights 74d8168, OAC FlashHeadProcessor, torch.compile model",
+    "sample_steps": 4,
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 359,
+    "load_s": 2.5,
+    "audio_lookahead_ms": 1120,
+    "first_frame_compute_ms": 1790.9,
+    "chunk_frames": 28,
+    "chunk_ms_p50_p95": [
+     1809.1,
+     1826.3
+    ],
+    "throughput_fps": 15.2,
+    "rtf": 1.638,
+    "torch_peak_alloc_mib": 6195,
+    "card_mem_baseline_mib": 12123,
+    "card_mem_peak_mib": 19703
+   },
+   "eval": {
+    "frames": 359,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     275,
+     275
+    ],
+    "av_offset_frames": -1,
+    "lse_c": 6.65,
+    "lse_d": 9.12,
+    "face_sharpness_lapvar_256": 85.6,
+    "face_temporal_mad": 3.86,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0257,
+     0.0974,
+     0.1481
+    ],
+    "mouth_rms_corr": 0.041
+   }
+  },
+  "imtalker_nfe10": {
+   "bench": {
+    "model": "imtalker_nfe10",
+    "commit": "IMTalker bd91867e, weights cbsjtu01/IMTalker",
+    "nfe": 10,
+    "a_cfg_scale": 2.0,
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 360,
+    "load_s": 2.1,
+    "prep_ms": 22.1,
+    "motion_whole_clip_ms": 138.8,
+    "motion_ms_per_output_frame": 0.39,
+    "render_ms_per_frame_p50_p95": [
+     14.4,
+     14.5
+    ],
+    "throughput_fps": 67.5,
+    "rtf": 0.371,
+    "streaming_api": false,
+    "torch_peak_alloc_mib": 2822,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 15045
+   },
+   "eval": {
+    "frames": 360,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     290,
+     290
+    ],
+    "av_offset_frames": -1,
+    "lse_c": 7.99,
+    "lse_d": 7.67,
+    "face_sharpness_lapvar_256": 70.9,
+    "face_temporal_mad": 4.02,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0136,
+     0.0636,
+     0.1414
+    ],
+    "mouth_rms_corr": 0.214
+   }
+  },
+  "imtalker_nfe10_repeat": {
+   "bench": {
+    "model": "imtalker_nfe10_repeat",
+    "commit": "IMTalker bd91867e, weights cbsjtu01/IMTalker",
+    "nfe": 10,
+    "a_cfg_scale": 2.0,
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 360,
+    "load_s": 2.0,
+    "prep_ms": 22.6,
+    "motion_whole_clip_ms": 146.2,
+    "motion_ms_per_output_frame": 0.41,
+    "render_ms_per_frame_p50_p95": [
+     14.4,
+     14.6
+    ],
+    "throughput_fps": 67.2,
+    "rtf": 0.373,
+    "streaming_api": false,
+    "torch_peak_alloc_mib": 2838,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 24109
+   },
+   "eval": {
+    "frames": 360,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     290,
+     290
+    ],
+    "av_offset_frames": -2,
+    "lse_c": 7.72,
+    "lse_d": 7.64,
+    "face_sharpness_lapvar_256": 69.7,
+    "face_temporal_mad": 3.2,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0088,
+     0.0641,
+     0.1379
+    ],
+    "mouth_rms_corr": 0.299
+   },
+   "note": "second run used legacy nn.utils.weight_norm for wav2vec2 pos_conv (identical weights)"
+  },
+  "musetalk15_photo": {
+   "bench": {
+    "model": "musetalk15_photo",
+    "commit": "MuseTalk 67e7ee3 / OAC 8b7b3b4 MuseTalkAlgoV15 (sequential, no worker threads)",
+    "input": "/survey/out/inputs/photo_static.mp4",
+    "output_wh": [
+     576,
+     1024
+    ],
+    "frames": 360,
+    "batch_size": 5,
+    "load_and_avatar_prep_s": 40.4,
+    "audio_lookahead_ms": 1000,
+    "first_frame_compute_ms": 50.5,
+    "per_1s_segment_ms_p50_p95": [
+     243.5,
+     244.1
+    ],
+    "throughput_fps": 102.6,
+    "rtf": 0.244,
+    "torch_peak_alloc_mib": 2792,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 19543
+   },
+   "eval": {
+    "frames": 360,
+    "wh": [
+     576,
+     1024
+    ],
+    "face_box_px": [
+     190,
+     190
+    ],
+    "av_offset_frames": -1,
+    "lse_c": 6.15,
+    "lse_d": 8.85,
+    "face_sharpness_lapvar_256": 73.3,
+    "face_temporal_mad": 0.58,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0201,
+     0.0474,
+     0.0773
+    ],
+    "mouth_rms_corr": 0.077
+   }
+  },
+  "musetalk15_yongen": {
+   "bench": {
+    "model": "musetalk15_yongen",
+    "commit": "MuseTalk 67e7ee3 / OAC 8b7b3b4 MuseTalkAlgoV15 (sequential, no worker threads)",
+    "input": "/survey/MuseTalk/data/video/yongen.mp4",
+    "output_wh": [
+     704,
+     1216
+    ],
+    "frames": 360,
+    "batch_size": 5,
+    "load_and_avatar_prep_s": 71.8,
+    "audio_lookahead_ms": 1000,
+    "first_frame_compute_ms": 53.2,
+    "per_1s_segment_ms_p50_p95": [
+     260.9,
+     263.7
+    ],
+    "throughput_fps": 95.7,
+    "rtf": 0.262,
+    "torch_peak_alloc_mib": 2796,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 19605
+   },
+   "eval": {
+    "frames": 360,
+    "wh": [
+     704,
+     1216
+    ],
+    "face_box_px": [
+     263,
+     263
+    ],
+    "av_offset_frames": -2,
+    "lse_c": 6.18,
+    "lse_d": 9.44,
+    "face_sharpness_lapvar_256": 281.0,
+    "face_temporal_mad": 1.36,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0174,
+     0.0233,
+     0.0317
+    ],
+    "mouth_rms_corr": 0.208
+   }
+  },
+  "ditto_stream_photo_speech": {
+   "eval": {
+    "frames": 359,
+    "wh": [
+     576,
+     1024
+    ],
+    "face_box_px": [
+     193,
+     193
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 5.45,
+    "lse_d": 9.13,
+    "face_sharpness_lapvar_256": 52.1,
+    "face_temporal_mad": 2.87,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0903,
+     0.1541,
+     0.2073
+    ],
+    "mouth_rms_corr": 0.244
+   }
+  },
+  "imtalker_nfe10_repeat2": {
+   "bench": {
+    "model": "imtalker_nfe10_repeat2",
+    "commit": "IMTalker bd91867e, weights cbsjtu01/IMTalker",
+    "nfe": 10,
+    "a_cfg_scale": 2.0,
+    "output_wh": [
+     512,
+     512
+    ],
+    "frames": 360,
+    "load_s": 2.0,
+    "prep_ms": 22.1,
+    "motion_whole_clip_ms": 140.0,
+    "motion_ms_per_output_frame": 0.39,
+    "render_ms_per_frame_p50_p95": [
+     14.3,
+     14.5
+    ],
+    "throughput_fps": 67.5,
+    "rtf": 0.371,
+    "streaming_api": false,
+    "torch_peak_alloc_mib": 2822,
+    "card_mem_baseline_mib": 12009,
+    "card_mem_peak_mib": 15045
+   },
+   "eval": {
+    "frames": 360,
+    "wh": [
+     512,
+     512
+    ],
+    "face_box_px": [
+     290,
+     290
+    ],
+    "av_offset_frames": -3,
+    "lse_c": 7.26,
+    "lse_d": 7.85,
+    "face_sharpness_lapvar_256": 70.6,
+    "face_temporal_mad": 2.62,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0104,
+     0.0683,
+     0.1487
+    ],
+    "mouth_rms_corr": 0.293
+   }
+  },
+  "realita": {
+   "bench": {
+    "model": "realita",
+    "commit": "LightX2V 20701d4, sensenova/SenseNova-Realita-V1.0 c251b63 + lightx2v FP8 6c0af49, refa2v 4-step",
+    "output_wh": [
+     512,
+     896
+    ],
+    "source_fps": 24.0,
+    "source_frames": 345,
+    "frames": 359,
+    "load_models_s": 6.5,
+    "dit_s": 1731.4,
+    "pipeline_s": 1771.5,
+    "wall_s": 1791,
+    "throughput_fps": 0.2,
+    "rtf": 120.4,
+    "card_mem_baseline_mib": 11506,
+    "card_mem_peak_mib": 27659,
+    "note": "offline; GPU1 shared with idle production OAC; DiT FP8 weights memory-mapped and block-offloaded",
+    "setup": {
+     "canvas_hw": [
+      896,
+      512
+     ],
+     "num_frames": 345,
+     "seed": 42,
+     "reference_resize": "crop 577x1024 -> 512x896",
+     "container": "--memory 15g, GPU1 shared with idle production OAC, production not stopped",
+     "prompt": "A young woman with long dark wavy hair, pink hair clips and pearl earrings, wearing a white blouse and a pink knit vest, stands in a bright pastel room and talks to the camera. Keep her exact likeness, hairstyle, clothes, background and lighting. Locked camera, waist-up framing.",
+     "motions": [
+      {
+       "frame": 0,
+       "text": "She speaks to the viewer in a friendly way with small natural head movements, arms relaxed at her sides."
+      }
+     ],
+     "observed": "garbled pseudo-Chinese subtitles burned in for the whole clip; negative_prompt ignored (guidance-distilled, enable_cfg false)"
+    }
+   },
+   "eval": {
+    "frames": 359,
+    "wh": [
+     512,
+     896
+    ],
+    "face_box_px": [
+     176,
+     176
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 7.4,
+    "lse_d": 8.17,
+    "face_sharpness_lapvar_256": 37.7,
+    "face_temporal_mad": 4.34,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0191,
+     0.0746,
+     0.1591
+    ],
+    "mouth_rms_corr": 0.18
+   }
+  }
+ },
+ "avatarforcing_streaming": {
+  "setup": "2 s silence primer + speech; 400 ms audio chunks; wav2vec2 re-run on rolling window (50-frame history + lookahead); 10-frame blocks with KV cache; nfe 10; bench_af_stream.py",
+  "runs": {
+   "af_offline_lead_r0": {
+    "frames": 359,
+    "wall_s": 5.91,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      228,
+      228
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 6.54,
+     "lse_d": 8.67,
+     "face_sharpness_lapvar_256": 55.7,
+     "face_temporal_mad": 4.45,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0052,
+      0.0835,
+      0.1732
+     ],
+     "mouth_rms_corr": 0.223
+    }
+   },
+   "af_offline_lead_r1": {
+    "frames": 359,
+    "wall_s": 3.59,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      230,
+      230
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 6.36,
+     "lse_d": 9.0,
+     "face_sharpness_lapvar_256": 62.6,
+     "face_temporal_mad": 4.75,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.01,
+      0.0852,
+      0.178
+     ],
+     "mouth_rms_corr": 0.32
+    }
+   },
+   "af_stream_L0_r0": {
+    "frames": 359,
+    "lookahead_ms": 0,
+    "block_compute_ms_p50_p95": [
+     63.8,
+     65.8
+    ],
+    "torch_peak_alloc_mib": 7795,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      226,
+      226
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 5.73,
+     "lse_d": 9.24,
+     "face_sharpness_lapvar_256": 58.5,
+     "face_temporal_mad": 5.14,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0077,
+      0.0969,
+      0.1612
+     ],
+     "mouth_rms_corr": 0.289
+    }
+   },
+   "af_stream_L0_r1": {
+    "frames": 359,
+    "lookahead_ms": 0,
+    "block_compute_ms_p50_p95": [
+     65.3,
+     66.8
+    ],
+    "torch_peak_alloc_mib": 7858,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      226,
+      226
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 5.63,
+     "lse_d": 9.21,
+     "face_sharpness_lapvar_256": 59.5,
+     "face_temporal_mad": 3.94,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0078,
+      0.115,
+      0.202
+     ],
+     "mouth_rms_corr": 0.275
+    }
+   },
+   "af_stream_L2_r0": {
+    "frames": 359,
+    "lookahead_ms": 80,
+    "block_compute_ms_p50_p95": [
+     66.2,
+     67.5
+    ],
+    "torch_peak_alloc_mib": 7858,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      225,
+      225
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 5.97,
+     "lse_d": 9.22,
+     "face_sharpness_lapvar_256": 59.2,
+     "face_temporal_mad": 4.74,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.008,
+      0.0803,
+      0.1555
+     ],
+     "mouth_rms_corr": 0.272
+    }
+   },
+   "af_stream_L2_r1": {
+    "frames": 359,
+    "lookahead_ms": 80,
+    "block_compute_ms_p50_p95": [
+     65.0,
+     66.5
+    ],
+    "torch_peak_alloc_mib": 7858,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      225,
+      225
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 5.86,
+     "lse_d": 9.09,
+     "face_sharpness_lapvar_256": 60.3,
+     "face_temporal_mad": 3.87,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0087,
+      0.1271,
+      0.1979
+     ],
+     "mouth_rms_corr": 0.28
+    }
+   },
+   "af_stream_L5_r0": {
+    "frames": 359,
+    "lookahead_ms": 200,
+    "block_compute_ms_p50_p95": [
+     65.0,
+     66.7
+    ],
+    "torch_peak_alloc_mib": 7858,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      226,
+      226
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 6.31,
+     "lse_d": 8.8,
+     "face_sharpness_lapvar_256": 60.7,
+     "face_temporal_mad": 4.78,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0084,
+      0.0676,
+      0.1478
+     ],
+     "mouth_rms_corr": 0.245
+    }
+   },
+   "af_stream_L5_r1": {
+    "frames": 359,
+    "lookahead_ms": 200,
+    "block_compute_ms_p50_p95": [
+     66.3,
+     66.9
+    ],
+    "torch_peak_alloc_mib": 7858,
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      227,
+      227
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 5.78,
+     "lse_d": 9.19,
+     "face_sharpness_lapvar_256": 60.9,
+     "face_temporal_mad": 3.76,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.009,
+      0.1244,
+      0.2023
+     ],
+     "mouth_rms_corr": 0.283
+    }
+   }
+  },
+  "memory_single_user_frame": {
+   "frames": 410,
+   "primer_50f_ms": 183.7,
+   "block_ms_p50_p95": [
+    65.8,
+    67.7
+   ],
+   "weights_mib": 1141,
+   "stream_peak_alloc_mib": 3846,
+   "stream_peak_reserved_mib": 5224
+  },
+  "notes": [
+   "av offset -3 frames in all offline and streaming runs",
+   "RoPE table max_seq_len=1024 frames (~41 s) requires rebasing for long sessions"
+  ]
+ },
+ "realita_exclusive": {
+  "date": "2026-12-17",
+  "note": "online stack stopped; one container per run; GPU sampled every 100 ms",
+  "setup": "LightX2V 20701d4, Realita V1.0 FP8 (DiT fp8-f16-accum, 4 steps), torch 2.11+cu130 image lightx2v@sha256:fdfebade, use_compile on; resident = cpu_offload false + shared-workspace KV cache (survey/infer_resident.py); AdaLN cache drops adaln_proj (13.0 GB of the 34.0 GB DiT file)",
+  "realtime_budget_s_per_17_frame_chunk": 0.708,
+  "official_project_page_544x960": {
+   "1gpu_chunk_s": 2.443,
+   "1gpu_fps": 6.96,
+   "2gpu_chunk_s": 1.247,
+   "2gpu_fps": 13.63,
+   "4gpu_fps": 27.77,
+   "task": "RefA2VA"
+  },
+  "runs": {
+   "mona_384x640": {
+    "run": "mona_384x640",
+    "params": "MODE=resident SIZE=384x640 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/monalisa.jpg",
+    "ok": true,
+    "wall_s": 111,
+    "load_models_s": 20.7,
+    "run_dit_s": 31.0,
+    "run_pipeline_s": 80.5,
+    "chunks_done": "21/21",
+    "first_chunk_s": 7.41,
+    "per_chunk_s": [
+     7.406,
+     2.74,
+     1.428,
+     1.469,
+     1.514,
+     1.551,
+     1.599,
+     1.658,
+     1.707,
+     1.75,
+     0.7,
+     0.709,
+     0.71,
+     0.712,
+     0.71,
+     0.711,
+     0.713,
+     0.717,
+     0.71,
+     0.714,
+     0.517
+    ],
+    "steady_chunk_s_median": 0.714,
+    "steady_chunk_s_min_max": [
+     0.517,
+     1.75
+    ],
+    "steady_fps": 23.81,
+    "realtime_ratio": 0.992,
+    "gpu_mem_peak_mib": 29414,
+    "gpu_util_median_busy": 23
+   },
+   "mona_512x768": {
+    "run": "mona_512x768",
+    "params": "MODE=resident SIZE=512x768 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/monalisa.jpg",
+    "ok": true,
+    "wall_s": 98,
+    "load_models_s": 17.2,
+    "run_dit_s": 40.9,
+    "run_pipeline_s": 71.3,
+    "chunks_done": "21/21",
+    "first_chunk_s": 7.71,
+    "per_chunk_s": [
+     7.715,
+     3.247,
+     1.869,
+     1.939,
+     1.991,
+     2.035,
+     2.101,
+     2.14,
+     2.2,
+     2.233,
+     1.183,
+     1.192,
+     1.195,
+     1.197,
+     1.197,
+     1.197,
+     1.208,
+     1.205,
+     1.189,
+     1.21,
+     0.925
+    ],
+    "steady_chunk_s_median": 1.208,
+    "steady_chunk_s_min_max": [
+     0.925,
+     2.233
+    ],
+    "steady_fps": 14.07,
+    "realtime_ratio": 0.586,
+    "gpu_mem_peak_mib": 32100,
+    "gpu_util_median_busy": 25.0
+   },
+   "res_288x512_c1": {
+    "run": "res_288x512_c1",
+    "params": "MODE=resident SIZE=288x512 FRAMES=141 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 77,
+    "load_models_s": 17.1,
+    "run_dit_s": 19.2,
+    "run_pipeline_s": 49.7,
+    "chunks_done": "9/9",
+    "first_chunk_s": 7.43,
+    "per_chunk_s": [
+     7.427,
+     2.53,
+     1.214,
+     1.27,
+     1.312,
+     1.345,
+     1.398,
+     1.452,
+     1.037
+    ],
+    "steady_chunk_s_median": 1.312,
+    "steady_chunk_s_min_max": [
+     1.037,
+     1.452
+    ],
+    "steady_fps": 12.96,
+    "realtime_ratio": 0.54,
+    "gpu_mem_peak_mib": 27502,
+    "gpu_util_median_busy": 23
+   },
+   "res_288x512_c1_long": {
+    "run": "res_288x512_c1_long",
+    "params": "MODE=resident SIZE=288x512 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 111,
+    "load_models_s": 17.2,
+    "run_dit_s": 27.1,
+    "run_pipeline_s": 81.5,
+    "chunks_done": "21/21",
+    "first_chunk_s": 7.38,
+    "per_chunk_s": [
+     7.377,
+     2.564,
+     1.223,
+     1.268,
+     1.308,
+     1.419,
+     1.493,
+     1.497,
+     1.614,
+     1.587,
+     0.495,
+     0.507,
+     0.507,
+     0.508,
+     0.51,
+     0.505,
+     0.509,
+     0.51,
+     0.509,
+     0.522,
+     0.412
+    ],
+    "steady_chunk_s_median": 0.51,
+    "steady_chunk_s_min_max": [
+     0.412,
+     1.614
+    ],
+    "steady_fps": 33.33,
+    "realtime_ratio": 1.388,
+    "gpu_mem_peak_mib": 27696,
+    "gpu_util_median_busy": 22.0
+   },
+   "res_384x640_c1": {
+    "run": "res_384x640_c1",
+    "params": "MODE=resident SIZE=384x640 FRAMES=141 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 110,
+    "load_models_s": 42.5,
+    "run_dit_s": 21.1,
+    "run_pipeline_s": 52.0,
+    "chunks_done": "9/9",
+    "first_chunk_s": 7.49,
+    "per_chunk_s": [
+     7.492,
+     2.762,
+     1.395,
+     1.483,
+     1.552,
+     1.564,
+     1.628,
+     1.662,
+     1.143
+    ],
+    "steady_chunk_s_median": 1.552,
+    "steady_chunk_s_min_max": [
+     1.143,
+     1.662
+    ],
+    "steady_fps": 10.95,
+    "realtime_ratio": 0.456,
+    "gpu_mem_peak_mib": 29162,
+    "gpu_util_median_busy": 21.0
+   },
+   "res_384x640_c1_long": {
+    "run": "res_384x640_c1_long",
+    "params": "MODE=resident SIZE=384x640 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 137,
+    "load_models_s": 59.8,
+    "run_dit_s": 30.9,
+    "run_pipeline_s": 66.6,
+    "chunks_done": "21/21",
+    "first_chunk_s": 7.48,
+    "per_chunk_s": [
+     7.48,
+     2.747,
+     1.402,
+     1.473,
+     1.511,
+     1.547,
+     1.592,
+     1.635,
+     1.687,
+     1.748,
+     0.699,
+     0.706,
+     0.709,
+     0.71,
+     0.711,
+     0.709,
+     0.711,
+     0.711,
+     0.711,
+     0.712,
+     0.517
+    ],
+    "steady_chunk_s_median": 0.711,
+    "steady_chunk_s_min_max": [
+     0.517,
+     1.748
+    ],
+    "steady_fps": 23.91,
+    "realtime_ratio": 0.996,
+    "gpu_mem_peak_mib": 29418,
+    "gpu_util_median_busy": 5.0
+   },
+   "res_384x640_gpu0": {
+    "run": "res_384x640_gpu0",
+    "params": "MODE=resident SP=1 SIZE=384x640 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=0 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 110,
+    "load_models_s": 34.7,
+    "run_dit_s": 31.6,
+    "run_pipeline_s": 66.1,
+    "chunks_done": "21/21",
+    "first_chunk_s": 7.4,
+    "per_chunk_s": [
+     7.398,
+     2.868,
+     1.454,
+     1.494,
+     1.563,
+     1.568,
+     1.621,
+     1.667,
+     1.736,
+     1.772,
+     0.724,
+     0.739,
+     0.742,
+     0.744,
+     0.743,
+     0.743,
+     0.747,
+     0.746,
+     0.746,
+     0.749,
+     0.541
+    ],
+    "steady_chunk_s_median": 0.747,
+    "steady_chunk_s_min_max": [
+     0.541,
+     1.772
+    ],
+    "steady_fps": 22.76,
+    "realtime_ratio": 0.948,
+    "gpu_mem_peak_mib": 29418,
+    "gpu_util_median_busy": 8.0
+   },
+   "res_384x640_nosub": {
+    "run": "res_384x640_nosub",
+    "params": "MODE=resident SIZE=384x640 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 101,
+    "load_models_s": 17.2,
+    "run_dit_s": 31.3,
+    "run_pipeline_s": 74.1,
+    "chunks_done": "21/21",
+    "first_chunk_s": 7.75,
+    "per_chunk_s": [
+     7.749,
+     2.751,
+     1.407,
+     1.477,
+     1.538,
+     1.556,
+     1.597,
+     1.653,
+     1.693,
+     1.764,
+     0.7,
+     0.712,
+     0.711,
+     0.714,
+     0.713,
+     0.716,
+     0.711,
+     0.715,
+     0.714,
+     0.716,
+     0.521
+    ],
+    "steady_chunk_s_median": 0.716,
+    "steady_chunk_s_min_max": [
+     0.521,
+     1.764
+    ],
+    "steady_fps": 23.74,
+    "realtime_ratio": 0.989,
+    "gpu_mem_peak_mib": 29378,
+    "gpu_util_median_busy": 23.0
+   },
+   "res_512x768_c1": {
+    "run": "res_512x768_c1",
+    "params": "MODE=resident SIZE=512x768 FRAMES=141 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 82,
+    "load_models_s": 16.9,
+    "run_dit_s": 25.0,
+    "run_pipeline_s": 55.9,
+    "chunks_done": "9/9",
+    "first_chunk_s": 7.67,
+    "per_chunk_s": [
+     7.67,
+     3.169,
+     1.879,
+     1.948,
+     1.982,
+     2.048,
+     2.097,
+     2.146,
+     1.574
+    ],
+    "steady_chunk_s_median": 1.982,
+    "steady_chunk_s_min_max": [
+     1.574,
+     2.146
+    ],
+    "steady_fps": 8.58,
+    "realtime_ratio": 0.357,
+    "gpu_mem_peak_mib": 31828,
+    "gpu_util_median_busy": 23
+   },
+   "res_512x768_c1_fine": {
+    "run": "res_512x768_c1_fine",
+    "params": "MODE=resident SIZE=512x768 FRAMES=141 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 83,
+    "load_models_s": 17.1,
+    "run_dit_s": 25.0,
+    "run_pipeline_s": 55.3,
+    "chunks_done": "9/9",
+    "first_chunk_s": 7.7,
+    "per_chunk_s": [
+     7.698,
+     3.191,
+     1.882,
+     1.942,
+     1.996,
+     2.032,
+     2.09,
+     2.144,
+     1.571
+    ],
+    "steady_chunk_s_median": 1.996,
+    "steady_chunk_s_min_max": [
+     1.571,
+     2.144
+    ],
+    "steady_fps": 8.52,
+    "realtime_ratio": 0.355,
+    "gpu_mem_peak_mib": 31828,
+    "gpu_util_median_busy": 24.0
+   },
+   "res_512x768_c1_long": {
+    "run": "res_512x768_c1_long",
+    "params": "MODE=resident SIZE=512x768 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 98,
+    "load_models_s": 17.1,
+    "run_dit_s": 40.9,
+    "run_pipeline_s": 71.2,
+    "chunks_done": "21/21",
+    "first_chunk_s": 7.66,
+    "per_chunk_s": [
+     7.658,
+     3.298,
+     1.87,
+     1.928,
+     1.983,
+     2.019,
+     2.079,
+     2.136,
+     2.197,
+     2.283,
+     1.184,
+     1.191,
+     1.194,
+     1.197,
+     1.196,
+     1.2,
+     1.195,
+     1.21,
+     1.19,
+     1.198,
+     0.935
+    ],
+    "steady_chunk_s_median": 1.2,
+    "steady_chunk_s_min_max": [
+     0.935,
+     2.283
+    ],
+    "steady_fps": 14.17,
+    "realtime_ratio": 0.59,
+    "gpu_mem_peak_mib": 32104,
+    "gpu_util_median_busy": 30.0
+   },
+   "res_544x960_c1": {
+    "run": "res_544x960_c1",
+    "params": "MODE=resident SIZE=544x960 FRAMES=141 COMPILE=1 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": false,
+    "wall_s": 59,
+    "load_models_s": 14.0,
+    "run_dit_s": 2.6,
+    "run_pipeline_s": 33.6,
+    "gpu_mem_peak_mib": 32082,
+    "gpu_util_median_busy": 23,
+    "errors": [
+     "Traceback",
+     "OutOfMemoryError",
+     "CUDA out of memory"
+    ]
+   },
+   "res_544x960_c1_vae": {
+    "run": "res_544x960_c1_vae",
+    "params": "MODE=resident SIZE=544x960 FRAMES=141 COMPILE=1 VAE_OFFLOAD=1 GPU=1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": false,
+    "wall_s": 102,
+    "load_models_s": 24.5,
+    "run_dit_s": 17.7,
+    "run_pipeline_s": 66.7,
+    "chunks_done": "2/9",
+    "first_chunk_s": 8.63,
+    "per_chunk_s": [
+     8.627,
+     5.71
+    ],
+    "steady_chunk_s_median": 5.71,
+    "steady_chunk_s_min_max": [
+     5.71,
+     5.71
+    ],
+    "steady_fps": 2.98,
+    "realtime_ratio": 0.124,
+    "gpu_mem_peak_mib": 31788,
+    "gpu_util_median_busy": 23.0,
+    "errors": [
+     "Traceback",
+     "OutOfMemoryError",
+     "CUDA out of memory"
+    ]
+   },
+   "sp2_544x960": {
+    "run": "sp2_544x960",
+    "params": "MODE=resident SP=2 SIZE=544x960 FRAMES=345 COMPILE=1 VAE_OFFLOAD=0 GPU=0,1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "ok": true,
+    "wall_s": 172,
+    "load_models_s": 20.2,
+    "run_dit_s": 62.2,
+    "run_pipeline_s": 139.7,
+    "chunks_done": "21/21",
+    "first_chunk_s": 10.39,
+    "per_chunk_s": [
+     10.394,
+     4.572,
+     2.939,
+     2.972,
+     2.995,
+     3.068,
+     3.098,
+     3.172,
+     3.223,
+     3.276,
+     2.091,
+     2.089,
+     2.084,
+     2.09,
+     2.098,
+     2.084,
+     2.094,
+     2.093,
+     2.087,
+     2.091,
+     1.266
+    ],
+    "steady_chunk_s_median": 2.094,
+    "steady_chunk_s_min_max": [
+     1.266,
+     3.276
+    ],
+    "steady_fps": 8.12,
+    "realtime_ratio": 0.338,
+    "gpu_mem_peak_mib": 29846,
+    "gpu_util_median_busy": 18
+   }
+  },
+  "eval": {
+   "realita_512x768": {
+    "frames": 359,
+    "wh": [
+     512,
+     768
+    ],
+    "face_box_px": [
+     178,
+     178
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 7.11,
+    "lse_d": 8.3,
+    "face_sharpness_lapvar_256": 36.4,
+    "face_temporal_mad": 4.22,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0188,
+     0.0828,
+     0.1666
+    ],
+    "mouth_rms_corr": 0.156
+   },
+   "realita_384x640": {
+    "frames": 359,
+    "wh": [
+     384,
+     640
+    ],
+    "face_box_px": [
+     134,
+     134
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 6.93,
+    "lse_d": 8.38,
+    "face_sharpness_lapvar_256": 21.8,
+    "face_temporal_mad": 4.1,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0245,
+     0.0936,
+     0.1768
+    ],
+    "mouth_rms_corr": 0.186
+   },
+   "realita_288x512": {
+    "frames": 359,
+    "wh": [
+     288,
+     512
+    ],
+    "face_box_px": [
+     103,
+     103
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 6.6,
+    "lse_d": 8.61,
+    "face_sharpness_lapvar_256": 15.0,
+    "face_temporal_mad": 3.95,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0216,
+     0.0756,
+     0.1706
+    ],
+    "mouth_rms_corr": 0.195
+   },
+   "realita_384x640_nosub": {
+    "frames": 359,
+    "wh": [
+     384,
+     640
+    ],
+    "face_box_px": [
+     134,
+     134
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 7.03,
+    "lse_d": 8.28,
+    "face_sharpness_lapvar_256": 21.8,
+    "face_temporal_mad": 3.98,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0197,
+     0.0837,
+     0.1748
+    ],
+    "mouth_rms_corr": 0.157
+   },
+   "realita_512x768_mona": {
+    "frames": 359,
+    "wh": [
+     512,
+     768
+    ],
+    "face_box_px": [
+     147,
+     147
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 7.2,
+    "lse_d": 8.25,
+    "face_sharpness_lapvar_256": 14.8,
+    "face_temporal_mad": 2.39,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0151,
+     0.0385,
+     0.1252
+    ],
+    "mouth_rms_corr": 0.234
+   },
+   "realita_384x640_mona": {
+    "frames": 359,
+    "wh": [
+     384,
+     640
+    ],
+    "face_box_px": [
+     126,
+     126
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 7.01,
+    "lse_d": 8.34,
+    "face_sharpness_lapvar_256": 10.3,
+    "face_temporal_mad": 2.53,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0156,
+     0.0484,
+     0.1471
+    ],
+    "mouth_rms_corr": 0.217
+   }
+  },
+  "pcie": {
+   "GPU0": "Gen5 x16, pinned H2D 25.5 GB/s",
+   "GPU1": "Gen4 x4, pinned H2D 7.2 GB/s",
+   "p2p": false,
+   "gpu0_to_gpu1_GBps": 6.7,
+   "topology": "PHB"
+  }
+ },
+ "mona_lisa": {
+  "input": "monalisa.jpg 500x745 (C2RMF copy, sha256 12f3a161…)",
+  "speech": "speech.wav 14.4 s",
+  "runs": {
+   "musetalk15_photo_mona": {
+    "bench": {
+     "model": "musetalk15_photo_mona",
+     "commit": "MuseTalk 67e7ee3 / OAC 8b7b3b4 MuseTalkAlgoV15 (sequential, no worker threads)",
+     "input": "/survey/out/inputs/photo_static_mona.mp4",
+     "output_wh": [
+      500,
+      744
+     ],
+     "frames": 360,
+     "batch_size": 5,
+     "load_and_avatar_prep_s": 41.4,
+     "audio_lookahead_ms": 1000,
+     "first_frame_compute_ms": 47.0,
+     "per_1s_segment_ms_p50_p95": [
+      223.2,
+      223.8
+     ],
+     "throughput_fps": 111.9,
+     "rtf": 0.224,
+     "torch_peak_alloc_mib": 2792,
+     "card_mem_baseline_mib": 510,
+     "card_mem_peak_mib": 7890
+    },
+    "eval": {
+     "frames": 360,
+     "wh": [
+      500,
+      744
+     ],
+     "face_box_px": [
+      139,
+      139
+     ],
+     "av_offset_frames": -2,
+     "lse_c": 4.29,
+     "lse_d": 10.8,
+     "face_sharpness_lapvar_256": 70.7,
+     "face_temporal_mad": 0.43,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0052,
+      0.0102,
+      0.0168
+     ],
+     "mouth_rms_corr": 0.262
+    }
+   },
+   "flashhead_lite_crop_mona": {
+    "bench": {
+     "model": "flashhead_lite_crop_mona",
+     "commit": "SoulX-FlashHead c2b0b0f lite, weights 74d8168, OAC FlashHeadProcessor, torch.compile none",
+     "sample_steps": 4,
+     "output_wh": [
+      512,
+      512
+     ],
+     "frames": 359,
+     "load_s": 6.5,
+     "audio_lookahead_ms": 960,
+     "first_frame_compute_ms": 252.0,
+     "chunk_frames": 24,
+     "chunk_ms_p50_p95": [
+      250.4,
+      260.8
+     ],
+     "throughput_fps": 95.0,
+     "rtf": 0.263,
+     "torch_peak_alloc_mib": 5068,
+     "card_mem_baseline_mib": 508,
+     "card_mem_peak_mib": 6308
+    },
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      289,
+      289
+     ],
+     "av_offset_frames": -2,
+     "lse_c": 7.14,
+     "lse_d": 8.97,
+     "face_sharpness_lapvar_256": 38.8,
+     "face_temporal_mad": 2.01,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0051,
+      0.0225,
+      0.092
+     ],
+     "mouth_rms_corr": 0.182
+    }
+   },
+   "flashhead_pro_crop_mona": {
+    "bench": {
+     "model": "flashhead_pro_crop_mona",
+     "commit": "SoulX-FlashHead c2b0b0f pro, weights 74d8168, OAC FlashHeadProcessor, torch.compile none",
+     "sample_steps": 4,
+     "output_wh": [
+      512,
+      512
+     ],
+     "frames": 359,
+     "load_s": 3.4,
+     "audio_lookahead_ms": 1120,
+     "first_frame_compute_ms": 1900.2,
+     "chunk_frames": 28,
+     "chunk_ms_p50_p95": [
+      1909.3,
+      1918.0
+     ],
+     "throughput_fps": 14.5,
+     "rtf": 1.727,
+     "torch_peak_alloc_mib": 6195,
+     "card_mem_baseline_mib": 510,
+     "card_mem_peak_mib": 8154
+    },
+    "eval": {
+     "frames": 359,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      282,
+      282
+     ],
+     "av_offset_frames": -3,
+     "lse_c": 7.0,
+     "lse_d": 8.96,
+     "face_sharpness_lapvar_256": 49.5,
+     "face_temporal_mad": 4.0,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0051,
+      0.0253,
+      0.104
+     ],
+     "mouth_rms_corr": 0.282
+    }
+   },
+   "ditto_stream_photo_speech_mona": {
+    "bench": {},
+    "eval": {
+     "frames": 359,
+     "wh": [
+      500,
+      744
+     ],
+     "face_box_px": [
+      140,
+      140
+     ],
+     "av_offset_frames": 0,
+     "lse_c": 7.66,
+     "lse_d": 7.77,
+     "face_sharpness_lapvar_256": 34.7,
+     "face_temporal_mad": 2.72,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0054,
+      0.022,
+      0.0878
+     ],
+     "mouth_rms_corr": 0.173
+    }
+   },
+   "imtalker_nfe10_mona": {
+    "bench": {
+     "model": "imtalker_nfe10_mona",
+     "commit": "IMTalker bd91867e, weights cbsjtu01/IMTalker",
+     "nfe": 10,
+     "a_cfg_scale": 2.0,
+     "output_wh": [
+      512,
+      512
+     ],
+     "frames": 360,
+     "load_s": 2.8,
+     "prep_ms": 19.2,
+     "motion_whole_clip_ms": 144.9,
+     "motion_ms_per_output_frame": 0.4,
+     "render_ms_per_frame_p50_p95": [
+      14.4,
+      14.5
+     ],
+     "throughput_fps": 67.2,
+     "rtf": 0.372,
+     "streaming_api": false,
+     "torch_peak_alloc_mib": 2822,
+     "card_mem_baseline_mib": 508,
+     "card_mem_peak_mib": 7194
+    },
+    "eval": {
+     "frames": 360,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      278,
+      278
+     ],
+     "av_offset_frames": -2,
+     "lse_c": 8.88,
+     "lse_d": 6.95,
+     "face_sharpness_lapvar_256": 58.1,
+     "face_temporal_mad": 3.58,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.006,
+      0.0493,
+      0.1333
+     ],
+     "mouth_rms_corr": 0.264
+    }
+   },
+   "avatarforcing_nfe10_mona": {
+    "bench": {
+     "model": "avatarforcing_nfe10_mona",
+     "commit": "TaekyungKi/AvatarForcing 507e304 (talking-only: silent user audio, static user frames)",
+     "nfe": 10,
+     "output_wh": [
+      512,
+      512
+     ],
+     "frames": 360,
+     "load_s": 1.6,
+     "prep_ms": 2.5,
+     "motion_whole_clip_ms": 1931.6,
+     "motion_ms_per_block_avg": 60.4,
+     "first_block_frames": 50,
+     "block_frames": 10,
+     "decode_ms_per_frame": 2.86,
+     "throughput_fps": 118.5,
+     "rtf": 0.211,
+     "streaming_api": false,
+     "torch_peak_alloc_mib": 8393,
+     "card_mem_baseline_mib": 508,
+     "card_mem_peak_mib": 14974
+    },
+    "eval": {
+     "frames": 360,
+     "wh": [
+      512,
+      512
+     ],
+     "face_box_px": [
+      231,
+      231
+     ],
+     "av_offset_frames": -1,
+     "lse_c": 5.71,
+     "lse_d": 9.13,
+     "face_sharpness_lapvar_256": 21.9,
+     "face_temporal_mad": 3.01,
+     "face_tracked_ratio": 1.0,
+     "mouth_open_p10_p50_p90": [
+      0.0078,
+      0.0176,
+      0.0607
+     ],
+     "mouth_rms_corr": 0.193
+    }
+   }
+  },
+  "realita": {
+   "realita_512x768_mona": {
+    "frames": 359,
+    "wh": [
+     512,
+     768
+    ],
+    "face_box_px": [
+     147,
+     147
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 7.2,
+    "lse_d": 8.25,
+    "face_sharpness_lapvar_256": 14.8,
+    "face_temporal_mad": 2.39,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0151,
+     0.0385,
+     0.1252
+    ],
+    "mouth_rms_corr": 0.234
+   },
+   "realita_384x640_mona": {
+    "frames": 359,
+    "wh": [
+     384,
+     640
+    ],
+    "face_box_px": [
+     126,
+     126
+    ],
+    "av_offset_frames": 0,
+    "lse_c": 7.01,
+    "lse_d": 8.34,
+    "face_sharpness_lapvar_256": 10.3,
+    "face_temporal_mad": 2.53,
+    "face_tracked_ratio": 1.0,
+    "mouth_open_p10_p50_p90": [
+     0.0156,
+     0.0484,
+     0.1471
+    ],
+    "mouth_rms_corr": 0.217
+   }
+  }
+ },
+ "realita_prompt_experiment": {
+  "date": "2026-12-17",
+  "resolution": "384x640 (512x768 + structured prompt OOMs on one card even with VAE offload)",
+  "prompts": "docs/benchmarks/data/realita-prompts (structured format follows lightx2v_examples/refa2v global.txt + motions.yaml)",
+  "metrics": {
+   "dino_sim": "DINOv2-small CLS cosine, generated face crop vs reference face crop (appearance/style proxy)",
+   "teeth_frac": "share of scored frames whose inner mouth is mostly brighter and less saturated than the lips",
+   "mouth_width": "mouth-corner distance / outer-eye distance; Mona Lisa reference 0.542, woman 0.637",
+   "subtitles": "visual count over 12 frames sampled every 1.2 s"
+  },
+  "runs": {
+   "realita_384x640_mona": {
+    "prompt": "free",
+    "seed": 42,
+    "subtitle_frames_of_12": 12,
+    "lse_c": 7.01,
+    "lse_d": 8.34,
+    "mouth_open_p50_p90": [
+     0.0484,
+     0.1471
+    ],
+    "dino_sim_p50": 0.786,
+    "dino_sim_p10": 0.711,
+    "mouth_width_p50_p90": [
+     0.592,
+     0.69
+    ],
+    "teeth_frac": 0.158,
+    "steady_chunk_s": 0.714,
+    "gpu_mem_peak_mib": 29414
+   },
+   "realita_m384_free_s7": {
+    "prompt": "free",
+    "seed": 7,
+    "subtitle_frames_of_12": 12,
+    "lse_c": 6.94,
+    "lse_d": 8.39,
+    "mouth_open_p50_p90": [
+     0.034,
+     0.1293
+    ],
+    "dino_sim_p50": 0.802,
+    "dino_sim_p10": 0.737,
+    "mouth_width_p50_p90": [
+     0.58,
+     0.68
+    ],
+    "teeth_frac": 0.142,
+    "steady_chunk_s": 0.713,
+    "gpu_mem_peak_mib": 29414
+   },
+   "realita_m384_struct_s42": {
+    "prompt": "structured",
+    "seed": 42,
+    "subtitle_frames_of_12": 0,
+    "lse_c": 6.94,
+    "lse_d": 8.57,
+    "mouth_open_p50_p90": [
+     0.0292,
+     0.0938
+    ],
+    "dino_sim_p50": 0.82,
+    "dino_sim_p10": 0.772,
+    "mouth_width_p50_p90": [
+     0.575,
+     0.641
+    ],
+    "teeth_frac": 0.033,
+    "steady_chunk_s": 0.741,
+    "gpu_mem_peak_mib": 30348
+   },
+   "realita_m384_struct_s7": {
+    "prompt": "structured",
+    "seed": 7,
+    "subtitle_frames_of_12": 0,
+    "lse_c": 6.8,
+    "lse_d": 8.51,
+    "mouth_open_p50_p90": [
+     0.025,
+     0.0931
+    ],
+    "dino_sim_p50": 0.843,
+    "dino_sim_p10": 0.793,
+    "mouth_width_p50_p90": [
+     0.576,
+     0.652
+    ],
+    "teeth_frac": 0.033,
+    "steady_chunk_s": 0.737,
+    "gpu_mem_peak_mib": 30348
+   },
+   "realita_m384_struct_tr_s42": {
+    "prompt": "structured+transcript",
+    "seed": 42,
+    "subtitle_frames_of_12": 0,
+    "lse_c": 6.81,
+    "lse_d": 8.66,
+    "mouth_open_p50_p90": [
+     0.0289,
+     0.0992
+    ],
+    "dino_sim_p50": 0.827,
+    "dino_sim_p10": 0.768,
+    "mouth_width_p50_p90": [
+     0.581,
+     0.648
+    ],
+    "teeth_frac": 0.042,
+    "steady_chunk_s": 0.734,
+    "gpu_mem_peak_mib": 30168
+   },
+   "realita_m384_structG_freeM_s42": {
+    "prompt": "structured global + free motion",
+    "seed": 42,
+    "subtitle_frames_of_12": 0,
+    "lse_c": 6.91,
+    "lse_d": 8.48,
+    "mouth_open_p50_p90": [
+     0.0339,
+     0.118
+    ],
+    "dino_sim_p50": 0.802,
+    "dino_sim_p10": 0.728,
+    "mouth_width_p50_p90": [
+     0.584,
+     0.663
+    ],
+    "teeth_frac": 0.125,
+    "steady_chunk_s": 0.729,
+    "gpu_mem_peak_mib": 30096
+   },
+   "realita_384x640": {
+    "prompt": "free (woman)",
+    "seed": 42,
+    "subtitle_frames_of_12": 12,
+    "lse_c": 6.93,
+    "lse_d": 8.38,
+    "mouth_open_p50_p90": [
+     0.0936,
+     0.1768
+    ],
+    "dino_sim_p50": 0.847,
+    "dino_sim_p10": 0.813,
+    "mouth_width_p50_p90": [
+     0.584,
+     0.69
+    ],
+    "teeth_frac": 0.283,
+    "steady_chunk_s": 0.711,
+    "gpu_mem_peak_mib": 29418
+   },
+   "realita_w384_struct_s42": {
+    "prompt": "structured (woman)",
+    "seed": 42,
+    "subtitle_frames_of_12": 0,
+    "lse_c": 6.98,
+    "lse_d": 8.29,
+    "mouth_open_p50_p90": [
+     0.0979,
+     0.1775
+    ],
+    "dino_sim_p50": 0.843,
+    "dino_sim_p10": 0.808,
+    "mouth_width_p50_p90": [
+     0.597,
+     0.69
+    ],
+    "teeth_frac": 0.308,
+    "steady_chunk_s": 0.736,
+    "gpu_mem_peak_mib": 30228
+   }
+  },
+  "reference_models_mona": {
+   "realita_512x768_mona": {
+    "dino_sim_p50": 0.875,
+    "dino_sim_p10": 0.802,
+    "width_ratio_p50_p90": [
+     0.595,
+     0.69
+    ],
+    "teeth_frac": 0.042
+   },
+   "ditto_stream_photo_speech_mona": {
+    "dino_sim_p50": 0.964,
+    "dino_sim_p10": 0.934,
+    "width_ratio_p50_p90": [
+     0.544,
+     0.567
+    ],
+    "teeth_frac": 0.017
+   },
+   "imtalker_nfe10_mona": {
+    "dino_sim_p50": 0.934,
+    "dino_sim_p10": 0.882,
+    "width_ratio_p50_p90": [
+     0.545,
+     0.598
+    ],
+    "teeth_frac": 0.15
+   },
+   "flashhead_lite_crop_mona": {
+    "dino_sim_p50": 0.94,
+    "dino_sim_p10": 0.856,
+    "width_ratio_p50_p90": [
+     0.557,
+     0.623
+    ],
+    "teeth_frac": 0.008
+   }
+  }
+ },
+ "realita_motion_commands": {
+  "date": "2026-12-17",
+  "setup": "GPU0 exclusive (Gen5 x16), 384x640, 345 frames, structured Mona Lisa prompt, motions = data/realita-prompts/mona_commands.json",
+  "cue_frames_requested": [
+   100,
+   185,
+   270
+  ],
+  "cue_frames_effective": [
+   102,
+   187,
+   272
+  ],
+  "cue_seconds_effective": [
+   4.25,
+   7.79,
+   11.33
+  ],
+  "commands": [
+   "raise right hand (greeting)",
+   "lower hand + blink twice",
+   "nod twice"
+  ],
+  "response": {
+   "raise_hand": "3/3 command runs; wrist rises 0.21-0.25 s after the effective boundary; raised 62-94% of the window; lowered after the next cue; control never",
+   "blink_twice": "2/2 seeds; first blink 0.2-0.6 s after the boundary, second around 9.4-9.6 s; control one natural blink near 9.6 s (visual check, cmd_blink_seq.jpg)",
+   "nod_twice": "not visible in 2/2 seeds compared with the control (cmd_nod_seq.jpg)"
+  },
+  "analysis": {
+   "mona_cmd_s42": {
+    "frames": 345,
+    "wrist_baseline": 0.78,
+    "raise_window": {
+     "raised_frac": 0.941,
+     "onset_after_cue_s": 0.21,
+     "min_wrist_y": 0.565
+    },
+    "raised_frac_before_cue": 0.0,
+    "raised_frac_after_lower_cue": 0.0,
+    "blinks": {
+     "before_cues_0_102": 0,
+     "raise_102_187": 0,
+     "blink_cue_187_272": 0,
+     "nod_cue_272_end": 0
+    },
+    "pitch_p95_p5": {
+     "before_0_102": 0.242,
+     "blink_187_272": 0.233,
+     "nod_cue_272_end": 0.247
+    }
+   },
+   "mona_cmd_s7": {
+    "frames": 345,
+    "wrist_baseline": 0.783,
+    "raise_window": {
+     "raised_frac": 0.624,
+     "onset_after_cue_s": 0.21,
+     "min_wrist_y": 0.574
+    },
+    "raised_frac_before_cue": 0.0,
+    "raised_frac_after_lower_cue": 0.0,
+    "blinks": {
+     "before_cues_0_102": 0,
+     "raise_102_187": 0,
+     "blink_cue_187_272": 0,
+     "nod_cue_272_end": 0
+    },
+    "pitch_p95_p5": {
+     "before_0_102": 0.233,
+     "blink_187_272": 0.238,
+     "nod_cue_272_end": 0.231
+    }
+   },
+   "mona_cmd_pre_s42": {
+    "frames": 345,
+    "wrist_baseline": 0.788,
+    "raise_window": {
+     "raised_frac": 0.929,
+     "onset_after_cue_s": 0.25,
+     "min_wrist_y": 0.566
+    },
+    "raised_frac_before_cue": 0.0,
+    "raised_frac_after_lower_cue": 0.0,
+    "blinks": {
+     "before_cues_0_102": 0,
+     "raise_102_187": 0,
+     "blink_cue_187_272": 0,
+     "nod_cue_272_end": 0
+    },
+    "pitch_p95_p5": {
+     "before_0_102": 0.244,
+     "blink_187_272": 0.226,
+     "nod_cue_272_end": 0.242
+    }
+   },
+   "m384_struct_s42": {
+    "frames": 345,
+    "wrist_baseline": 0.786,
+    "raise_window": {
+     "raised_frac": 0.0,
+     "onset_after_cue_s": null,
+     "min_wrist_y": 0.78
+    },
+    "raised_frac_before_cue": 0.0,
+    "raised_frac_after_lower_cue": 0.0,
+    "blinks": {
+     "before_cues_0_102": 0,
+     "raise_102_187": 0,
+     "blink_cue_187_272": 0,
+     "nod_cue_272_end": 0
+    },
+    "pitch_p95_p5": {
+     "before_0_102": 0.251,
+     "blink_187_272": 0.247,
+     "nod_cue_272_end": 0.252
+    }
+   }
+  },
+  "switch_cost": {
+   "stock_per_chunk_s": {
+    "s42": [
+     7.402,
+     2.813,
+     1.452,
+     1.5,
+     1.576,
+     1.596,
+     17.522,
+     0.719,
+     0.738,
+     0.742,
+     0.746,
+     10.95,
+     0.723,
+     0.737,
+     0.744,
+     0.746,
+     6.669,
+     0.726,
+     0.738,
+     0.742,
+     0.559
+    ],
+    "s7": [
+     7.482,
+     2.817,
+     1.455,
+     1.495,
+     1.582,
+     1.604,
+     16.968,
+     0.721,
+     0.737,
+     0.754,
+     0.738,
+     5.083,
+     0.725,
+     0.741,
+     0.743,
+     0.746,
+     4.425,
+     0.727,
+     0.744,
+     0.744,
+     0.555
+    ]
+   },
+   "text_encoder_reencode_s_s42": [
+    16.6,
+    10.2,
+    5.9
+   ],
+   "precoded_per_chunk_s_s42": [
+    8.214,
+    2.967,
+    1.463,
+    1.543,
+    1.574,
+    1.577,
+    0.775,
+    0.744,
+    0.73,
+    0.748,
+    0.751,
+    0.8,
+    0.74,
+    0.737,
+    0.749,
+    0.753,
+    0.795,
+    0.738,
+    0.75,
+    0.754,
+    0.549
+   ],
+   "precode_one_time_s": 20.76,
+   "precode_vs_stock_mean_abs_pixel_diff": 3.45,
+   "note": "switch chunks are 6, 11, 16 (0-based); pre-encoding via survey/infer_resident.py DA_PRECODE_MOTIONS=1"
+  }
+ },
+ "realita_dual_gpu": {
+  "date": "2026-12-17",
+  "note": "online stack stopped; DiT on GPU0 (Gen5 x16); split = video VAE on GPU1 (Gen4 x4) in a worker thread, VAE eager (compiling it concurrently with the DiT trips torch.fx's global tracing flag); SP2 = Ulysses over both GPUs with FP8 all-to-all",
+  "nccl_all_to_all_cross_GBps_23MB": {
+   "default": 3.73,
+   "NCCL_SHM_USE_CUDA_MEMCPY=1": 3.9,
+   "NCCL_PROTO=Simple+MIN_NCHANNELS=8": 4.08,
+   "transport": "SHM/direct (no P2P), NCCL 2.28.9"
+  },
+  "sp2_544x960_default_steady_chunk_s": 2.094,
+  "runs": {
+   "stages_512x768": {
+    "params": "MODE=resident SP=1 SIZE=512x768 FRAMES=345 SEED=42 COMPILE=1 VAE_OFFLOAD=0 GPU=0 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "steady_chunk_s": 1.262,
+    "steady_fps": 13.47,
+    "realtime_ratio": 0.561,
+    "per_chunk_s": [
+     7.859,
+     3.494,
+     1.939,
+     2.011,
+     2.052,
+     2.085,
+     2.122,
+     2.191,
+     2.228,
+     2.296,
+     1.244,
+     1.251,
+     1.253,
+     1.258,
+     1.259,
+     1.259,
+     1.261,
+     1.262,
+     1.262,
+     1.263,
+     0.868
+    ],
+    "gpu_mem_peak_mib": 32104,
+    "stages_median_steady": {
+     "chunk_ms": 1259,
+     "denoise_4steps_ms": 795,
+     "vae_ms": 266,
+     "commit_other_ms": 198
+    }
+   },
+   "split_512x768": {
+    "params": "MODE=resident SP=1 AUX_GPU=1 ASYNC_DECODE=1 VAE_COMPILE=0 SIZE=512x768 FRAMES=345 SEED=42 COMPILE=1 VAE_OFFLOAD=0 GPU=0,1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "steady_chunk_s": 1.001,
+    "steady_fps": 16.98,
+    "realtime_ratio": 0.707,
+    "per_chunk_s": [
+     11.573,
+     1.877,
+     1.715,
+     1.746,
+     1.766,
+     1.834,
+     1.878,
+     1.915,
+     1.949,
+     2.007,
+     0.979,
+     0.993,
+     0.993,
+     0.995,
+     0.997,
+     0.998,
+     0.997,
+     0.998,
+     1.001,
+     1.001,
+     0.57
+    ],
+    "gpu_mem_peak_mib": 30092,
+    "stages_median_steady": {
+     "chunk_ms": 997,
+     "denoise_4steps_ms": 799,
+     "vae_ms": 0,
+     "commit_other_ms": 198
+    }
+   },
+   "split_384x640": {
+    "params": "MODE=resident SP=1 AUX_GPU=1 ASYNC_DECODE=1 VAE_COMPILE=0 SIZE=384x640 FRAMES=345 SEED=42 COMPILE=1 VAE_OFFLOAD=0 GPU=0,1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "steady_chunk_s": 0.612,
+    "steady_fps": 27.78,
+    "realtime_ratio": 1.157,
+    "per_chunk_s": [
+     10.823,
+     1.43,
+     1.323,
+     1.345,
+     1.398,
+     1.443,
+     1.482,
+     1.536,
+     1.613,
+     1.66,
+     0.598,
+     0.605,
+     0.607,
+     0.61,
+     0.608,
+     0.61,
+     0.611,
+     0.611,
+     0.612,
+     0.612,
+     0.332
+    ],
+    "gpu_mem_peak_mib": 27286,
+    "stages_median_steady": {
+     "chunk_ms": 610,
+     "denoise_4steps_ms": 489,
+     "vae_ms": 0,
+     "commit_other_ms": 121
+    }
+   },
+   "split_544x960": {
+    "params": "MODE=resident SP=1 AUX_GPU=1 ASYNC_DECODE=1 VAE_COMPILE=0 SIZE=544x960 FRAMES=345 SEED=42 COMPILE=1 VAE_OFFLOAD=0 GPU=0,1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "steady_chunk_s": 1.395,
+    "steady_fps": 12.19,
+    "realtime_ratio": 0.508,
+    "per_chunk_s": [
+     12.015,
+     2.308,
+     2.098,
+     2.113,
+     2.168,
+     2.242,
+     2.27,
+     2.308,
+     2.385,
+     2.403,
+     1.374,
+     1.383,
+     1.387,
+     1.388,
+     1.39,
+     1.391,
+     1.393,
+     1.394,
+     1.395,
+     1.399,
+     0.754
+    ],
+    "gpu_mem_peak_mib": 32032,
+    "stages_median_steady": {
+     "chunk_ms": 1391,
+     "denoise_4steps_ms": 1114,
+     "vae_ms": 0,
+     "commit_other_ms": 277
+    }
+   },
+   "sp2_544x960_tuned": {
+    "params": "MODE=resident SP=2 AUX_GPU= ASYNC_DECODE=0 VAE_COMPILE=1 SIZE=544x960 FRAMES=345 SEED=42 COMPILE=1 VAE_OFFLOAD=0 GPU=0,1 IMAGE=/home/ubuntu/da-lab/inputs/demo_woman_1024.jpg",
+    "steady_chunk_s": 2.129,
+    "steady_fps": 7.98,
+    "realtime_ratio": 0.333,
+    "per_chunk_s": [
+     10.538,
+     4.693,
+     2.988,
+     3.028,
+     3.061,
+     3.101,
+     3.172,
+     3.228,
+     3.277,
+     3.333,
+     2.124,
+     2.123,
+     2.128,
+     2.12,
+     2.121,
+     2.134,
+     2.121,
+     2.122,
+     2.129,
+     2.122,
+     1.228
+    ],
+    "gpu_mem_peak_mib": 29922,
+    "stages_median_steady": {
+     "chunk_ms": 2122,
+     "denoise_4steps_ms": 1560,
+     "vae_ms": 162,
+     "commit_other_ms": 400
+    }
+   },
+   "eval": {
+    "realita_stages_512x768": {
+     "lse_c": 7.19,
+     "lse_d": 8.22,
+     "av_offset_frames": 0
+    },
+    "realita_split_512x768": {
+     "lse_c": 7.16,
+     "lse_d": 8.25,
+     "av_offset_frames": 0
+    }
+   }
+  }
+ }
+}

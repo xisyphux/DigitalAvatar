@@ -22,7 +22,10 @@ DEFAULT_TEMPLATE = "oac_liteavatar_edgetts.yaml"
 BRIDGE_HANDLER = "LLMOrchestratorBridge"
 RTC_SERVER_ICE_HANDLER = "da_bridge/client_handler_rtc_server_ice"
 AVATAR_ENGINES = ("liteavatar", "flashhead-lite")
-WHOLE_SCENE_RENDERERS = ("flashhead", "ditto")
+WHOLE_SCENE_RENDERERS = ("flashhead", "ditto", "realita")
+DEFAULT_REALITA_PORT = 8390
+# 384x576 for a 2:3 photo; one RTX 5090 renders that just within real time (docs/realita-live.md).
+DEFAULT_REALITA_PIXELS = 384 * 576
 DEFAULT_TTS_VOICE = "zh-CN-XiaoxiaoNeural"
 DEFAULT_TTS_RATE = "+0%"
 DEFAULT_TTS_PITCH = "+0Hz"
@@ -57,6 +60,8 @@ class RenderOptions:
     avatar_engine: str = "liteavatar"
     avatar_image: str | None = None
     whole_scene_renderer: str = "flashhead"
+    realita_port: int = DEFAULT_REALITA_PORT
+    realita_pixels: int = DEFAULT_REALITA_PIXELS
 
 
 def load_template(name: str = DEFAULT_TEMPLATE) -> dict[str, Any]:
@@ -90,7 +95,11 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
     if options.whole_scene_renderer not in WHOLE_SCENE_RENDERERS:
         raise ConfigRenderError(f"whole_scene_renderer must be one of {', '.join(WHOLE_SCENE_RENDERERS)}")
     if options.whole_scene_renderer != "flashhead" and options.avatar_engine != "flashhead-lite":
-        raise ConfigRenderError("the Ditto whole-scene renderer runs inside the FlashHead Lite engine")
+        raise ConfigRenderError("whole-scene renderers other than FlashHead run inside the FlashHead Lite engine")
+    if not 1 <= options.realita_port <= 65535:
+        raise ConfigRenderError("realita_port must be a TCP port")
+    if not 256 * 256 <= options.realita_pixels <= 1024 * 1024:
+        raise ConfigRenderError("realita_pixels must be between 65536 and 1048576")
 
     cfg = copy.deepcopy(template)
     root = cfg["default"]
@@ -142,8 +151,10 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
             "use_face_crop": False,
             "session_portraits": True,
         }
-        if options.whole_scene_renderer == "ditto":
-            handlers["FlashHead"]["whole_scene_renderer"] = "ditto"
+        if options.whole_scene_renderer != "flashhead":
+            handlers["FlashHead"]["whole_scene_renderer"] = options.whole_scene_renderer
+        if options.whole_scene_renderer == "realita":
+            handlers["FlashHead"].update(realita_port=options.realita_port, realita_pixels=options.realita_pixels)
     else:
         avatar = handlers.get("LiteAvatar")
         if isinstance(avatar, dict):

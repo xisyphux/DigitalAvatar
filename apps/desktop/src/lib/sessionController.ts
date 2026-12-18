@@ -1,4 +1,10 @@
-import type { ConsentPayload, ConsentState, CreateSessionResponse, ServerEventOf } from "@da/protocol";
+import type {
+  AvatarMotionStatePayload,
+  ConsentPayload,
+  ConsentState,
+  CreateSessionResponse,
+  ServerEventOf,
+} from "@da/protocol";
 import type { MediaPipePerception, MediaPipePerceptionOptions } from "@da/perception-client";
 import { createSession, deleteSession, detectPlatform, prepareSessionPortrait, setSessionPortrait } from "./api.js";
 import { ControlChannel, type ConnectionStatus } from "./controlChannel.js";
@@ -21,6 +27,7 @@ import {
   createSilentAudioTrack,
   makeWebrtcId,
   toRtcIceServers,
+  type AvatarMotionOption,
   type OwnedTrack,
 } from "./webrtc.js";
 
@@ -58,6 +65,10 @@ export interface SessionState {
   /** The renderer explicitly acknowledged by the current peer. */
   portraitRenderer: PortraitRenderer | undefined;
   portraitMotion: PortraitMotionCue | null;
+  /** Preset motions offered by the current whole-photo peer (Realita); empty when unsupported. */
+  avatarMotions: AvatarMotionOption[];
+  /** Latest motion request outcome, from a button or recognised in speech. */
+  avatarMotionState: AvatarMotionStatePayload | null;
   cameraStream: MediaStream | null;
   perception: PerceptionStatus;
   framesSent: number;
@@ -89,6 +100,8 @@ const INITIAL_STATE: SessionState = {
   portraitOverlay: undefined,
   portraitRenderer: undefined,
   portraitMotion: null,
+  avatarMotions: [],
+  avatarMotionState: null,
   cameraStream: null,
   perception: PERCEPTION_OFF,
   framesSent: 0,
@@ -467,6 +480,7 @@ export class SessionController {
         this.update({ latency: latencyReducer(this.state.latency, e.payload) }),
       ),
       channel.onEvent("fusion.state", (e) => this.update({ fusionSummary: e.payload.summary })),
+      channel.onEvent("avatar.motion_state", (e) => this.handleMotionState(e.payload)),
       channel.onEvent("control.interrupt_ack", (e) => {
         if (e.payload.cancelled_turns > 0) this.note(`已打断 ${e.payload.cancelled_turns} 个回复`);
       }),
@@ -559,7 +573,7 @@ export class SessionController {
     peer.on("remoteStream", (remoteStream) => this.update({ remoteStream }));
     const scene = this.portraitScene;
     if (scene) {
-      peer.on("portrait", ({ overlay, renderer }) => {
+      peer.on("portrait", ({ overlay, renderer, motions }) => {
         if (this.peer !== peer) return;
         const matchesRenderer = renderer === scene.renderer
           || (scene.renderer === "painting_layers" && renderer === "painting");
@@ -572,6 +586,7 @@ export class SessionController {
         this.update({
           portraitOverlay: sceneOverlay,
           portraitRenderer: matchesRenderer ? actualRenderer : undefined,
+          avatarMotions: matchesRenderer && renderer === "whole_scene" ? motions ?? [] : [],
         });
       });
     }
@@ -585,7 +600,10 @@ export class SessionController {
       if (avatar === "connected") this.avatarAttempt = 0;
     });
     this.portraitMotion = new PortraitMotionPlanner();
-    this.update({ avatar: "signaling", remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null });
+    this.update({
+      avatar: "signaling", remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined,
+      portraitMotion: null, avatarMotions: [], avatarMotionState: null,
+    });
     const webrtcId = makeWebrtcId(session.avatar.webrtc_id, this.avatarAttempt);
     try {
       await peer.connect(webrtcId, this.audioTrackForAvatar(), this.videoTrackForAvatar());
@@ -656,6 +674,19 @@ export class SessionController {
     if (!ids) return false;
     this.transcript({ type: "local_user", text: trimmed, streamKey: ids.streamKey, atMs: Date.now() });
     return true;
+  }
+
+  /** Ask the whole-photo avatar to play a preset motion; it starts with the next rendered chunk. */
+  requestMotion(motion: string): boolean {
+    if (!this.state.avatarMotions.some((option) => option.id === motion)) return false;
+    return Boolean(this.channel?.send("avatar.motion", { motion }, { requireOpen: true }));
+  }
+
+  private handleMotionState(payload: AvatarMotionStatePayload): void {
+    this.update({ avatarMotionState: payload });
+    const label = this.state.avatarMotions.find((option) => option.id === payload.motion)?.label ?? payload.motion;
+    if (payload.origin === "voice" && payload.accepted) this.note(`识别到动作指令：${label}`);
+    if (!payload.accepted) this.note(`动作「${label}」未执行${payload.reason ? `：${payload.reason}` : ""}`);
   }
 
   /** Interrupt button: tells the orchestrator (cancels LLM turns) and the avatar (stops speech). */

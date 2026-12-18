@@ -18,6 +18,7 @@ import {
 } from "../lib/settings.js";
 import { voiceParams, type VoiceParams, type VoiceSettings } from "../lib/voices.js";
 import { AlbumPhotoStage } from "./AlbumPhotoStage.js";
+import { AvatarMotionPanel } from "./AvatarMotionPanel.js";
 import { AlbumSheet } from "./AlbumSheet.js";
 import { CameraControls } from "./CameraControls.js";
 import { ConsentAlert } from "./ConsentAlert.js";
@@ -50,12 +51,14 @@ interface PortraitConsent {
   renderer: AlbumPortraitMode;
   paintingMotion: boolean;
   voice: VoiceSettings;
+  actionClip?: File;
 }
 
 interface ConversationPortrait {
   name: string;
   url: string;
   renderer?: PortraitRenderer;
+  actionClip?: File;
 }
 
 function mediapipeModels() {
@@ -139,6 +142,10 @@ export function App() {
   }, [preferences]);
 
   useEffect(() => {
+    if (!locked) setConversationPortrait(null);
+  }, [locked]);
+
+  useEffect(() => {
     const onFullscreenChange = () => setFullscreen(document.fullscreenElement !== null);
     document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
@@ -194,13 +201,13 @@ export function App() {
     }
   };
 
-  const startConversation = (next: Settings, portrait?: AlbumPhoto, renderer?: PortraitRenderer, voice?: VoiceParams) => {
+  const startConversation = (next: Settings, portrait?: AlbumPhoto, renderer?: PortraitRenderer, voice?: VoiceParams, actionClip?: File) => {
     setSheet(null);
     setFormError(null);
     setDismissedError(null);
     setPortraitPreferenceFailed(false);
     setSettings(next);
-    setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, renderer } : null);
+    setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, renderer, actionClip } : null);
     const crop = renderer === "painting" || renderer === "painting_layers" ? portrait?.portraitCrop : undefined;
     void controller.start(next, portrait?.blob, crop, renderer, voice);
     void saveSettings(store, tokens, next)
@@ -303,11 +310,18 @@ export function App() {
         {stagePhoto ? (
           <AlbumPhotoStage photo={stagePhoto} stream={locked ? state.remoteStream : null}
             renderer={locked ? state.portraitRenderer : undefined}
+            actionClip={running ? conversationPortrait?.actionClip : undefined}
+            actionClipAvailable={state.avatar === "connected" && state.control === "open" && !state.latency.current}
             motionCue={state.portraitMotion}
             onLayerUnavailable={fallbackPaintingLayers}
             overlay={locked ? state.portraitOverlay : undefined} onVideoElement={setAvatarVideo} />
         ) : (
           <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
+        )}
+        {locked && state.portraitRenderer === "whole_scene" && (
+          <AvatarMotionPanel motions={state.avatarMotions} state={state.avatarMotionState}
+            disabled={state.avatar !== "connected" || state.control !== "open"}
+            onMotion={(motion) => controller.requestMotion(motion)} />
         )}
         {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
         {animationStatus && <div className="album-animation-status" role="status">{animationStatus}</div>}
@@ -406,10 +420,10 @@ export function App() {
           allowLabel="与这张照片对话"
           denyLabel="取消"
           onAllow={() => {
-            const { photo, settings, renderer, paintingMotion, voice } = pendingPortrait;
+            const { photo, settings, renderer, paintingMotion, voice, actionClip } = pendingPortrait;
             const requested = renderer === "painting" && paintingMotion ? "painting_layers" : renderer;
             setPendingPortrait(null);
-            startConversation(settings, photo, requested, voiceParams(voice));
+            startConversation(settings, photo, requested, voiceParams(voice), renderer === "whole_scene" ? actionClip : undefined);
             void Promise.all([
               album.setPortraitMode(photo.id, renderer, renderer === "painting" ? paintingMotion : undefined),
               album.setVoice(photo.id, voice),
@@ -428,7 +442,7 @@ export function App() {
                   name="portrait-renderer"
                   value={value}
                   checked={pendingPortrait.renderer === value}
-                  onChange={() => setPendingPortrait({ ...pendingPortrait, renderer: value })}
+                  onChange={() => setPendingPortrait({ ...pendingPortrait, renderer: value, actionClip: undefined })}
                 />
                 {label}
               </label>
@@ -443,6 +457,19 @@ export function App() {
               分层头肩动作
             </label>}
           </fieldset>
+          {pendingPortrait.renderer === "whole_scene" && (
+            <label className="portrait-action-file">
+              Realita 动作片段（可选，本次通话，MP4 最长 10 秒）
+              <input
+                type="file"
+                accept=".mp4,video/mp4"
+                onChange={(event) => {
+                  const actionClip = event.currentTarget.files?.[0];
+                  setPendingPortrait((current) => current && { ...current, actionClip });
+                }}
+              />
+            </label>
+          )}
           <VoiceOptions
             value={pendingPortrait.voice}
             onChange={(voice) => setPendingPortrait((current) => current && { ...current, voice })}

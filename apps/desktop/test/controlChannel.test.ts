@@ -1,4 +1,4 @@
-import { validateClientEvent, type PerceptionEmission } from "@da/protocol";
+import { SCHEMA_VERSION, validateClientEvent, type PerceptionEmission } from "@da/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backoffDelay, ControlChannel, controlSocketUrl, DEFAULT_BACKOFF } from "../src/lib/controlChannel.js";
 import { fakeSocketFactory, LIMITS, seededRandom, serverEvent, SESSION_ID, welcome, type FakeSocket } from "./fakes.js";
@@ -69,7 +69,7 @@ describe("ControlChannel handshake", () => {
     for (const e of events) {
       const result = validateClientEvent(e);
       expect(result.ok ? [] : result.errors).toEqual([]);
-      expect(e).toMatchObject({ session_id: SESSION_ID, source: "desktop-client", schema_version: "1.0" });
+      expect(e).toMatchObject({ session_id: SESSION_ID, source: "desktop-client", schema_version: SCHEMA_VERSION });
     }
   });
 

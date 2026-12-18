@@ -3,7 +3,7 @@
  * Tests check them against `schema/protocol.schema.json` so drift is caught in CI.
  */
 
-export const SCHEMA_VERSION = "1.0";
+export const SCHEMA_VERSION = "1.1";
 export const SCHEMA_MAJOR = 1;
 
 /**

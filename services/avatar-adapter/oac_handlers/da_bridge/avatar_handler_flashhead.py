@@ -30,6 +30,9 @@ from da_bridge.ditto_portrait import HOP_SAMPLES, AnimalAssets, DittoPortrait, D
 from da_bridge.ditto_processor import DittoProcessor
 from da_bridge.painting_portrait import PaintingPortrait
 from da_bridge.painting_processor import PaintingProcessor
+from da_bridge.realita_client import RealitaClient, describe_motions
+from da_bridge.realita_portrait import RealitaPortrait
+from da_bridge.realita_processor import RealitaProcessor
 from da_bridge.session_portraits import PendingPortraits
 
 if TYPE_CHECKING:
@@ -59,10 +62,15 @@ class _AudioClockQueue(Queue[FrameQueueItem]):
 
 class FlashHeadSessionPortraitConfig(FlashHeadConfig):
     session_portraits: bool = Field(default=False, description="Accept exact-RTC-ID portraits from the orchestrator.")
-    whole_scene_renderer: Literal["flashhead", "ditto"] = Field(
+    whole_scene_renderer: Literal["flashhead", "ditto", "realita"] = Field(
         default="flashhead",
-        description="Whole-photo sessions: FlashHead repaints the canvas; Ditto moves the photo's own pixels.",
+        description="Whole-photo sessions: FlashHead repaints the canvas; Ditto moves the photo's own pixels; "
+                    "Realita regenerates the whole picture in the separate realita-live service.",
     )
+    realita_host: str = Field(default="127.0.0.1", description="Realita live service host (loopback).")
+    realita_port: int = Field(default=8390, description="Realita live service port.")
+    realita_pixels: int = Field(default=384 * 576, description="Realita canvas pixel budget per frame.")
+    realita_max_seconds: float = Field(default=900.0, description="Longest Realita session, then a still photo.")
     ditto_source_dir: str = Field(default="/opt/ditto", description="Pinned ditto-talkinghead checkout.")
     ditto_model_dir: str = Field(default="models/ditto-talkinghead", description="Ditto cfg and PyTorch weights.")
     ditto_animals: bool = Field(default=True,
@@ -75,12 +83,16 @@ class FlashHeadSessionPortraitConfig(FlashHeadConfig):
 class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
     def __init__(self) -> None:
         super().__init__()
-        self.pending_portraits: PendingPortraits[FlashHeadPipeline | PaintingPortrait | DittoPortrait] = (
-            PendingPortraits())
+        self.pending_portraits: PendingPortraits[
+            FlashHeadPipeline | PaintingPortrait | DittoPortrait | RealitaPortrait] = PendingPortraits()
         # Session processors share GPU model weights. Include one-time preparation and the tail of a
         # previous context's inference in the same lock, including during a client reconnect.
         self._inference_lock = threading.Lock()
         self.ditto: DittoRuntime | None = None
+        self.realita: FlashHeadSessionPortraitConfig | None = None
+        # Live Realita processors by OAC session id (== WebRTC id), for motion commands.
+        self._realita_sessions: dict[str, RealitaProcessor] = {}
+        self._realita_lock = threading.Lock()
 
     def get_handler_info(self):
         info = super().get_handler_info()
@@ -89,9 +101,14 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
 
     def load(self, engine_config, handler_config: FlashHeadConfig | None = None) -> None:
         super().load(engine_config, handler_config)
-        if (isinstance(handler_config, FlashHeadSessionPortraitConfig) and handler_config.session_portraits
-                and handler_config.whole_scene_renderer == "ditto"):
-            self.ditto = self._load_ditto(handler_config)
+        if isinstance(handler_config, FlashHeadSessionPortraitConfig) and handler_config.session_portraits:
+            if handler_config.whole_scene_renderer == "ditto":
+                self.ditto = self._load_ditto(handler_config)
+            elif handler_config.whole_scene_renderer == "realita":
+                # The service loads separately (minutes); photos are only staged here.
+                self.realita = handler_config
+                logger.info("Whole-photo sessions use the Realita service at {}:{}", handler_config.realita_host,
+                            handler_config.realita_port)
 
     @staticmethod
     def _load_ditto(config: FlashHeadSessionPortraitConfig) -> DittoRuntime | None:
@@ -128,6 +145,29 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
             return None
         portrait = self.ditto.prepare(image)
         return None if portrait is None else (portrait, portrait.scene)
+
+    def prepare_realita_whole_scene(self, image: Image.Image) -> tuple[RealitaPortrait, WholeScene] | None:
+        config = self.realita
+        if config is None:
+            return None
+        portrait = RealitaPortrait.prepare(image, config.realita_pixels)
+        logger.info("Realita portrait status=staged canvas={}x{}", portrait.width, portrait.height)
+        return portrait, portrait.scene
+
+    def realita_motions(self) -> list[dict[str, object]] | None:
+        """Preset motions for the client (id, label, keywords), or None while the service is unavailable."""
+        config = self.realita
+        return None if config is None else describe_motions(config.realita_host, config.realita_port)
+
+    def request_realita_motion(self, session_id: str, motion: str) -> bool:
+        """Queue a preset motion for a live Realita session; False when no such session exists."""
+        with self._realita_lock:
+            processor = self._realita_sessions.get(session_id)
+        if processor is None:
+            return False
+        processor.request_motion(motion)
+        logger.info("Realita motion {} requested for session {}", motion, session_id)
+        return True
 
     def prepare_session_portrait(self, content: bytes) -> FlashHeadPipeline:
         from flash_head.inference import get_base_data
@@ -169,6 +209,17 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
             elif isinstance(portrait, DittoPortrait):
                 processor = DittoProcessor(portrait, fps=config.fps, sample_rate=config.algo_audio_sample_rate,
                                            output_audio_sample_rate=config.output_audio_sample_rate)
+            elif isinstance(portrait, RealitaPortrait):
+                host, port = config.realita_host, config.realita_port
+                # The service shares the bridge's internal key; it binds to loopback only.
+                token = os.environ.get("DA_INTERNAL_LLM_KEY", "")
+                processor = RealitaProcessor(portrait, connect=lambda: RealitaClient(host, port, token=token),
+                                             fps=config.fps,
+                                             sample_rate=config.algo_audio_sample_rate,
+                                             output_audio_sample_rate=config.output_audio_sample_rate,
+                                             seed=config.base_seed, max_seconds=config.realita_max_seconds)
+                with self._realita_lock:
+                    self._realita_sessions[session_id] = processor
             else:
                 with self._inference_lock:
                     processor = FlashHeadProcessor(pipeline=portrait, infer_params=deepcopy(self.infer_params),
@@ -178,13 +229,20 @@ class HandlerAvatarFlashHeadInterruptible(upstream.HandlerAvatarFlashHead):
             context.config = config
             context.output_data_definitions = self.output_data_definitions
             processor.set_callbacks(context._build_callbacks())
-        if not isinstance(context.processor, (PaintingProcessor, DittoProcessor)):
+        if not isinstance(context.processor, (PaintingProcessor, DittoProcessor, RealitaProcessor)):
             context.processor._inference_lock = self._inference_lock
             context.processor._output_queue = _AudioClockQueue(context.processor._original_audio_per_frame)
         context.da_cancelled_tts = set()
         # interrupt() also takes this lock while clearing the active TTS key.
         context._stream_key_lock = threading.RLock()
         return context
+
+    def destroy_context(self, context: HandlerContext) -> None:
+        if isinstance(context, upstream.FlashHeadContext) and isinstance(context.processor, RealitaProcessor):
+            with self._realita_lock:
+                if self._realita_sessions.get(context.session_id) is context.processor:
+                    del self._realita_sessions[context.session_id]
+        super().destroy_context(context)
 
     def handle(self, context: HandlerContext, inputs: ChatData,
                output_definitions: dict[ChatDataType, HandlerDataInfo]) -> None:

@@ -49,6 +49,22 @@ describe("webrtc helpers", () => {
     expect(() => parseOfferAnswer(502, "<html>bad gateway</html>")).toThrow(/502/);
   });
 
+  it("passes on the whole-photo motion presets and drops malformed ones", () => {
+    const full = { x: 0, y: 0, width: 1, height: 1 };
+    const onPortrait = vi.fn();
+    parseOfferAnswer(200, JSON.stringify({
+      sdp: "v=0", type: "answer", portrait_renderer: "whole_scene", portrait_overlay: { crop: full, source: full },
+      avatar_motions: [
+        { id: "raise_hand", label: "抬手" }, { id: "Bad Id", label: "x" }, { id: "blink", label: "" },
+        { id: "raise_hand", label: "重复" }, { id: "blink", label: "眨眼" },
+      ],
+    }), onPortrait);
+    expect(onPortrait).toHaveBeenCalledWith(expect.objectContaining({
+      renderer: "whole_scene",
+      motions: [{ id: "raise_hand", label: "抬手" }, { id: "blink", label: "眨眼" }],
+    }));
+  });
+
   it("posts a non-trickle offer with the session token", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => json(200, { sdp: "answer-sdp", type: "answer" }));
     await expect(postOffer("http://o/v1/avatar/offer", "stok", { sdp: "offer-sdp", webrtcId: "sess-x1" }, fetchImpl))

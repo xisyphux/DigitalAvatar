@@ -40,6 +40,10 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
 - **LiteAvatar**：默认，使用示例形象。
 - **FlashHead Lite**：单张照片形象。相册照片可按会话上传，整图由 Ditto 渲染，动物正脸改用 LivePortrait 动物网络。
 
+可在整图对话中搭配预先生成的 SenseNova-Realita 动作片段，详见[双模型原型](docs/benchmarks/ditto-realita-poc.md)。
+
+也可以切换到 Realita 实时体验模式：整图由 SenseNova-Realita 实时生成，通话中可用按钮或语音让数字人抬手、眨眼等。该模式占用整张 GPU0，期间本地 vLLM 停用，LLM 改走 Codex（[Realita 实时体验模式](docs/realita-live.md)）。
+
 云端 LLM/VLM 密钥只保存在编排器中，OAC 只拿到内部密钥，桌面端只有访问令牌。
 
 ## 技术栈
@@ -47,7 +51,7 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
 | 层 | 当前实现 | 备注 |
 | --- | --- | --- |
 | 写实数字人框架 | [OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat)（锁定 `8b7b3b4`） | 通过 `services/avatar-adapter` 的配置模板与 `da_bridge` 子类处理器适配，不改上游源码 |
-| 数字人引擎 | LiteAvatar（默认）/ FlashHead Lite（单图，当前在用） | 相册整图默认 Ditto，动物正脸用 LivePortrait 动物网络。EchoMimicV2/V3、Wav2Lip 只做过离线对照；MuseTalk 未评估 |
+| 数字人引擎 | LiteAvatar（默认）/ FlashHead Lite（单图，当前在用） | 相册整图默认 Ditto，动物正脸用 LivePortrait 动物网络。EchoMimicV2/V3、Wav2Lip 只做过离线对照；MuseTalk 1.5、FlashHead Pro、IMTalker、Avatar Forcing 只做过离线流式对比（[模型调研](docs/benchmarks/model-survey-2026-12.md)） |
 | 动作与手势 | [MediaPipe](https://github.com/google-ai-edge/mediapipe) | 本地运行；动作事件需时间窗口判断 |
 | 语音 | SileroVAD + SenseVoice（运行于 OAC 内）/ Edge TTS（在线） | Edge TTS 为非官方接口；CosyVoice 等自托管 TTS 未接入 |
 | 对话 LLM | 本地 vLLM + Qwen3-32B-AWQ（当前）/ Codex CLI（原型）/ OpenAI 兼容云 API / mock | 编排器统一路由，见 [ADR-0006](docs/decisions/0006-mock-providers.md)、[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md) |
@@ -68,6 +72,7 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
   - `DA_LLM_GPU`：可选本地 vLLM，默认 GPU 1。
 - **当前单机配置**：vLLM + Qwen3-32B-AWQ 在 GPU 0（实测约 28 GB），OAC（FlashHead Lite + Ditto）在 GPU 1（[部署指南](docs/deployment.md#本地-llmvllm已在线上使用)）。
 - 显存和吞吐必须逐引擎实测。双卡显存**不会自动合并为 64GB**。
+- 当前主机主板（ASUS PRIME Z790-P WIFI）只有一条 CPU 直连的 PCIe 5.0 x16 插槽，GPU1 走芯片组 PCIe 4.0 x4，两卡之间也不支持 P2P。本机不适合序列并行、张量并行等逐层通信的多卡推理；一个模型要用两张卡时，应按组件拆分（[主板与 PCIe 拓扑](docs/benchmarks/p0-environment.md#主板与-pcie-拓扑2026-12-17)）。
 
 ## 部署前置条件（Ubuntu）
 
@@ -234,6 +239,7 @@ npm run electron:dev -w apps/desktop
 - [x] 单图形象 PoC：FlashHead Lite 在单张 RTX 5090 上完成 WebRTC 语音对话和打断测试，支持通过服务端配置换图（[部署指南](docs/deployment.md)、[实测](docs/benchmarks/container-stack.md#flashhead-lite-单图形象)）
 - [x] 桌面电子相册：本地保存、全屏显示和定时换图。选择已授权的人物照片后可使用 FlashHead Lite 发起会话，每张照片可设音色、语速与音高（[客户端说明](apps/desktop/README.md#电子相册)）
 - [x] 相册照片整图渲染：Ditto（默认）移动原照片像素，动物正脸改由 LivePortrait 动物网络渲染；也可按照片改选「画作口型」，可附加分层头肩动作（[部署指南](docs/deployment.md#flashhead-lite可选)、[实测](docs/benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)）
+- [x] Realita 实时体验模式：单路 384×576 每 0.71 s 块耗时约 0.59 s（VAE 拆到 GPU1），回复开口 1.4–2.1 s，支持按钮与语音动作指令；需独占 GPU0（[说明与实测](docs/realita-live.md)）
 - [ ] 生产化：TURN 跨网络、多会话压测、监控告警、镜像仓库与 CI 构建
 
 开发代理请先阅读 [AGENTS.md](AGENTS.md)。

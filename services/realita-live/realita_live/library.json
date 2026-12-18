@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "global": [
+    "subject_definitions:",
+    "<Picture 1> serves as the visual and shot-planning reference for [Shot 1], establishing the framing, subject placement, background, lighting and image style of the target video; it is not a literal video frame.",
+    "<Subject 1> is defined as the main person in <Picture 1>, with the same face, age, hairstyle, clothing and accessories.",
+    "<Audio 1> is the complete source audio reused 1:1 as the target video's complete final audio track; it is a person speaking Mandarin Chinese in a calm voice.",
+    "",
+    "summary:",
+    "[reference generation + audio reuse] <Subject 1> faces the viewer and speaks in the fixed composition of <Picture 1>, keeping the look of the original image, with <Picture 1> directing visual staging and composition while maintaining the unchanged 1:1 playback of <Audio 1>.",
+    "",
+    "retention_analysis:",
+    "<Picture 1> (shot-planning reference for [Shot 1]): fully_preserved - framing, subject placement, background, lighting and the image style, whether photograph or painting, remain consistent; it is not a literal frame.",
+    "<Subject 1> (appears in [Shot 1]): fully_preserved - facial identity, age, face shape, eyes, nose, mouth, hair, clothing and accessories remain consistent with <Picture 1>.",
+    "<Audio 1>: fully_copy - the entire source signal, including its layers, order, and timing, is the complete unchanged final track, with no sound added, removed, replaced, or redesigned.",
+    "",
+    "detailed_description:",
+    "[Shot 1] Static Shot. The camera stays locked on the composition of <Picture 1>. <Subject 1> faces the viewer with a calm, natural expression, keeping the original look, colors and texture of the image.",
+    "",
+    "overall_soundscape:",
+    "The complete synchronized target soundtrack is kept unchanged as the final audio track, preserving the entire original signal with no added, removed, or redesigned sound.",
+    "",
+    "non_diegetic_music:",
+    "N/A"
+  ],
+  "base": "[Shot 1] A static shot frames <Subject 1> as in <Picture 1>. Keeping the original facial expression of <Picture 1> and a calm gaze toward the viewer, with small, restrained mouth movements and subtle head motion, <Subject 1> (S1) speaks in the voice of the reused source speech, with lip movement following the reused source speech.",
+  "speech_clause": "while <Subject 1> (S1) speaks in the voice of the reused source speech, with lip movement following the reused source speech.",
+  "motions": [
+    {
+      "id": "raise_hand",
+      "label": "抬手",
+      "keywords": [
+        "抬手",
+        "举手",
+        "抬起手",
+        "举起手",
+        "手抬起来",
+        "手举起来"
+      ],
+      "chunks": 6,
+      "action": "<Subject 1> lifts the right hand up to shoulder height with the open palm facing the viewer and holds it there, keeping the original expression,"
+    },
+    {
+      "id": "wave",
+      "label": "挥手",
+      "keywords": [
+        "挥手",
+        "挥挥手",
+        "招手",
+        "招招手",
+        "打个招呼"
+      ],
+      "chunks": 6,
+      "action": "<Subject 1> raises the right hand beside the face and waves it gently from side to side toward the viewer in a greeting,"
+    },
+    {
+      "id": "blink",
+      "label": "眨眼",
+      "keywords": [
+        "眨眼",
+        "眨眨眼",
+        "眨一下眼",
+        "眨下眼"
+      ],
+      "chunks": 4,
+      "action": "<Subject 1> slowly closes and opens the eyes twice in deliberate blinks, keeping the original expression,"
+    },
+    {
+      "id": "smile",
+      "label": "微笑",
+      "keywords": [
+        "微笑",
+        "笑一笑",
+        "笑一个",
+        "笑一下"
+      ],
+      "chunks": 6,
+      "action": "<Subject 1> breaks into a warm, gentle closed-lip smile and keeps smiling softly,"
+    },
+    {
+      "id": "nod",
+      "label": "点头",
+      "keywords": [
+        "点头",
+        "点点头",
+        "点个头",
+        "点一下头"
+      ],
+      "chunks": 4,
+      "action": "<Subject 1> clearly nods the head up and down twice in agreement,"
+    },
+    {
+      "id": "shake_head",
+      "label": "摇头",
+      "keywords": [
+        "摇头",
+        "摇摇头",
+        "摇一下头"
+      ],
+      "chunks": 4,
+      "action": "<Subject 1> slowly shakes the head from side to side twice,"
+    },
+    {
+      "id": "look_left",
+      "label": "向左看",
+      "keywords": [
+        "向左看",
+        "往左看",
+        "看左边",
+        "看向左边"
+      ],
+      "chunks": 5,
+      "action": "<Subject 1> turns the head and eyes to look toward the left side of the frame and holds the gaze there,"
+    },
+    {
+      "id": "look_right",
+      "label": "向右看",
+      "keywords": [
+        "向右看",
+        "往右看",
+        "看右边",
+        "看向右边"
+      ],
+      "chunks": 5,
+      "action": "<Subject 1> turns the head and eyes to look toward the right side of the frame and holds the gaze there,"
+    },
+    {
+      "id": "tilt_head",
+      "label": "歪头",
+      "keywords": [
+        "歪头",
+        "歪歪头",
+        "歪一下头"
+      ],
+      "chunks": 5,
+      "action": "<Subject 1> tilts the head slightly to one side with a curious look,"
+    },
+    {
+      "id": "hand_on_chest",
+      "label": "手放胸口",
+      "keywords": [
+        "手放胸口",
+        "手放在胸口",
+        "捂胸口",
+        "手放胸前"
+      ],
+      "chunks": 6,
+      "action": "<Subject 1> places the right hand flat on the chest and keeps it there,"
+    }
+  ]
+}

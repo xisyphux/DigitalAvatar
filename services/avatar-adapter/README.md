@@ -17,6 +17,7 @@ OpenAvatarChat（OAC）适配层：不修改上游源码，通过配置模板与
 | `oac_handlers/da_bridge/flashhead_portrait_framing.py`、`portrait_subject.py` | 上传照片的自动取景、整图 / 场景映射，以及人 / 动物 / 回退的主体判定 |
 | `oac_handlers/da_bridge/ditto_portrait.py`、`ditto_processor.py`、`ditto_animals.py` | Ditto 整图渲染（按光流移动原图像素）与 LivePortrait 动物网络，以固定帧率接入 FlashHead 回调 |
 | `oac_handlers/da_bridge/painting_portrait.py`、`painting_processor.py`、`painting_layers.py` | 画作口型（CPU，局部嘴眼动画）与分层头肩动作的图层准备 |
+| `oac_handlers/da_bridge/realita_portrait.py`、`realita_processor.py`、`realita_client.py` | Realita 实时体验模式：照片放入固定比例画布，按 0.708 s 块把 TTS 音频送给 `services/realita-live` 并把 24 fps 画面配音频输出到 25 fps；`/internal/v1/sessions/{webrtc_id}/motion` 接收动作指令（[说明](../../docs/realita-live.md)） |
 | `oac_handlers/da_bridge/client_handler_rtc_server_ice.py` | 为服务端 aiortc peer 显式指定 ICE 服务器的 RtcClient，避免不可达 STUN 带来的 5 s 信令等待（[时延分析](../../docs/benchmarks/latency-analysis.md)）；H.264 码率滞回，避免编码器频繁重建（`video_bitrate_hysteresis`）；libx264 改用 veryfast / Constrained High 并标注 BT.709（`video_encoder_quality`，[画面清晰度与色彩](../../docs/benchmarks/container-stack.md#通话画面清晰度与色彩2026-11-23)） |
 | `bench/rtc_bench.py` | 端到端基准客户端（[P1 报告](../../docs/benchmarks/p1-liteavatar-baseline.md)） |
 | `bench/gen_wordless_clip.py` | 生成确定性的无词元音 WAV：Silero 判为语音但 SenseVoice 不返回文字，用来在线上复测空 ASR 恢复（[语音多轮 §8](../../docs/benchmarks/voice-multiturn.md)）。需要 OAC venv 的 numpy/scipy |

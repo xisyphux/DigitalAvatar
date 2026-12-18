@@ -27,6 +27,7 @@ from da_orchestrator.auth import Authenticator, AuthError
 from da_orchestrator.config import Settings
 from da_orchestrator.fusion import build_context_message, clock_text, needs_vision
 from da_orchestrator.metrics import Metrics
+from da_orchestrator.motions import MotionRouter
 from da_orchestrator.providers import LLMProvider, ProviderError, VLMProvider
 from da_orchestrator.session import Session, SessionManager, Turn
 
@@ -63,7 +64,8 @@ def _replace_text(message: dict[str, Any], text: str) -> dict[str, Any]:
 
 class LLMProxy:
     def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator, metrics: Metrics,
-                 llm: LLMProvider, vlm: VLMProvider) -> None:
+                 llm: LLMProvider, vlm: VLMProvider, motions: MotionRouter | None = None) -> None:
+        self.motions = motions
         self.settings = settings
         self.manager = manager
         self.auth = auth
@@ -110,12 +112,23 @@ class LLMProxy:
             vision_note, unavailable = await self._vision_lookup(session, turn, user_text)
             used_vision = vision_note is not None
 
+        motion_note = await self._voice_motion(session, user_text)
         summary = session.perception.summary() if session is not None else ""
         clock = clock_text(datetime.now(self._zone)) if self._zone is not None else None
         context = build_context_message(summary, vision_note=vision_note, vision_unavailable_reason=unavailable,
                                         clock=clock)
-        extra = [{"role": "system", "content": context}] if context else []
+        extra = [{"role": "system", "content": note} for note in (context, motion_note) if note]
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
+
+    async def _voice_motion(self, session: Session | None, user_text: str) -> str | None:
+        """Play a preset motion the user asked for ("把手抬起来") and tell the LLM it is happening."""
+        if self.motions is None or session is None or not user_text:
+            return None
+        motion = self.motions.match(session, user_text)
+        if motion is None or not await self.motions.apply(session, motion.id, "voice"):
+            return None
+        return (f"[动作指令] 用户请你做“{motion.label}”这个动作，你的形象已经在做了。"
+                "请用一句简短自然的话回应，不要解释技术细节。")
 
     async def _vision_lookup(self, session: Session, turn: Turn | None,
                              question: str) -> tuple[str | None, str | None]:

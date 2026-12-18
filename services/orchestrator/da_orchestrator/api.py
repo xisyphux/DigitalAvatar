@@ -14,6 +14,7 @@ from da_avatar_adapter.signaling import (
     VOICE_PATTERN,
     VOICE_PITCH_PATTERN,
     VOICE_RATE_PATTERN,
+    AvatarMotion,
     AvatarPortrait,
     PortraitFraming,
     PortraitLayout,
@@ -227,6 +228,13 @@ class Api:
                                                                                 session.avatar_portrait)
                         else:
                             result = await self.signaling.forward(webrtc_id, parsed)
+                        session.avatar_webrtc_id = webrtc_id
+                        motions: list[AvatarMotion] = result.pop("avatar_motions", None) or []
+                        session.avatar_motions = {motion.id: motion for motion in motions}
+                        if motions:
+                            # Keywords stay here (speech commands); the client only needs ids and labels.
+                            result["avatar_motions"] = [{"id": motion.id, "label": motion.label}
+                                                        for motion in motions]
                 else:
                     result = await self.signaling.forward(webrtc_id, parsed)
             except AvatarEngineError as exc:

@@ -59,9 +59,32 @@ const PORTRAIT_ERRORS: Record<string, string> = {
   WHOLE_SCENE_UNAVAILABLE: "服务器版本暂不支持整图渲染，请更新服务端",
 };
 
+/** A preset motion the whole-photo renderer (Realita) plays on request. */
+export interface AvatarMotionOption {
+  id: string;
+  label: string;
+}
+
 interface PortraitMetadata {
   overlay: PortraitOverlay | WholePortraitOverlay | null | undefined;
   renderer: PortraitRenderer | undefined;
+  motions?: AvatarMotionOption[];
+}
+
+const MOTION_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+export function parseAvatarMotions(value: unknown): AvatarMotionOption[] {
+  if (!Array.isArray(value)) return [];
+  const motions: AvatarMotionOption[] = [];
+  for (const item of value.slice(0, 32)) {
+    if (typeof item !== "object" || item === null) continue;
+    const { id, label } = item as Record<string, unknown>;
+    if (typeof id === "string" && MOTION_ID_RE.test(id) && typeof label === "string" && label.length > 0 &&
+        label.length <= 16 && !motions.some((motion) => motion.id === id)) {
+      motions.push({ id, label });
+    }
+  }
+  return motions;
 }
 
 type PortraitMetadataListener = (portrait: PortraitMetadata) => void;
@@ -96,7 +119,11 @@ export function parseOfferAnswer(status: number, body: string, onPortrait?: Port
   if (typeof record.sdp !== "string" || !record.sdp) throw new AvatarSignalingError("数字人信令缺少 SDP 应答", status);
   const name = record.portrait_renderer;
   if (name === "whole_scene") {
-    onPortrait?.({ renderer: name, overlay: parseWholePortraitOverlay(record.portrait_overlay) });
+    onPortrait?.({
+      renderer: name,
+      overlay: parseWholePortraitOverlay(record.portrait_overlay),
+      motions: parseAvatarMotions(record.avatar_motions),
+    });
   } else {
     onPortrait?.({
       overlay: parsePortraitOverlay(record.portrait_overlay),

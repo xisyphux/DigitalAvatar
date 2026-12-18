@@ -226,12 +226,15 @@ it.each([
   const answer = { type: "answer", sdp: "answer-sdp" };
   const offers: string[] = [];
   const firstOverlay = renderer === "whole_scene" ? wholeScene : renderer === "painting" ? paintingScene : validScene;
+  // Only a whole-photo answer offers preset motions (Realita); other renderers ignore the field.
+  const motions = [{ id: "raise_hand", label: "抬手" }];
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
     if (path === offerUrl) {
       offers.push(JSON.parse(String(init?.body)).webrtc_id);
       return offers.length === 1
-        ? Response.json({ ...answer, portrait_overlay: firstOverlay, portrait_renderer: renderer }) : secondOffer.promise;
+        ? Response.json({ ...answer, portrait_overlay: firstOverlay, portrait_renderer: renderer, avatar_motions: motions })
+        : secondOffer.promise;
     }
     if (path === "/v1/sessions") return Response.json({
       session_id: "sess_fixture",
@@ -257,12 +260,16 @@ it.each([
     expect(rectanglesAtAnswer).toEqual([firstOverlay]);
     expect(renderersAtAnswer).toEqual([renderer]);
     expect(session.getSnapshot().remoteStream?.getTracks()).toEqual([track]);
+    expect(session.getSnapshot().avatarMotions).toEqual(renderer === "whole_scene" ? motions : []);
+    expect(session.requestMotion("dance")).toBe(false);
 
     connections[0]!.connectionState = "failed";
     connections[0]!.onconnectionstatechange?.();
     await vi.advanceTimersByTimeAsync(1000);
     expect(offers).toEqual(["sess_fixture", expect.stringMatching(/^sess_fixture-[a-z0-9]+$/i)]);
-    expect(session.getSnapshot()).toMatchObject({ remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined });
+    expect(session.getSnapshot()).toMatchObject({
+      remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, avatarMotions: [],
+    });
     connections[0]!.ontrack?.({ track });
     expect(session.getSnapshot().remoteStream).toBeNull();
 

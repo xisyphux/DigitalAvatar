@@ -31,6 +31,8 @@ _PORTRAIT_SIDE = 1024
 _FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG"}
 _RTC_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _PORTRAIT_PATH = "/internal/v1/portraits/{webrtc_id}"
+_MOTION_PATH = "/internal/v1/sessions/{webrtc_id}/motion"
+_MOTION_ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _VOICE_PREVIEW_PATH = "/internal/v1/tts/preview"
 Portrait = TypeVar("Portrait")
 
@@ -169,7 +171,9 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
                          ] | None = None,
                          parse_voice: Callable[[str | None, str | None, str | None], Any] | None = None,
                          stage_voice: Callable[[str, Any, Portrait | None], None] | None = None,
-                         preview_voice: Callable[[Any], bytes] | None = None) -> None:
+                         preview_voice: Callable[[Any], bytes] | None = None,
+                         whole_scene_motions: Callable[[], list[dict[str, Any]] | None] | None = None,
+                         request_motion: Callable[[str, str], bool] | None = None) -> None:
     if not token:
         raise ValueError("DA_INTERNAL_LLM_KEY is required for session portraits")
     authorization = f"Bearer {token}".encode()
@@ -299,10 +303,31 @@ def mount_portrait_routes(app: FastAPI, token: str, *, store: PendingPortraits[P
             actual_renderer = "painting_layers" if has_layers else "painting"
             return JSONResponse({"portrait_overlay": overlay, "portrait_renderer": actual_renderer})
         if layout == "whole_scene":
-            return JSONResponse({"portrait_overlay": overlay, "portrait_renderer": "whole_scene"})
+            body: dict[str, Any] = {"portrait_overlay": overlay, "portrait_renderer": "whole_scene"}
+            motions = None
+            if prepared is not None and whole_scene_motions is not None:
+                motions = await run_in_threadpool(whole_scene_motions)
+            if motions:
+                body["avatar_motions"] = motions
+            return JSONResponse(body)
         if layout in {"overlay", "scene"}:
             return JSONResponse({"portrait_overlay": overlay})
         return Response(status_code=204)
+
+    if request_motion is not None:
+        @app.post(_MOTION_PATH, status_code=202, include_in_schema=False)
+        async def post_motion(webrtc_id: str, request: Request) -> Response:
+            authorize(request, webrtc_id)
+            try:
+                body = await request.json()
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="expected a JSON body") from exc
+            motion = body.get("motion") if isinstance(body, dict) else None
+            if not isinstance(motion, str) or _MOTION_ID.fullmatch(motion) is None:
+                raise HTTPException(status_code=422, detail="invalid motion id")
+            if not await run_in_threadpool(request_motion, webrtc_id, motion):
+                raise HTTPException(status_code=404, detail="no live session accepts motions")
+            return Response(status_code=202)
 
     @app.delete(_PORTRAIT_PATH, status_code=204, include_in_schema=False)
     async def delete_portrait(webrtc_id: str, request: Request) -> Response:

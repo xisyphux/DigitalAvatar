@@ -143,6 +143,11 @@ export interface InterruptPayload {
 
 export type AckPayload = Record<string, never>;
 
+/** Since 1.1. `motion` is one of the `avatar_motions` ids returned with the avatar SDP answer. */
+export interface AvatarMotionPayload {
+  motion: string;
+}
+
 // --------------------------------------------------------------------------- server -> client payloads
 
 export interface SessionLimits {
@@ -189,6 +194,14 @@ export interface TriggerPayload {
   expires_at_ms: number;
 }
 
+export interface AvatarMotionStatePayload {
+  motion: string;
+  accepted: boolean;
+  origin: "client" | "voice";
+  reason?: string;
+  ref_event_id?: string | null;
+}
+
 export interface InterruptAckPayload {
   cancelled_turns: number;
   epoch: number;
@@ -230,6 +243,7 @@ export type PerceptionPose = Event<"perception.pose", PosePayload>;
 export type PerceptionPresence = Event<"perception.presence", PresencePayload>;
 export type VisionFrame = Event<"vision.frame", FramePayload>;
 export type ControlInterrupt = Event<"control.interrupt", InterruptPayload>;
+export type AvatarMotion = Event<"avatar.motion", AvatarMotionPayload>;
 
 export type SessionWelcome = Event<"session.welcome", WelcomePayload>;
 export type SessionPong = Event<"session.pong", PongPayload>;
@@ -239,6 +253,7 @@ export type AvatarTrigger = Event<"avatar.trigger", TriggerPayload>;
 export type ControlInterruptAck = Event<"control.interrupt_ack", InterruptAckPayload>;
 export type AssistantTurn = Event<"assistant.turn", TurnPayload>;
 export type FusionState = Event<"fusion.state", FusionStatePayload>;
+export type AvatarMotionState = Event<"avatar.motion_state", AvatarMotionStatePayload>;
 export type ErrorEvent = Event<"error", ErrorPayload>;
 export type SessionClosing = Event<"session.closing", ClosingPayload>;
 
@@ -251,7 +266,8 @@ export type ClientEvent =
   | PerceptionPose
   | PerceptionPresence
   | VisionFrame
-  | ControlInterrupt;
+  | ControlInterrupt
+  | AvatarMotion;
 
 export type ServerEvent =
   | SessionWelcome
@@ -263,6 +279,7 @@ export type ServerEvent =
   | ControlInterruptAck
   | AssistantTurn
   | FusionState
+  | AvatarMotionState
   | ErrorEvent
   | SessionClosing;
 
@@ -276,6 +293,7 @@ export const CLIENT_EVENT_TYPES = [
   "perception.presence",
   "vision.frame",
   "control.interrupt",
+  "avatar.motion",
 ] as const satisfies readonly ClientEvent["type"][];
 
 export const SERVER_EVENT_TYPES = [
@@ -288,6 +306,7 @@ export const SERVER_EVENT_TYPES = [
   "control.interrupt_ack",
   "assistant.turn",
   "fusion.state",
+  "avatar.motion_state",
   "error",
   "session.closing",
 ] as const satisfies readonly ServerEvent["type"][];

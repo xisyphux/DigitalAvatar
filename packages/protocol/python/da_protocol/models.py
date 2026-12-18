@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
 
@@ -31,6 +31,8 @@ TRIGGER_TOKEN_RE = re.compile(rf"{TRIGGER_TOKEN_PREFIX}([0-9a-f]{{12}})")
 MAX_FRAME_BASE64_CHARS = 700_000  # ~512 KiB of binary JPEG/WebP
 
 Identifier = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
+# Preset avatar motion id, e.g. ``raise_hand`` (the avatar engine publishes the available set per session).
+MotionId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
 Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
 EpochMs = Annotated[int, Field(ge=0)]
 
@@ -193,6 +195,10 @@ class AckPayload(_Model):
     pass
 
 
+class AvatarMotionPayload(_Model):
+    motion: MotionId = Field(description="One of the avatar_motions ids returned with the avatar SDP answer.")
+
+
 # --------------------------------------------------------------------------- server -> client payloads
 
 
@@ -259,6 +265,14 @@ class FusionStatePayload(_Model):
     present: bool | None = None
 
 
+class AvatarMotionStatePayload(_Model):
+    motion: MotionId
+    accepted: bool = Field(description="The avatar engine queued the motion for its next rendered chunk.")
+    origin: Literal["client", "voice"] = Field(description="Requested by the client UI or recognised in speech.")
+    reason: Annotated[str, Field(max_length=128)] = ""
+    ref_event_id: Identifier | None = None
+
+
 class ErrorPayload(_Model):
     code: ErrorCode
     message: Annotated[str, Field(max_length=512)]
@@ -317,6 +331,13 @@ class ControlInterrupt(EventBase):
     payload: InterruptPayload
 
 
+class AvatarMotion(EventBase):
+    """Since 1.1: ask the avatar to play a preset motion (whole-photo Realita sessions)."""
+
+    type: Literal["avatar.motion"] = "avatar.motion"
+    payload: AvatarMotionPayload
+
+
 class SessionWelcome(EventBase):
     type: Literal["session.welcome"] = "session.welcome"
     payload: WelcomePayload
@@ -357,6 +378,13 @@ class FusionState(EventBase):
     payload: FusionStatePayload
 
 
+class AvatarMotionState(EventBase):
+    """Since 1.1: outcome of a motion request, including motions recognised in the user's speech."""
+
+    type: Literal["avatar.motion_state"] = "avatar.motion_state"
+    payload: AvatarMotionStatePayload
+
+
 class ErrorEvent(EventBase):
     type: Literal["error"] = "error"
     payload: ErrorPayload
@@ -376,7 +404,8 @@ ClientEvent = Annotated[
     | PerceptionPose
     | PerceptionPresence
     | VisionFrame
-    | ControlInterrupt,
+    | ControlInterrupt
+    | AvatarMotion,
     Field(discriminator="type"),
 ]
 
@@ -390,6 +419,7 @@ ServerEvent = Annotated[
     | ControlInterruptAck
     | AssistantTurn
     | FusionState
+    | AvatarMotionState
     | ErrorEvent
     | SessionClosing,
     Field(discriminator="type"),
@@ -407,6 +437,7 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         PerceptionPresence,
         VisionFrame,
         ControlInterrupt,
+        AvatarMotion,
     )
 )
 SERVER_EVENT_TYPES: frozenset[str] = frozenset(
@@ -421,6 +452,7 @@ SERVER_EVENT_TYPES: frozenset[str] = frozenset(
         ControlInterruptAck,
         AssistantTurn,
         FusionState,
+        AvatarMotionState,
         ErrorEvent,
         SessionClosing,
     )

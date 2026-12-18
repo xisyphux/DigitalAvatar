@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.1",
+  "type": "avatar.motion",
+  "event_id": "evt-avatar-motion-13",
+  "session_id": "sess-example",
+  "seq": 13,
+  "timestamp_ms": 1730000000013,
+  "source": "desktop-client",
+  "payload": {
+    "motion": "Raise Hand!"
+  }
+}

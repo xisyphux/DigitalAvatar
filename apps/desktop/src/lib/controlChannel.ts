@@ -544,6 +544,7 @@ export class ControlChannel {
       case "perception.gesture":
       case "perception.pose":
       case "perception.presence":
+      case "avatar.motion":
         return Math.max(0, this._limits.stale_event_ms - 500);
       case "vision.frame":
         return DEFAULT_FRAME_TTL_MS;

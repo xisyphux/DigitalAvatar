@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -64,6 +64,7 @@
 | `perception.presence` | `present`、`people_count` | 融合 |
 | `vision.frame` | `request_id?`、`mime`（jpeg/webp）、`width/height ≤ 1920`、`captured_at_ms`、`data_b64`（≤ ~512 KiB） | 需授权、限速；仅内存短暂缓存 |
 | `control.interrupt` | `reason`（`user_button`/`barge_in`/`gesture`） | 取消进行中的 LLM 轮次，回 `control.interrupt_ack` |
+| `avatar.motion`（1.1） | `motion`（`avatar_motions` 中的 id，`^[a-z][a-z0-9_]{0,31}$`） | 转给 OAC 播放预设动作，回 `avatar.motion_state` |
 
 ### 服务端 → 客户端
 
@@ -77,6 +78,7 @@
 | `control.interrupt_ack` | `cancelled_turns`、`epoch` |
 | `assistant.turn` | `turn_id`、`phase`（started/vision_lookup/first_token/completed/cancelled/failed）、`elapsed_ms`、`used_vision` |
 | `fusion.state` | 感知融合摘要（UI 展示） |
+| `avatar.motion_state`（1.1） | `motion`、`accepted`、`origin`（`client` 按钮 / `voice` 语音识别）、`reason`、`ref_event_id?`。同一会话两次动作至少间隔 1.5 s |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
 
@@ -145,6 +147,8 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 **照片声音。** `voice` 是 Edge TTS 音色名，`rate` 为 `-50%`…`+100%` 的有符号百分比，`pitch` 为 `-50Hz`…`+50Hz` 的有符号赫兹值。编排器只校验格式（不合格返回 422 `INVALID_VOICE`），并随每次照片暂存转发给 OAC。OAC 按 [`session_voices.py`](../../services/avatar-adapter/oac_handlers/da_bridge/session_voices.py) 中的白名单和范围再次校验。照片注册成功后，OAC 为同一 `webrtc_id` 暂存声音，TTS 处理器在该会话建立时一次性领取。省略的字段沿用服务端 `DA_TTS_*` 配置；省略 `voice` 且照片被识别为动物时，改用 TTS 配置的 `animal_voice`（默认 `zh-CN-XiaoyiNeural`）。旧版 OAC 忽略这些参数并使用默认声音。没有照片的会话始终使用默认声音。
 
 试听接口经编排器转发到 OAC 内部的 `POST /internal/v1/tts/preview`（仅本机回环且需内部令牌），只合成固定示例句。OAC 按声音组合缓存最近 32 段音频，未命中缓存的合成至少间隔 0.3 秒，过于频繁时返回 429 `VOICE_PREVIEW_BUSY`。引擎未启用时返回 409 `VOICE_PREVIEW_UNAVAILABLE`，合成失败返回 502 `VOICE_PREVIEW_UNREACHABLE`。
+
+**整图动作（1.1，`DA_WHOLE_SCENE_RENDERER=realita`）。** Realita 整图会话的内部注册应答和 SDP 应答可附带 `avatar_motions`。OAC 从 Realita 服务读取预设，内部应答每项为 `{id, label, keywords}`。编排器保留 `keywords` 用于语音指令，只把 `[{id, label}]`（最多 32 项）转给客户端。服务未就绪时省略该字段，客户端不显示动作按钮。客户端发送 `avatar.motion`，编排器调用 OAC 内部的 `POST /internal/v1/sessions/{webrtc_id}/motion`（本机回环、内部令牌，请求体 `{"motion": id}`，202 已排队，404 无可用会话，422 id 无效）。用户语音中出现关键词（如“把手抬起来”“眨眨眼”，前 3 个字内有“别/不要/不用”等否定词时忽略）时，编排器在调用 LLM 前同样转发，并在提示中告诉 LLM 动作已在进行。动作从下一个 0.71 s 渲染块开始，详见 [Realita 实时体验模式](../realita-live.md)。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 

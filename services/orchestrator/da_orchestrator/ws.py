@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 from da_orchestrator.auth import Authenticator, AuthError
 from da_orchestrator.config import Settings
 from da_orchestrator.metrics import Metrics
+from da_orchestrator.motions import MotionRouter
 from da_orchestrator.session import Connection, Session, SessionManager, new_id, now_ms
 
 log = logging.getLogger(__name__)
@@ -26,11 +27,12 @@ HELLO_TIMEOUT_S = 10.0
 
 class ControlChannel:
     def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator,
-                 metrics: Metrics) -> None:
+                 metrics: Metrics, motions: MotionRouter | None = None) -> None:
         self.settings = settings
         self.manager = manager
         self.auth = auth
         self.metrics = metrics
+        self.motions = motions
 
     # ------------------------------------------------------------------ connection lifecycle
 
@@ -291,6 +293,18 @@ class ControlChannel:
         await session.emit(m.ControlInterruptAck, m.InterruptAckPayload(cancelled_turns=cancelled,
                                                                         epoch=session.epoch))
         self.metrics.observe("interrupt_ack_ms", (time.perf_counter() - started) * 1000)
+
+    async def _on_avatar_motion(self, session: Session, event: m.AvatarMotion) -> None:
+        if session.is_stale(event.timestamp_ms):
+            self.metrics.inc("perception_stale_dropped_total", type=event.type)
+            return
+        if self.motions is None:
+            await session.emit(m.AvatarMotionState, m.AvatarMotionStatePayload(
+                motion=event.payload.motion, accepted=False, origin="client", reason="motions are not available",
+                ref_event_id=event.event_id,
+            ))
+            return
+        await self.motions.apply(session, event.payload.motion, "client", ref_event_id=event.event_id)
 
     # ------------------------------------------------------------------ fusion side effects
 

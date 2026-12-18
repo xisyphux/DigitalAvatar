@@ -87,6 +87,23 @@ PY
       whole_scene="${DA_WHOLE_SCENE_RENDERER:-ditto}"
       render_args=(--avatar-engine flashhead-lite --avatar-image /opt/da/portrait/condition.png
                    --whole-scene-renderer "$whole_scene")
+      if [[ "$whole_scene" == realita ]]; then
+        : "${DA_REALITA_ROOT:?DA_WHOLE_SCENE_RENDERER=realita needs DA_REALITA_ROOT (docs/realita-live.md)}"
+        for f in LightX2V/lightx2v/infer.py base/tokenizer fp8/realita_dit_fp8.safetensors \
+                 fp8/realita_text_encoder_fp8.safetensors fp8/realita_video_vae_fp8.safetensors \
+                 compact-original verified-adaln-cache runtime-extras; do
+          [[ -e "$DA_REALITA_ROOT/$f" ]] || { echo "missing $DA_REALITA_ROOT/$f (docs/realita-live.md)" >&2; exit 1; }
+        done
+        if [[ ",${COMPOSE_PROFILES:-}," == *",local-llm,"* && "${DA_LLM_GPU:-1}" == "${DA_REALITA_GPU:-0}" ]]; then
+          echo "Realita needs all of GPU ${DA_REALITA_GPU:-0}; remove local-llm from COMPOSE_PROFILES" \
+               "(and use another DA_LLM_PROVIDER) or move one of them" >&2
+          exit 1
+        fi
+        export DA_REALITA_CACHE="${DA_REALITA_CACHE:-$HOME/.cache/da-realita}"
+        mkdir -p "$DA_REALITA_CACHE"
+        global+=(--profile realita)
+        render_args+=(--realita-port "${DA_REALITA_PORT:-8390}" --realita-pixels "${DA_REALITA_PIXELS:-221184}")
+      fi
       if [[ "$whole_scene" == ditto ]]; then
         setup_script="$setup_script and scripts/oac_setup_ditto.sh"
         weights+=("$OAC/models/ditto-talkinghead/ditto_pytorch/models/decoder.pth"

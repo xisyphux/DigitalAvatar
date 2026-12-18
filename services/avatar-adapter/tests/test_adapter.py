@@ -88,6 +88,22 @@ def test_cli_render_selects_ditto_whole_scene_renderer(tmp_path: Path) -> None:
                                               whole_scene_renderer="echomimic"))
 
 
+def test_cli_render_points_realita_sessions_at_the_live_service(tmp_path: Path) -> None:
+    out = tmp_path / "oac.yaml"
+    assert cli_main([
+        "render-config", "-o", str(out), "--avatar-engine", "flashhead-lite",
+        "--avatar-image", "/opt/da/portrait/condition.png", "--whole-scene-renderer", "realita",
+        "--realita-port", "8391", "--realita-pixels", "180224",
+    ]) == 0
+    handlers = yaml.safe_load(out.read_text(encoding="utf-8"))["default"]["chat_engine"]["handler_configs"]
+    flashhead = handlers["FlashHead"]
+    assert (flashhead["whole_scene_renderer"], flashhead["realita_port"], flashhead["realita_pixels"]) == (
+        "realita", 8391, 180224)
+    with pytest.raises(ConfigRenderError, match="realita_pixels"):
+        render(load_template(), RenderOptions(avatar_engine="flashhead-lite", avatar_image="p.png",
+                                              whole_scene_renderer="realita", realita_pixels=1024))
+
+
 @pytest.mark.parametrize("options", [
     RenderOptions(avatar_engine="flashhead-lite"),
     RenderOptions(avatar_engine="flashhead-lite", avatar_image="photo.png", use_gpu=False),

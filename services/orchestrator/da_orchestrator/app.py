@@ -17,6 +17,7 @@ from da_orchestrator.auth import Authenticator
 from da_orchestrator.config import Settings
 from da_orchestrator.llm_proxy import LLMProxy
 from da_orchestrator.metrics import Metrics
+from da_orchestrator.motions import MotionRouter
 from da_orchestrator.providers import LLMProvider, VLMProvider, build_llm, build_vlm
 from da_orchestrator.session import SessionManager
 from da_orchestrator.ws import ControlChannel
@@ -48,9 +49,10 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
         settings.oac_base_url, verify_tls=settings.oac_verify_tls, timeout_s=settings.oac_request_timeout_s,
         internal_key=settings.internal_llm_key.get_secret_value(),
     )
-    control = ControlChannel(settings, manager, auth, metrics)
+    motions = MotionRouter(signaling, metrics)
+    control = ControlChannel(settings, manager, auth, metrics, motions)
     api = Api(settings, manager, auth, metrics, control, signaling)
-    proxy = LLMProxy(settings, manager, auth, metrics, llm, vlm)
+    proxy = LLMProxy(settings, manager, auth, metrics, llm, vlm, motions)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

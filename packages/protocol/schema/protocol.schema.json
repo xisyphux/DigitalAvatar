@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://digital-avatar.local/schema/protocol.schema.json",
   "title": "DigitalAvatar control protocol",
-  "x-schema-version": "1.0",
+  "x-schema-version": "1.1",
   "x-trigger-token-prefix": "DATRIGGER",
   "x-roots": [
     "ClientEvent",
@@ -20,7 +20,7 @@
     "AssistantTurn": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -132,10 +132,224 @@
       "title": "AvatarConnection",
       "type": "object"
     },
+    "AvatarMotion": {
+      "description": "Since 1.1: ask the avatar to play a preset motion (whole-photo Realita sessions).",
+      "properties": {
+        "schema_version": {
+          "default": "1.1",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "avatar.motion",
+          "default": "avatar.motion",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/AvatarMotionPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "AvatarMotion",
+      "type": "object"
+    },
+    "AvatarMotionPayload": {
+      "properties": {
+        "motion": {
+          "description": "One of the avatar_motions ids returned with the avatar SDP answer.",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "title": "Motion",
+          "type": "string"
+        }
+      },
+      "required": [
+        "motion"
+      ],
+      "title": "AvatarMotionPayload",
+      "type": "object"
+    },
+    "AvatarMotionState": {
+      "description": "Since 1.1: outcome of a motion request, including motions recognised in the user's speech.",
+      "properties": {
+        "schema_version": {
+          "default": "1.1",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "avatar.motion_state",
+          "default": "avatar.motion_state",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/AvatarMotionStatePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "AvatarMotionState",
+      "type": "object"
+    },
+    "AvatarMotionStatePayload": {
+      "properties": {
+        "motion": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "title": "Motion",
+          "type": "string"
+        },
+        "accepted": {
+          "description": "The avatar engine queued the motion for its next rendered chunk.",
+          "title": "Accepted",
+          "type": "boolean"
+        },
+        "origin": {
+          "description": "Requested by the client UI or recognised in speech.",
+          "enum": [
+            "client",
+            "voice"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Reason",
+          "type": "string"
+        },
+        "ref_event_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_\\-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref Event Id"
+        }
+      },
+      "required": [
+        "motion",
+        "accepted",
+        "origin"
+      ],
+      "title": "AvatarMotionStatePayload",
+      "type": "object"
+    },
     "AvatarTrigger": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -208,6 +422,7 @@
     "ClientEvent": {
       "discriminator": {
         "mapping": {
+          "avatar.motion": "#/$defs/AvatarMotion",
           "consent.update": "#/$defs/ConsentUpdate",
           "control.interrupt": "#/$defs/ControlInterrupt",
           "perception.gesture": "#/$defs/PerceptionGesture",
@@ -247,6 +462,9 @@
         },
         {
           "$ref": "#/$defs/ControlInterrupt"
+        },
+        {
+          "$ref": "#/$defs/AvatarMotion"
         }
       ]
     },
@@ -339,7 +557,7 @@
     "ConsentStateEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -412,7 +630,7 @@
     "ConsentUpdate": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -485,7 +703,7 @@
     "ControlInterrupt": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -558,7 +776,7 @@
     "ControlInterruptAck": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -711,7 +929,7 @@
     "ErrorEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -935,7 +1153,7 @@
     "FusionState": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1232,7 +1450,7 @@
     "PerceptionGesture": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1305,7 +1523,7 @@
     "PerceptionPose": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1378,7 +1596,7 @@
     "PerceptionPresence": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1545,6 +1763,7 @@
       "discriminator": {
         "mapping": {
           "assistant.turn": "#/$defs/AssistantTurn",
+          "avatar.motion_state": "#/$defs/AvatarMotionState",
           "avatar.trigger": "#/$defs/AvatarTrigger",
           "consent.state": "#/$defs/ConsentStateEvent",
           "control.interrupt_ack": "#/$defs/ControlInterruptAck",
@@ -1587,6 +1806,9 @@
           "$ref": "#/$defs/FusionState"
         },
         {
+          "$ref": "#/$defs/AvatarMotionState"
+        },
+        {
           "$ref": "#/$defs/ErrorEvent"
         },
         {
@@ -1597,7 +1819,7 @@
     "SessionAck": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1670,7 +1892,7 @@
     "SessionClosing": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1743,7 +1965,7 @@
     "SessionHello": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1849,7 +2071,7 @@
     "SessionPing": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1924,7 +2146,7 @@
     "SessionPong": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2044,7 +2266,7 @@
     "SessionWelcome": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2200,7 +2422,7 @@
     "VisionFrame": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2273,7 +2495,7 @@
     "VisionFrameRequest": {
       "properties": {
         "schema_version": {
-          "default": "1.0",
+          "default": "1.1",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"

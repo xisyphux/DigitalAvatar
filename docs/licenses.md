@@ -28,6 +28,7 @@
 | Codex CLI（可选，原型） | npm `@openai/codex` 0.171.0（原生方式安装在服务器用户目录；容器方式打进 `da-orchestrator:dev-codex` 镜像，不在仓库内） | Apache-2.0 | `DA_LLM_PROVIDER=codex` 的 LLM/VLM 后端 | 模型调用受 OpenAI 账户条款约束，见下文 |
 | NVIDIA CUDA 基础镜像 | `nvidia/cuda:12.8.0-base-ubuntu24.04` | NVIDIA Deep Learning Container License + Ubuntu 组件各自的许可 | `da-oac` 镜像基础层 | 分发镜像前需复核 NVIDIA 条款；PyTorch 带入的 `nvidia-*` CUDA/cuDNN wheel 受 NVIDIA EULA 约束 |
 | uv | 0.10.9（复制进 `da-oac` 镜像） | MIT / Apache-2.0 | 镜像内安装 Python 与依赖 | |
+| LightX2V（可选，Realita 体验模式） | `20701d4`，镜像 `lightx2v/lightx2v@sha256:fdfeba…` | Apache-2.0 | `services/realita-live` 的推理代码 | 代码与镜像不在仓库内，从 `DA_REALITA_ROOT` 挂载；镜像内其他组件各有许可，未逐项核查 |
 
 ## 模型与素材
 
@@ -38,6 +39,7 @@
 | FlashHead Lite DiT、LTX VAE 与 wav2vec2 | [FlashHead 组件许可](https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B#component-licenses) | DiT 和 wav2vec2 为 Apache-2.0，LTX VAE 为 Open‑RAIL‑M | 官方示例图用于本机验证。部署自定义照片需获得肖像授权，分发前核查各组件条款 |
 | MediaPipe `.task` 模型 | Google | Apache-2.0（以模型卡为准） | 客户端运行时下载 |
 | Ditto 代码（`antgroup/ditto-talkinghead` `c3e47ee`） | GitHub | Apache-2.0 | 仅 `core/` 推理模块进入 FlashHead 镜像 |
+| SenseNova-Realita V1.0（FP8 权重） | Hugging Face `sensenova/SenseNova-Realita-V1.0` | [MiniMax H3 Community License Agreement](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)：限定适用地区与分发条件，禁止用输出改进其他模型 | 仅 Realita 体验模式使用（[说明](realita-live.md)）；不在仓库内，部署和演示前须按条款核对 |
 | LivePortrait 代码（`KlingAIResearch/LivePortrait` `9b294b3`） | GitHub | MIT | 仅 `src/modules`、`src/utils` 进入 FlashHead 镜像，用于动物照片 |
 | LivePortrait 动物模型 v1.1（`KlingTeam/LivePortrait` `82a4fa6`） | Hugging Face | 模型卡标注 MIT | 已下载（约 0.5 GB） |
 | X-Pose 动物关键点（`xpose.pth` 及 LivePortrait 内置的 X-Pose 代码） | IDEA Research | **仅限非商业科研**（[LivePortrait 说明](https://github.com/KlingAIResearch/LivePortrait/blob/main/assets/docs/changelog/2024-08-02.md)） | 已下载（约 0.4 GB），仅用于本机研发验证。商用前须替换动物面部检测器 |

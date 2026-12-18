@@ -201,7 +201,8 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | `DA_MAX_SESSIONS` | PoC 每张 GPU 1 个数字人会话 |
 | `DA_AVATAR_ENGINE` | `liteavatar`（默认）或 `flashhead-lite` |
 | `DA_FLASHHEAD_PHOTO` | FlashHead Lite 所用照片的宿主机路径，可用绝对路径或相对仓库根目录的路径 |
-| `DA_WHOLE_SCENE_RENDERER` | `flashhead-lite` 引擎下相册整图会话的渲染器：`ditto`（默认，需 `scripts/oac_setup_ditto.sh`）或 `flashhead` |
+| `DA_WHOLE_SCENE_RENDERER` | `flashhead-lite` 引擎下相册整图会话的渲染器：`ditto`（默认，需 `scripts/oac_setup_ditto.sh`）、`flashhead`，或 `realita`（体验模式，占用整张 GPU0，需停用本地 vLLM，见 [Realita 实时体验模式](realita-live.md)） |
+| `DA_REALITA_ROOT` / `DA_REALITA_GPU` / `DA_REALITA_VAE_GPU` / `DA_REALITA_PIXELS` | 仅 `realita` 渲染器：LightX2V 检出与权重目录、DiT 所在 GPU（默认 0）、视频 VAE 所在 GPU（默认 1）、每帧像素预算（默认 221184） |
 | `DA_TTS_VOICE` | Edge TTS 音色，默认 `zh-CN-XiaoxiaoNeural`，可试听 `zh-CN-XiaoyiNeural` |
 | `DA_TTS_RATE` | 相对音色默认语速的有符号百分比，默认 `+0%`，可试 `+15%` |
 | `DA_TTS_PITCH` | 相对音色默认音高的有符号赫兹值，默认 `+0Hz`。`-10Hz` 降低音高，`+10Hz` 提高音高 |

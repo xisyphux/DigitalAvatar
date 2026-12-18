@@ -13,7 +13,7 @@ import base64
 import contextlib
 import struct
 from dataclasses import dataclass
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -114,10 +114,20 @@ class _WholeScene(BaseModel):
         return self
 
 
+class AvatarMotion(BaseModel):
+    """A preset motion the whole-scene renderer can play on request (Realita)."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
+    label: str = Field(min_length=1, max_length=16)
+    keywords: tuple[Annotated[str, Field(min_length=1, max_length=16)], ...] = Field(default=(), max_length=16)
+
+
 class _WholeSceneResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     portrait_overlay: _WholeScene
     portrait_renderer: Literal["whole_scene"]
+    avatar_motions: list[AvatarMotion] | None = Field(default=None, max_length=32)
 
 
 class _PaintingLayers(BaseModel):
@@ -281,6 +291,9 @@ class OacSignalingClient:
                 result.update(overlay.model_dump(exclude={"portrait_renderer"}, exclude_unset=True))
                 if isinstance(overlay, _WholeSceneResponse):
                     result["portrait_renderer"] = overlay.portrait_renderer
+                    result.pop("avatar_motions", None)
+                    if overlay.avatar_motions:
+                        result["avatar_motions"] = overlay.avatar_motions
                 elif portrait.renderer != "flashhead" and isinstance(overlay, _PortraitSceneResponse):
                     if overlay.portrait_renderer is not None:
                         result["portrait_renderer"] = overlay.portrait_renderer
@@ -293,6 +306,19 @@ class OacSignalingClient:
             if not forwarded:
                 with contextlib.suppress(httpx.HTTPError):
                     await self._client.delete(path, headers=self._portrait_auth, timeout=2.0)
+
+    async def request_motion(self, webrtc_id: str, motion: str) -> bool:
+        """Ask the avatar engine to play a preset motion; False when that peer has no motion-capable session."""
+        try:
+            response = await self._client.post(f"/internal/v1/sessions/{webrtc_id}/motion",
+                                               headers=self._portrait_auth, json={"motion": motion}, timeout=3.0)
+        except httpx.HTTPError as exc:
+            raise AvatarEngineError("AVATAR_ENGINE_UNREACHABLE") from exc
+        if response.status_code == 202:
+            return True
+        if response.status_code in (404, 422):
+            return False
+        raise AvatarEngineError("AVATAR_ENGINE_UNREACHABLE")
 
     async def preview_voice(self, voice: SpeechVoice) -> bytes:
         """MP3 of the engine's fixed sample sentence in ``voice``."""
