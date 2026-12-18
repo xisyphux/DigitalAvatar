@@ -14,5 +14,6 @@
 | [0010](0010-flashhead-photo-avatar-ditto.md) | 照片角色由 FlashHead Lite 引擎承载，整图默认用 Ditto 移动原图像素 | 已采纳（单路本机验证） |
 | [0011](0011-realita-live-experience.md) | Realita 实时体验模式作为独立 GPU 服务接入整图通话 | 已采纳（体验模式，默认关闭；单路本机验证） |
 | [0012](0012-ppt-presenter-skills.md) | PPT 讲解由大模型通过技能和工具决策，编排器按播放进度翻页 | 已采纳（本机 Electron + 本地 Qwen3 验证，Mac/Windows 真机未验证） |
+| [0013](0013-sidebar-conversations-skill-library.md) | 桌面端侧边栏保存对话、继续对话时附带最近内容作为上下文；技能按 Codex 方式存为文件夹 | 已采纳（单元/集成测试与 Linux Electron 界面脚本验证，未做真实多轮记忆实测，Mac/Windows 真机未验证） |
 
 格式：背景 → 决策 → 后果 → 备选方案。

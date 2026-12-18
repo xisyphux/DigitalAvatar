@@ -6,6 +6,7 @@ import {
   protocol,
   safeStorage,
   session,
+  shell,
   systemPreferences,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
@@ -15,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { IPC_CHANNELS } from "./api.js";
 import { readPresentationFile } from "./presentationFile.js";
+import { createSkillFiles, type SkillFiles } from "./skillFiles.js";
 import {
   APP_ORIGIN,
   APP_SCHEME,
@@ -126,7 +128,7 @@ function safeStorageBackend(file: string): VaultBackend {
   };
 }
 
-function registerIpc(vault: TokenVault): void {
+function registerIpc(vault: TokenVault, skills: SkillFiles): void {
   const trusted = (event: IpcMainInvokeEvent) => {
     if (!isTrustedUrl(event.senderFrame?.url, trustedOrigins)) throw new Error("untrusted IPC sender");
   };
@@ -148,6 +150,33 @@ function registerIpc(vault: TokenVault): void {
       throw new Error("invalid presentation read request");
     }
     return readPresentationFile(file, Math.min(maxBytes, MAX_PRESENTATION_BYTES));
+  });
+  ipcMain.handle(IPC_CHANNELS.skillsList, async (event) => {
+    trusted(event);
+    return { location: skills.root, skills: await skills.list() };
+  });
+  ipcMain.handle(IPC_CHANNELS.skillsSave, (event, name: unknown, text: unknown, previousName: unknown) => {
+    trusted(event);
+    if (typeof name !== "string" || typeof text !== "string" || (previousName !== null && typeof previousName !== "string")) {
+      throw new Error("invalid skill save request");
+    }
+    return skills.save(name, text, previousName);
+  });
+  ipcMain.handle(IPC_CHANNELS.skillsRemove, (event, name: unknown) => {
+    trusted(event);
+    if (typeof name !== "string") throw new Error("invalid skill remove request");
+    return skills.remove(name);
+  });
+  ipcMain.handle(IPC_CHANNELS.skillsSetEnabled, (event, name: unknown, enabled: unknown) => {
+    trusted(event);
+    if (typeof name !== "string" || typeof enabled !== "boolean") throw new Error("invalid skill toggle request");
+    return skills.setEnabled(name, enabled);
+  });
+  ipcMain.handle(IPC_CHANNELS.skillsReveal, async (event) => {
+    trusted(event);
+    await fs.mkdir(skills.root, { recursive: true });
+    const failure = await shell.openPath(skills.root);
+    if (failure) throw new Error(failure);
   });
 }
 
@@ -221,7 +250,11 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     protocol.handle(APP_SCHEME, serveAppFile);
     configureSession();
-    registerIpc(createTokenVault(safeStorageBackend(path.join(app.getPath("userData"), "client-token.bin"))));
+    const userData = app.getPath("userData");
+    registerIpc(
+      createTokenVault(safeStorageBackend(path.join(userData, "client-token.bin"))),
+      createSkillFiles(path.join(userData, "skills"), path.join(userData, "skills-config.json")),
+    );
     installMenu();
     createWindow();
     app.on("activate", () => {

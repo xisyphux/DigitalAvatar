@@ -215,6 +215,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | `DA_ICE_SERVERS_JSON` / `DA_OAC_TURN_CONFIG_JSON` | 客户端与 OAC 两侧的 TURN 配置 |
 | `DA_TURN_*` | coturn 渲染参数，`DA_TURN_EXTERNAL_IP` 填公网 IP |
 | `DA_PRESENTATION_*` | PPT 讲解（[ADR-0012](decisions/0012-ppt-presenter-skills.md)）：`ENABLED`（默认 true）、`MAX_BYTES`（默认 100 MiB）、`FILE_TIMEOUT_S`（等待客户端上传，默认 120）、`RENDER`（默认 true）与 `RENDER_PARALLEL`（默认 4 个 pdftoppm 进程）、`DIR`（默认系统临时目录下 `da-presentations/`，会话结束即删除）、`SLIDE_CHARS`、`TOOL_STEPS`、`HISTORY_CHARS`。需要 LLM 提供方支持工具调用（`openai` 或 `mock`） |
+| `DA_HISTORY_CONTEXT_CHARS` | 默认 6000。桌面端继续一个已保存的对话时随建会话请求附带之前的内容（协议 1.3 `history`），编排器只把其中最新的这么多字放在每轮 LLM 请求的实时对话之前；0 表示忽略 |
 | `DA_VAD_STALL_DUMP_S` | 诊断用，默认关闭。设为秒数后，若 VAD 在该时长内没有收到麦克风音频，就把 OAC 进程全部线程的调用栈写入容器内 `/tmp/da-vad-stall-<pid>.log` |
 
 **调整播报节奏**可在服务端的 `deploy/.env` 设置 `DA_TTS_RATE=+15%` 和 `DA_TTS_SPLIT_ON_COMMAS=false`。语速和音高传给合成服务，数字人引擎用合成后的音频生成口型。整句合成保留句内语调，也可能等更久才开始合成第一句。情感和说话风格需要支持风格控制的 TTS 后端。更新处理器代码时运行 `./simple_run.py restart --build oac`。之后仅修改这些配置时运行 `./simple_run.py restart oac`。

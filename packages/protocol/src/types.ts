@@ -445,9 +445,21 @@ export type PerceptionEmission =
 
 // --------------------------------------------------------------------------- REST
 
+/** Since 1.3: one earlier turn of a conversation the client saved and now resumes. */
+export interface HistoryMessage {
+  role: "user" | "assistant";
+  /** 1..MAX_HISTORY_MESSAGE_CHARS characters. */
+  text: string;
+}
+
 export interface CreateSessionRequest {
   client: ClientInfo;
   consent?: ConsentPayload;
+  /**
+   * Since 1.3: earlier turns of a conversation saved on the client, oldest first (≤ MAX_HISTORY_MESSAGES).
+   * The orchestrator puts the newest of them before the live dialogue in every LLM request.
+   */
+  history?: HistoryMessage[];
 }
 
 export interface IceServer {

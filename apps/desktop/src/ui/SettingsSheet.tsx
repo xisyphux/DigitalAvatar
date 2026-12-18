@@ -19,6 +19,9 @@ interface Props {
   onMicrophone(enabled: boolean): void;
   appVersion: string;
   desktop: DesktopApi | null;
+  conversationCount: number;
+  /** Asks for confirmation, then deletes every saved conversation. */
+  onDeleteAllConversations(): void;
   onClose(): void;
 }
 
@@ -35,6 +38,8 @@ export function SettingsSheet({
   onMicrophone,
   appVersion,
   desktop,
+  conversationCount,
+  onDeleteAllConversations,
   onClose,
 }: Props) {
   const locked = state.phase === "starting" || state.phase === "running" || state.phase === "ending";
@@ -109,6 +114,26 @@ export function SettingsSheet({
         <Toggle label="实时字幕" checked={preferences.captions} onChange={(captions) => onPreferences({ captions })} />
         <Toggle label="性能信息" checked={preferences.hud} onChange={(hud) => onPreferences({ hud })} />
         <Toggle label="镜像本地预览" checked={preferences.mirror} onChange={(mirror) => onPreferences({ mirror })} />
+      </Group>
+
+      <Group
+        title="对话"
+        footer="对话只保存在本机。选中一个已保存的对话再开始通话时，它最近的内容（约 16000 字以内）会随新会话发送给服务器，作为大模型的上下文。"
+      >
+        <Row label="已保存的对话">
+          <span className="row-value">{conversationCount} 个</span>
+        </Row>
+        <div className="row">
+          <button
+            type="button"
+            className="link-button danger"
+            disabled={conversationCount === 0 || locked}
+            title={locked ? "通话中不能删除对话" : undefined}
+            onClick={onDeleteAllConversations}
+          >
+            删除全部对话…
+          </button>
+        </div>
       </Group>
 
       <Group title="诊断">

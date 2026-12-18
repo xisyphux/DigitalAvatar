@@ -5,17 +5,20 @@ interface Props {
   description?: string;
   allowLabel?: string;
   denyLabel?: string;
+  /** The allow action deletes something: shown in red. */
+  destructive?: boolean;
   children?: ReactNode;
   onAllow(): void;
   onDeny(): void;
 }
 
-/** Consent prompt for uploading camera frames or a selected album portrait. */
+/** Consent prompt for uploading camera frames or a selected album portrait; also used to confirm deletions. */
 export function ConsentAlert({
   title = "允许上传摄像头画面？",
   description = "视觉模式下，当你的问题需要“看”时，服务器会请求一帧压缩后的摄像头画面，发送给云端视觉模型。画面不会持续上传，也不会被本应用保存。授权仅在本次运行内有效。",
   allowLabel = "允许",
   denyLabel = "不允许",
+  destructive = false,
   children,
   onAllow,
   onDeny,
@@ -59,7 +62,7 @@ export function ConsentAlert({
           <button ref={deny} type="button" onClick={onDeny}>
             {denyLabel}
           </button>
-          <button ref={allow} type="button" className="primary" onClick={onAllow}>
+          <button ref={allow} type="button" className={destructive ? "primary danger" : "primary"} onClick={onAllow}>
             {allowLabel}
           </button>
         </div>

@@ -2,14 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { albumPortraitMode, albumVoice, type AlbumPortraitMode } from "../lib/album.js";
 import { previewVoice } from "../lib/api.js";
 import { currentCaption } from "../lib/captions.js";
+import { contextHistory, indexedDbConversations, transcriptMessages } from "../lib/conversations.js";
 import { currentShell, desktopApi, uiPlatform } from "../lib/desktopBridge.js";
 import { adjacentMode, modeSpec, planModeChange, type ModeId } from "../lib/modes.js";
 import { loadPreferences, savePreferences, type Preferences } from "../lib/preferences.js";
 import { presentationOnStage } from "../lib/presentation.js";
-import { loadSkillState, saveSkillState, type SkillState } from "../lib/skillStore.js";
-import { parseSkill } from "../lib/skills.js";
+import { enabledSkillTexts } from "../lib/skillStore.js";
 import type { PortraitRenderer } from "../lib/portraitCrop.js";
 import { SessionController } from "../lib/sessionController.js";
+import type { TranscriptEntry } from "../lib/transcript.js";
 import {
   browserStore,
   loadSettings,
@@ -26,24 +27,33 @@ import { AlbumSheet } from "./AlbumSheet.js";
 import { CameraControls } from "./CameraControls.js";
 import { ConsentAlert } from "./ConsentAlert.js";
 import { useNow, useTransient } from "./hooks.js";
+import { Sidebar } from "./Sidebar.js";
 import { MediaView } from "./MediaView.js";
 import { CaptionView, GestureTag, Hud, StagePlaceholder, Toast } from "./Overlays.js";
 import { SettingsSheet } from "./SettingsSheet.js";
-import { SkillSheet } from "./SkillSheet.js";
+import { SkillSheet, type SkillDraft } from "./SkillSheet.js";
 import { SlideStage } from "./SlideStage.js";
 import { TopBar } from "./TopBar.js";
 import { TranscriptSheet } from "./TranscriptSheet.js";
 import { useAlbum, type AlbumPhoto } from "./useAlbum.js";
 import { useSessionState } from "./useController.js";
 import { useAvSync } from "./useAvSync.js";
+import { useConversations } from "./useConversations.js";
+import { useSkillLibrary } from "./useSkillLibrary.js";
 import { VoiceOptions } from "./VoiceOptions.js";
 
 const APP_VERSION = "0.1.0";
 const desktop = desktopApi();
 const store = browserStore();
 const tokens = desktop ? vaultTokenStore(desktop.token) : localTokenStore(store);
+const conversationRepository = indexedDbConversations();
 
 type SheetId = "settings" | "transcript" | "album" | "skills";
+
+type PendingDelete =
+  | { kind: "conversation"; id: string; title: string }
+  | { kind: "conversations" }
+  | { kind: "skill"; name: string };
 
 const portraitModes = [
   { value: "whole_scene", label: "整图渲染" },
@@ -85,6 +95,14 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function serverLabel(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host || baseUrl;
+  } catch {
+    return baseUrl || "未设置服务器";
+  }
+}
+
 export function App() {
   const [preferences, setPreferences] = useState<Preferences>(() => loadPreferences(store));
   // Created once (empty deps); later mode changes go through applyMode.
@@ -115,7 +133,12 @@ export function App() {
   const [fullscreenError, setFullscreenError] = useState<string | null>(null);
   // Frame-upload consent lives in memory only: asked again on every launch.
   const uploadConsented = useRef(false);
-  const [skill, setSkill] = useState<SkillState>(() => loadSkillState(store));
+  const skills = useSkillLibrary(desktop, store);
+  const [skillDraft, setSkillDraft] = useState<SkillDraft | null>(null);
+  const conversations = useConversations(conversationRepository);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  // Server session whose transcript is on screen; outlives the call so its last turns are still saved.
+  const [lastRunKey, setLastRunKey] = useState<string | null>(null);
   // Deck the user closed with "结束讲解"; it reappears when a talk starts again.
   const [hiddenDeck, setHiddenDeck] = useState<string | null>(null);
 
@@ -150,13 +173,23 @@ export function App() {
     savePreferences(store, preferences);
   }, [preferences]);
 
+  const skillTexts = useMemo(() => enabledSkillTexts(skills.skills), [skills.skills]);
   useEffect(() => {
-    saveSkillState(store, skill);
-    const timer = setTimeout(() => {
-      controller.setSkills(skill.enabled && parseSkill(skill.text).ok ? [skill.text] : []);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [controller, skill]);
+    controller.setSkills(skillTexts);
+  }, [controller, skillTexts]);
+
+  useEffect(() => {
+    if (state.sessionId) setLastRunKey(state.sessionId);
+  }, [state.sessionId]);
+  const runKey = state.sessionId ?? lastRunKey;
+
+  // Copies finished turns of the call into the active conversation (created by the first one).
+  const { record } = conversations;
+  useEffect(() => {
+    if (!runKey) return;
+    const final = !(state.phase === "starting" || state.phase === "running");
+    record(transcriptMessages(state.transcript.entries, runKey, final));
+  }, [record, runKey, state.phase, state.transcript.entries]);
 
   const presentationStatus = state.presentation?.status;
   useEffect(() => {
@@ -231,7 +264,8 @@ export function App() {
     setSettings(next);
     setConversationPortrait(portrait ? { name: portrait.name, url: portrait.url, renderer, actionClip } : null);
     const crop = renderer === "painting" || renderer === "painting_layers" ? portrait?.portraitCrop : undefined;
-    void controller.start(next, portrait?.blob, crop, renderer, voice);
+    const history = conversations.active ? contextHistory(conversations.active.messages) : undefined;
+    void controller.start(next, portrait?.blob, crop, renderer, voice, history);
     void saveSettings(store, tokens, next)
       .then((saved) => setTokenNote(saved.token && !saved.token.persisted ? saved.token.reason : null))
       .catch((err: unknown) => setTokenNote(`保存设置失败：${message(err)}`));
@@ -259,6 +293,36 @@ export function App() {
     else startConversation(next);
   };
 
+  const newConversation = useCallback(() => {
+    if (locked) return;
+    conversations.select(null);
+    controller.clearTranscript();
+  }, [controller, conversations, locked]);
+
+  const selectConversation = (id: string) => {
+    if (locked && id !== conversations.activeId) return;
+    if (id !== conversations.activeId) {
+      conversations.select(id);
+      controller.clearTranscript();
+    }
+    setSheet("transcript");
+  };
+
+  const confirmDelete = (target: PendingDelete) => {
+    setPendingDelete(null);
+    if (target.kind === "skill") {
+      void skills.remove(target.name).then((removed) => {
+        if (removed) setSkillDraft(null);
+      });
+      return;
+    }
+    const clearsActive = target.kind === "conversations" || target.id === conversations.activeId;
+    if (clearsActive && locked) return;
+    if (target.kind === "conversations") conversations.removeAll();
+    else conversations.remove(target.id);
+    if (clearsActive) controller.clearTranscript();
+  };
+
   const toggleFullscreen = async () => {
     setFullscreenError(null);
     try {
@@ -271,14 +335,29 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const blocked = pendingPortrait || pendingMode || pendingDelete;
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && !blocked) {
+        const key = e.key.toLowerCase();
+        if (key === "s") {
+          e.preventDefault();
+          setPreferences((p) => ({ ...p, sidebarCollapsed: !p.sidebarCollapsed }));
+          return;
+        }
+        if (key === "o") {
+          e.preventDefault();
+          newConversation();
+          return;
+        }
+      }
       if (e.key === "Escape") {
-        if (pendingPortrait) setPendingPortrait(null);
+        if (pendingDelete) setPendingDelete(null);
+        else if (pendingPortrait) setPendingPortrait(null);
         else if (pendingMode) setPendingMode(null);
         else if (sheet) setSheet(null);
         else setDiagnosticsOpen(false);
         return;
       }
-      if (sheet || pendingMode || pendingPortrait || isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (sheet || blocked || isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === " " && running) {
         e.preventDefault();
         controller.interrupt();
@@ -292,8 +371,8 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [controller, pendingMode, pendingPortrait, preferences.mode, requestMode, running, sheet,
-    state.presentation?.currentSlide]);
+  }, [controller, newConversation, pendingDelete, pendingMode, pendingPortrait, preferences.mode, requestMode, running,
+    sheet, state.presentation?.currentSlide]);
 
   const caption = preferences.captions && active ? currentCaption(state.transcript.entries) : null;
   const visibleCaption = useTransient(
@@ -334,118 +413,183 @@ export function App() {
   const loadSlideImage = useCallback((url: string) => controller.slideImage(url), [controller]);
   const avDiagnostics = useAvSync(hudVisible, avatarVideo, state.remoteStream, avatarStats);
 
+  // Saved turns of the active conversation, then this call's live transcript (with its pending lines).
+  const activeConversation = conversations.active;
+  const transcriptEntries = useMemo(() => {
+    const live = state.transcript.entries;
+    const liveIds = new Set(runKey ? live.map((e) => `${runKey}:${e.id}`) : []);
+    const saved: TranscriptEntry[] = (activeConversation?.messages ?? [])
+      .filter((m) => !liveIds.has(m.id))
+      .map((m) => ({ id: `saved:${m.id}`, speaker: m.role, text: m.text, pending: false, atMs: m.atMs }));
+    return [...saved, ...live];
+  }, [activeConversation, runKey, state.transcript.entries]);
+  const conversationError = conversations.error;
+
   return (
-    <div className="app" data-platform={uiPlatform(desktop)} data-phase={state.phase} data-presenting={onStage}>
-      <main className="stage">
-        {onStage && presentation && (
-          <SlideStage view={presentation} loadImage={loadSlideImage} onControl={(action, slide) => {
-            if (action === "stop") setHiddenDeck(presentation.deckId);
-            controller.presentationControl(action, slide);
-          }} />
-        )}
-        {stagePhoto ? (
-          <AlbumPhotoStage photo={stagePhoto} stream={locked ? state.remoteStream : null}
-            renderer={locked ? state.portraitRenderer : undefined}
-            actionClip={running ? conversationPortrait?.actionClip : undefined}
-            actionClipAvailable={state.avatar === "connected" && state.control === "open" && !state.latency.current}
-            motionCue={state.portraitMotion}
-            onLayerUnavailable={fallbackPaintingLayers}
-            overlay={locked ? state.portraitOverlay : undefined} onVideoElement={setAvatarVideo} />
-        ) : (
-          <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
-        )}
-        {locked && state.portraitRenderer === "whole_scene" && (
-          <AvatarMotionPanel motions={state.avatarMotions} state={state.avatarMotionState}
-            disabled={state.avatar !== "connected" || state.control !== "open"}
-            onMotion={(motion) => controller.requestMotion(motion)} />
-        )}
-        {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
-        {animationStatus && <div className="album-animation-status" role="status">{animationStatus}</div>}
-      </main>
-
-      <TopBar
-        state={state}
-        now={now}
-        portraitRenderer={negotiatedRenderer}
-        diagnosticsOpen={diagnosticsOpen}
-        onToggleDiagnostics={() => setDiagnosticsOpen((open) => !open)}
-        onToggleMicrophone={() => void controller.setConsent({ microphone: !state.consent.microphone })}
-        onOpenAlbum={() => setSheet("album")}
-        onOpenTranscript={() => setSheet("transcript")}
-        onOpenSkills={() => setSheet("skills")}
-        onOpenSettings={() => setSheet("settings")}
+    <div
+      className="app"
+      data-platform={uiPlatform(desktop)}
+      data-phase={state.phase}
+      data-presenting={onStage}
+      data-sidebar={preferences.sidebarCollapsed ? "collapsed" : "expanded"}
+    >
+      <Sidebar
+        collapsed={preferences.sidebarCollapsed}
+        onToggleCollapsed={() => setPreferences((p) => ({ ...p, sidebarCollapsed: !p.sidebarCollapsed }))}
+        activeSheet={sheet}
+        onOpenSheet={(next) => {
+          setSheet((current) => (current === next ? null : next));
+          if (next === "skills") void skills.reload();
+        }}
+        enabledSkills={skillTexts.length}
+        serverLabel={serverLabel(settings.baseUrl)}
+        conversations={conversations.list}
+        activeConversationId={conversations.activeId}
+        locked={locked}
+        onNewConversation={newConversation}
+        onSelectConversation={selectConversation}
+        onRenameConversation={conversations.rename}
+        onPinConversation={conversations.setPinned}
+        onDeleteConversation={(id) => {
+          const target = conversations.list.find((c) => c.id === id);
+          if (target) setPendingDelete({ kind: "conversation", id, title: target.title });
+        }}
       />
 
-      {hudVisible && <Hud state={state} av={avDiagnostics} portraitRenderer={negotiatedRenderer} />}
-      {errorText && <Toast message={errorText} onDismiss={() => setDismissedError(state.error)} />}
-      {!errorText && portraitPreferenceFailed && (
-        <Toast message="照片的渲染方式或声音保存失败，本次通话仍按所选设置连接。" onDismiss={() => setPortraitPreferenceFailed(false)} />
-      )}
-      {!errorText && !portraitPreferenceFailed && fullscreenError && <Toast message={fullscreenError} onDismiss={() => setFullscreenError(null)} />}
-      {gesture && detectionKey && <GestureTag key={detectionKey} label={gesture} />}
-      {visibleCaption && <CaptionView caption={visibleCaption} />}
+      <div className="workspace">
+        <main className="stage">
+          {onStage && presentation && (
+            <SlideStage view={presentation} loadImage={loadSlideImage} onControl={(action, slide) => {
+              if (action === "stop") setHiddenDeck(presentation.deckId);
+              controller.presentationControl(action, slide);
+            }} />
+          )}
+          {stagePhoto ? (
+            <AlbumPhotoStage photo={stagePhoto} stream={locked ? state.remoteStream : null}
+              renderer={locked ? state.portraitRenderer : undefined}
+              actionClip={running ? conversationPortrait?.actionClip : undefined}
+              actionClipAvailable={state.avatar === "connected" && state.control === "open" && !state.latency.current}
+              motionCue={state.portraitMotion}
+              onLayerUnavailable={fallbackPaintingLayers}
+              overlay={locked ? state.portraitOverlay : undefined} onVideoElement={setAvatarVideo} />
+          ) : (
+            <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
+          )}
+          {locked && state.portraitRenderer === "whole_scene" && (
+            <AvatarMotionPanel motions={state.avatarMotions} state={state.avatarMotionState}
+              disabled={state.avatar !== "connected" || state.control !== "open"}
+              onMotion={(motion) => controller.requestMotion(motion)} />
+          )}
+          {!state.remoteStream && (!stagePhoto || active) && <StagePlaceholder state={state} />}
+          {animationStatus && <div className="album-animation-status" role="status">{animationStatus}</div>}
+        </main>
 
-      <CameraControls
-        state={state}
-        mode={preferences.mode}
-        mirror={preferences.mirror}
-        photoAction={photoAction}
-        startDisabled={album.loading}
-        fullscreen={fullscreen}
-        onMode={requestMode}
-        onShutter={onShutter}
-        onInterrupt={() => controller.interrupt()}
-        onToggleFullscreen={!locked && (photo || fullscreen) ? () => void toggleFullscreen() : undefined}
-      />
-
-      {sheet === "settings" && (
-        <SettingsSheet
+        <TopBar
           state={state}
-          settings={settings}
-          onSettings={updateSettings}
-          formError={formError}
-          tokenKind={tokens.kind}
-          tokenNote={tokenNote}
-          preferences={preferences}
-          onPreferences={(patch) => setPreferences((p) => ({ ...p, ...patch }))}
+          now={now}
+          portraitRenderer={negotiatedRenderer}
+          diagnosticsOpen={diagnosticsOpen}
+          onToggleDiagnostics={() => setDiagnosticsOpen((open) => !open)}
+        />
+
+        {hudVisible && <Hud state={state} av={avDiagnostics} portraitRenderer={negotiatedRenderer} />}
+        {errorText && <Toast message={errorText} onDismiss={() => setDismissedError(state.error)} />}
+        {!errorText && portraitPreferenceFailed && (
+          <Toast message="照片的渲染方式或声音保存失败，本次通话仍按所选设置连接。" onDismiss={() => setPortraitPreferenceFailed(false)} />
+        )}
+        {!errorText && !portraitPreferenceFailed && fullscreenError && <Toast message={fullscreenError} onDismiss={() => setFullscreenError(null)} />}
+        {!errorText && !portraitPreferenceFailed && !fullscreenError && conversationError && (
+          <Toast message={conversationError} onDismiss={conversations.clearError} />
+        )}
+        {gesture && detectionKey && <GestureTag key={detectionKey} label={gesture} />}
+        {visibleCaption && <CaptionView caption={visibleCaption} />}
+
+        <CameraControls
+          state={state}
           mode={preferences.mode}
-          onMicrophone={(microphone) => void controller.setConsent({ microphone })}
-          appVersion={APP_VERSION}
-          desktop={desktop}
-          onClose={() => setSheet(null)}
+          mirror={preferences.mirror}
+          photoAction={photoAction}
+          startDisabled={album.loading}
+          fullscreen={fullscreen}
+          onMode={requestMode}
+          onShutter={onShutter}
+          onInterrupt={() => controller.interrupt()}
+          onToggleMicrophone={() => void controller.setConsent({ microphone: !state.consent.microphone })}
+          onToggleFullscreen={!locked && (photo || fullscreen) ? () => void toggleFullscreen() : undefined}
         />
-      )}
-      {sheet === "transcript" && (
-        <TranscriptSheet
-          entries={state.transcript.entries}
-          canSend={state.dataChannelOpen}
-          onSend={(text) => controller.sendText(text)}
-          onClose={() => setSheet(null)}
-        />
-      )}
-      {sheet === "skills" && (
-        <SkillSheet
-          skill={skill}
-          onSkill={setSkill}
-          pathForFile={desktop ? (file) => desktop.presentation.pathForFile(file) : undefined}
-          presentation={state.presentation}
-          canStart={running && state.dataChannelOpen}
-          onStart={() => {
-            if (controller.startPresentation()) setSheet(null);
-          }}
-          onClose={() => setSheet(null)}
-        />
-      )}
-      {sheet === "album" && (
-        <AlbumSheet
-          album={album}
-          locked={locked}
-          onStartDefault={() => {
-            if (locked || pendingMode || pendingPortrait) return;
-            const next = settingsForStart();
-            if (next) startConversation(next);
-          }}
-          onClose={() => setSheet(null)}
+
+        {sheet === "settings" && (
+          <SettingsSheet
+            state={state}
+            settings={settings}
+            onSettings={updateSettings}
+            formError={formError}
+            tokenKind={tokens.kind}
+            tokenNote={tokenNote}
+            preferences={preferences}
+            onPreferences={(patch) => setPreferences((p) => ({ ...p, ...patch }))}
+            mode={preferences.mode}
+            onMicrophone={(microphone) => void controller.setConsent({ microphone })}
+            appVersion={APP_VERSION}
+            desktop={desktop}
+            conversationCount={conversations.list.length}
+            onDeleteAllConversations={() => setPendingDelete({ kind: "conversations" })}
+            onClose={() => setSheet(null)}
+          />
+        )}
+        {sheet === "transcript" && (
+          <TranscriptSheet
+            title={activeConversation?.title ?? "对话记录"}
+            entries={transcriptEntries}
+            canSend={state.dataChannelOpen}
+            onSend={(text) => controller.sendText(text)}
+            onClose={() => setSheet(null)}
+          />
+        )}
+        {sheet === "skills" && (
+          <SkillSheet
+            library={skills}
+            draft={skillDraft}
+            onDraft={setSkillDraft}
+            onDelete={(name) => setPendingDelete({ kind: "skill", name })}
+            pathForFile={desktop ? (file) => desktop.presentation.pathForFile(file) : undefined}
+            presentation={state.presentation}
+            canStart={running && state.dataChannelOpen}
+            onStart={() => {
+              if (controller.startPresentation()) setSheet(null);
+            }}
+            onClose={() => setSheet(null)}
+          />
+        )}
+        {sheet === "album" && (
+          <AlbumSheet
+            album={album}
+            locked={locked}
+            onStartDefault={() => {
+              if (locked || pendingMode || pendingPortrait) return;
+              const next = settingsForStart();
+              if (next) startConversation(next);
+            }}
+            onClose={() => setSheet(null)}
+          />
+        )}
+      </div>
+
+      {pendingDelete && (
+        <ConsentAlert
+          title={pendingDelete.kind === "skill" ? "删除技能？" : pendingDelete.kind === "conversation" ? "删除对话？" : "删除全部对话？"}
+          description={
+            pendingDelete.kind === "skill"
+              ? `将删除技能「${pendingDelete.name}」及其文件夹，此操作无法撤销。`
+              : pendingDelete.kind === "conversation"
+                ? `将删除「${pendingDelete.title}」，此操作无法撤销。`
+                : `将删除本机保存的全部 ${conversations.list.length} 个对话，此操作无法撤销。`
+          }
+          allowLabel="删除"
+          denyLabel="取消"
+          destructive
+          onAllow={() => confirmDelete(pendingDelete)}
+          onDeny={() => setPendingDelete(null)}
         />
       )}
       {pendingMode && (

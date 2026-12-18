@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -108,7 +108,7 @@
 
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话；超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
+| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话。请求体 `client`、`consent`，以及可选的 `history`（1.3，见下文“继续已保存的对话”）。超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
 | `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。桌面相册默认显式请求 `layout=whole_scene`。省略参数时沿用 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。可选 `voice`、`rate`、`pitch` 指定本次会话的播报声音（见下文）。返回 204，照片随会话关闭或过期释放 |
@@ -168,6 +168,8 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 6. 讲解中用户说话（非触发轮次）或打断，状态变为 `paused`。LLM 结合当前页回答，用户说“继续”时调用 `control_presentation(resume)`。明确口令（继续、下一页、上一页、跳到第 N 页、结束讲解，带否定词的除外）由编排器直接执行，这一轮不再提供工具；话不超过 16 个字时用固定语句确认。被打断的页会重讲，已完整播完的页不重讲。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
+
+**继续已保存的对话（1.3）。** 对话记录只保存在客户端（桌面端侧边栏，见 [desktop README](../../apps/desktop/README.md#对话保存侧边栏)）。继续一个对话时，客户端在 `POST /v1/sessions` 中附带 `history`：按时间顺序的 `[{role, text}]`，`role` 只能是 `user` / `assistant`（出现 `system` 等其他值返回 422），最多 200 条，每条 1–4000 字。编排器把触发令牌替换为 `[触发事件]`，只保留最新的 `DA_HISTORY_CONTEXT_CHARS` 字（默认 6000，0 表示忽略），保存在会话内存中；之后该会话每轮 LLM 请求的消息为：系统提示 → 感知/技能等上下文 → `history` → OAC 发来的本次实时对话。技能轮次（PPT 讲解）把 `history` 与实时对话一起按 `DA_PRESENTATION_HISTORY_CHARS` 截断。会话关闭即丢弃。旧版编排器忽略该字段（模型不会看到之前的内容）。
 
 ## 5. OAC DataChannel（上游格式，客户端直接使用）
 

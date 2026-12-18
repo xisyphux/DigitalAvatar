@@ -9,6 +9,8 @@ import {
   GESTURES,
   HANDEDNESS,
   INTERRUPT_REASONS,
+  MAX_HISTORY_MESSAGE_CHARS,
+  MAX_HISTORY_MESSAGES,
   PLAYBACK_PHASES,
   POSES,
   PRESENTATION_ACTIONS,
@@ -65,6 +67,12 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     expect(TRIGGER_TOKEN_PREFIX).toBe(schema["x-trigger-token-prefix"]);
     const token = (schema.$defs.TriggerPayload as { properties: { token: { pattern: string } } }).properties.token;
     expect(TRIGGER_TOKEN_PATTERN).toBe(token.pattern);
+  });
+
+  it("conversation history limits match the schema", () => {
+    const defs = schema.$defs as Record<string, { properties: Record<string, { maxItems?: number; maxLength?: number }> }>;
+    expect(MAX_HISTORY_MESSAGES).toBe(defs.CreateSessionRequest!.properties.history!.maxItems);
+    expect(MAX_HISTORY_MESSAGE_CHARS).toBe(defs.HistoryMessage!.properties.text!.maxLength);
   });
 
   it("checked-in generated validators are up to date (run `npm run gen:validators`)", () => {

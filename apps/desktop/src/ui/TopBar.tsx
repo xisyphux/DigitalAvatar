@@ -1,4 +1,3 @@
-import { Images, MessageSquareText, Mic, MicOff, Presentation, Settings } from "lucide-react";
 import type { SessionState } from "../lib/sessionController.js";
 import { diagnosticsRows, formatElapsed, sessionStatus } from "../lib/status.js";
 
@@ -8,27 +7,17 @@ interface Props {
   portraitRenderer?: string;
   diagnosticsOpen: boolean;
   onToggleDiagnostics(): void;
-  onToggleMicrophone(): void;
-  onOpenAlbum(): void;
-  onOpenTranscript(): void;
-  onOpenSkills(): void;
-  onOpenSettings(): void;
 }
 
+/** Status, call timer and privacy indicators. Tools live in the sidebar, the microphone next to the shutter. */
 export function TopBar({
   state,
   now,
   portraitRenderer,
   diagnosticsOpen,
   onToggleDiagnostics,
-  onToggleMicrophone,
-  onOpenAlbum,
-  onOpenTranscript,
-  onOpenSkills,
-  onOpenSettings,
 }: Props) {
   const status = sessionStatus(state);
-  const micOn = state.consent.microphone;
   const uploading = state.phase === "running" && state.serverConsent?.camera_upload === true;
   return (
     <header className="topbar">
@@ -63,28 +52,6 @@ export function TopBar({
           {state.cameraStream && <span className="privacy-dot camera" title="摄像头使用中" />}
           {state.microphoneLive && <span className="privacy-dot mic" title="麦克风使用中" />}
         </span>
-        <button
-          type="button"
-          className={`icon-btn${micOn ? "" : " off"}`}
-          onClick={onToggleMicrophone}
-          aria-pressed={!micOn}
-          aria-label={micOn ? "关闭麦克风" : "打开麦克风"}
-          title={micOn ? "关闭麦克风" : "打开麦克风"}
-        >
-          {micOn ? <Mic size={18} /> : <MicOff size={18} />}
-        </button>
-        <button type="button" className="icon-btn" onClick={onOpenTranscript} aria-label="对话记录" title="对话记录">
-          <MessageSquareText size={18} />
-        </button>
-        <button type="button" className="icon-btn" onClick={onOpenSkills} aria-label="技能 · PPT 讲解" title="技能 · PPT 讲解">
-          <Presentation size={18} />
-        </button>
-        <button type="button" className="icon-btn" onClick={onOpenAlbum} aria-label="相册" title="相册">
-          <Images size={18} />
-        </button>
-        <button type="button" className="icon-btn" onClick={onOpenSettings} aria-label="设置" title="设置">
-          <Settings size={18} />
-        </button>
       </div>
 
       {diagnosticsOpen && (

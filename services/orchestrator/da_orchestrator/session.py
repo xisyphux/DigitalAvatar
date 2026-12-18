@@ -19,7 +19,7 @@ import secrets
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,9 +84,26 @@ class CachedFrame:
     received_mono: float
 
 
+def resumed_history(history: Sequence[m.HistoryMessage], max_chars: int) -> list[dict[str, str]]:
+    """Chat messages for a resumed conversation: the newest turns within ``max_chars``, trigger tokens scrubbed."""
+    kept: list[dict[str, str]] = []
+    total = 0
+    for item in reversed(history):
+        text = m.TRIGGER_TOKEN_RE.sub("[触发事件]", item.text).strip()
+        if not text:
+            continue
+        if total + len(text) > max_chars:
+            break
+        kept.append({"role": item.role, "content": text})
+        total += len(text)
+    kept.reverse()
+    return kept
+
+
 class Session:
     def __init__(self, session_id: str, settings: Settings, metrics: Metrics,
-                 consent: m.ConsentPayload, client: m.ClientInfo) -> None:
+                 consent: m.ConsentPayload, client: m.ClientInfo,
+                 history: Sequence[m.HistoryMessage] = ()) -> None:
         self.id = session_id
         self.settings = settings
         self.metrics = metrics
@@ -134,6 +151,9 @@ class Session:
         # triggers
         self._triggers: dict[str, Trigger] = {}
         self._last_trigger_mono: dict[str, float] = {}
+
+        # Earlier turns of the conversation the client resumed; prepended to every LLM request.
+        self.prior_history = resumed_history(history, settings.history_context_chars)
 
         # skills / PPT presenter (da_orchestrator.presentation.Presenter, created on first use)
         self.skills: list[m.SkillDocument] = []
@@ -447,14 +467,16 @@ class SessionManager:
     def sessions(self) -> list[Session]:
         return list(self._sessions.values())
 
-    async def create(self, client: m.ClientInfo, consent: m.ConsentPayload) -> Session:
+    async def create(self, client: m.ClientInfo, consent: m.ConsentPayload,
+                     history: Sequence[m.HistoryMessage] = ()) -> Session:
         async with self._lock:
             if len(self._sessions) >= self.settings.max_sessions:
                 raise SessionLimitError(f"session limit {self.settings.max_sessions} reached")
-            session = Session(new_id("s"), self.settings, self.metrics, consent, client)
+            session = Session(new_id("s"), self.settings, self.metrics, consent, client, history)
             self._sessions[session.id] = session
             self.metrics.set_gauge("sessions_active", len(self._sessions))
-            log.info("session created", extra={"session_id": session.id, "platform": client.platform})
+            log.info("session created", extra={"session_id": session.id, "platform": client.platform,
+                                               "history_messages": len(session.prior_history)})
             return session
 
     def get(self, session_id: str) -> Session | None:

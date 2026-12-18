@@ -3,6 +3,7 @@ import type {
   ConsentPayload,
   ConsentState,
   CreateSessionResponse,
+  HistoryMessage,
   PresentationAction,
   ServerEventOf,
   SkillDocument,
@@ -223,18 +224,15 @@ export class SessionController {
     portraitCrop?: PortraitCrop,
     portraitRenderer?: PortraitRenderer,
     voice?: VoiceParams,
+    /** Earlier turns of the saved conversation being continued (sent as LLM context). */
+    history?: readonly HistoryMessage[],
   ): Promise<void> {
-    if (this.state.phase === "starting" || this.state.phase === "running" || this.state.phase === "ending") return;
+    if (this.isActive()) return;
     const generation = ++this.generation;
     this.settings = settings;
     const { consent, camera } = this.state;
-    this.update({
-      ...INITIAL_STATE,
-      consent,
-      camera,
-      phase: "starting",
-      transcript: this.state.transcript,
-    });
+    // Every call starts with an empty transcript; earlier turns live in the saved conversation.
+    this.update({ ...INITIAL_STATE, consent, camera, phase: "starting" });
     try {
       const wholeScene = portraitRenderer === "whole_scene";
       const prepared = portrait ? await prepareSessionPortrait(portrait, wholeScene ? undefined : portraitCrop) : undefined;
@@ -248,6 +246,7 @@ export class SessionController {
         platform: detectPlatform(navigator.userAgent, this.options.shell),
         appVersion: this.options.appVersion,
         consent: this.state.consent,
+        history,
       });
       if (generation !== this.generation) {
         void deleteSession(settings.baseUrl, session.session_id, session.session_token).catch(() => undefined);
@@ -275,6 +274,15 @@ export class SessionController {
       await this.teardown();
       this.update({ phase: "error", error: message });
     }
+  }
+
+  private isActive(): boolean {
+    return this.state.phase === "starting" || this.state.phase === "running" || this.state.phase === "ending";
+  }
+
+  /** Empties the transcript between calls (switching conversations); ignored during a call. */
+  clearTranscript(): void {
+    if (!this.isActive() && this.state.transcript !== EMPTY_TRANSCRIPT) this.transcript({ type: "clear" });
   }
 
   async stop(): Promise<void> {

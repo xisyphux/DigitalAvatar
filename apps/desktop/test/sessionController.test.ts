@@ -124,6 +124,19 @@ describe("microphone consent during startup", () => {
   });
 });
 
+it("sends a continued conversation's turns as context when the call starts", async () => {
+  const session = controller();
+  stubCapture(async () => microphone().stream);
+  const fetch = stubCreateSession(async () => refused());
+  const history = [{ role: "user", text: "我叫小明" }, { role: "assistant", text: "你好，小明" }] as const;
+
+  await session.start(settings, undefined, undefined, undefined, undefined, history);
+  await session.start(settings);
+
+  expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).history).toEqual(history);
+  expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).not.toHaveProperty("history");
+});
+
 it("distinguishes capturing, muted, and missing microphone tracks in running diagnostics", () => {
   const state = { ...controller().getSnapshot(), phase: "running" } as const;
   const label = (input: typeof state) => diagnosticsRows(input).find((row) => row.label === "麦克风")?.value;

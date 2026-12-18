@@ -1,4 +1,4 @@
-import { CameraOff, Hand, Maximize, Mic, Minimize } from "lucide-react";
+import { Hand, Maximize, Mic, MicOff, Minimize } from "lucide-react";
 import { MODES, type ModeId } from "../lib/modes.js";
 import type { SessionState } from "../lib/sessionController.js";
 import { MediaView } from "./MediaView.js";
@@ -13,17 +13,21 @@ interface Props {
   onMode(mode: ModeId): void;
   onShutter(): void;
   onInterrupt(): void;
+  onToggleMicrophone(): void;
   onToggleFullscreen?: () => void;
 }
 
-/** iPhone Camera-style bottom bar: mode strip, then thumbnail · shutter · action. */
+/** iPhone Camera-style bottom bar: mode strip, then microphone (camera preview) · shutter · action. */
 export function CameraControls({
-  state, mode, mirror, photoAction, startDisabled, fullscreen, onMode, onShutter, onInterrupt, onToggleFullscreen,
+  state, mode, mirror, photoAction, startDisabled, fullscreen, onMode, onShutter, onInterrupt, onToggleMicrophone,
+  onToggleFullscreen,
 }: Props) {
   const running = state.phase === "running";
   const busy = state.phase === "starting";
   const shutterLabel = running ? "结束会话" : busy ? "取消连接" : photoAction ?? "开始会话";
   const fullscreenLabel = fullscreen ? "退出全屏" : "全屏显示照片";
+  const micOn = state.consent.microphone;
+  const micLabel = micOn ? "关闭麦克风" : "打开麦克风";
   return (
     <footer className="bottombar">
       <nav className="modes" aria-label="模式">
@@ -43,15 +47,19 @@ export function CameraControls({
 
       <div className="controls">
         <div className="thumb-slot">
-          <div className="thumb" title={state.cameraStream ? "本地摄像头（仅本机）" : "摄像头未开启"}>
-            {state.cameraStream ? (
-              <MediaView stream={state.cameraStream} muted mirrored={mirror} />
-            ) : mode === "voice" ? (
-              <Mic size={20} />
-            ) : (
-              <CameraOff size={20} />
-            )}
-          </div>
+          <button
+            type="button"
+            className={`thumb mic-toggle${micOn ? "" : " muted"}`}
+            onClick={onToggleMicrophone}
+            aria-pressed={!micOn}
+            aria-label={micLabel}
+            title={state.cameraStream ? `${micLabel}（预览仅在本机）` : micLabel}
+          >
+            {state.cameraStream && <MediaView stream={state.cameraStream} muted mirrored={mirror} />}
+            <span className={state.cameraStream ? "thumb-mic-badge" : "thumb-mic-icon"}>
+              {micOn ? <Mic size={state.cameraStream ? 12 : 20} /> : <MicOff size={state.cameraStream ? 12 : 20} />}
+            </span>
+          </button>
         </div>
 
         <button

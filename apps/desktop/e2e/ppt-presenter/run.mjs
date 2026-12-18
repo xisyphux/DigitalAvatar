@@ -1,4 +1,4 @@
-// PPT presenter E2E: writes a skill, starts a conversation, presses "开始讲解", then records slide changes,
+// PPT presenter E2E: saves the present-ppt skill, starts a conversation, presses "开始讲解", then records slide changes,
 // avatar audio, a mid-talk question, "continue", a "next" button press and "stop". Results → $DA_E2E_OUTPUT.
 import { app, BrowserWindow } from "electron";
 import { execFileSync } from "node:child_process";
@@ -85,11 +85,15 @@ async function main() {
     await call(() => [...document.querySelectorAll(".mode")].find((x) => x.textContent.trim() === "语音").click());
 
     stage = "skill";
-    await click("button[aria-label='技能 · PPT 讲解']");
+    await click("button[aria-label='技能']");
+    await poll("skill library", () => exists(".skill-item[data-skill='present-ppt'] .skill-open"));
+    await click(".skill-item[data-skill='present-ppt'] .skill-open");
     await setValue(".skill-editor", SKILL);
     await poll("skill parsed", () => call(() => document.querySelector(".skill-status")?.textContent.includes("present-ppt")));
     results.skillPaths = await call(() => [...document.querySelectorAll(".skill-path .row-label")].map((x) => x.textContent));
     await shot("01-skill-sheet.png");
+    await click(".skill-save");
+    await poll("skill saved", () => exists(".skill-item[data-skill='present-ppt']"));
     await click(".skill-sheet button[aria-label='关闭']");
 
     stage = "connect";
@@ -131,7 +135,7 @@ async function main() {
     });
 
     stage = "start";
-    await click("button[aria-label='技能 · PPT 讲解']");
+    await click("button[aria-label='技能']");
     await poll("开始讲解 enabled", () => call(() => !document.querySelector(".skill-footer .album-button").disabled), 20000);
     await click(".skill-footer .album-button");
     await step("clicked 开始讲解");

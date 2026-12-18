@@ -4,13 +4,15 @@ import type { TranscriptEntry } from "../lib/transcript.js";
 import { Sheet } from "./Sheet.js";
 
 interface Props {
+  /** Title of the saved conversation, or `对话记录` for a new one. */
+  title: string;
   entries: TranscriptEntry[];
   canSend: boolean;
   onSend(text: string): boolean;
   onClose(): void;
 }
 
-export function TranscriptSheet({ entries, canSend, onSend, onClose }: Props) {
+export function TranscriptSheet({ title, entries, canSend, onSend, onClose }: Props) {
   const [text, setText] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   // Block body on purpose: recent Chromium returns a Promise from scrollIntoView, and React would
@@ -26,7 +28,7 @@ export function TranscriptSheet({ entries, canSend, onSend, onClose }: Props) {
 
   return (
     <Sheet
-      title="对话记录"
+      title={title}
       onClose={onClose}
       className="transcript-sheet"
       footer={
@@ -45,7 +47,7 @@ export function TranscriptSheet({ entries, canSend, onSend, onClose }: Props) {
       }
     >
       <div className="bubbles">
-        {entries.length === 0 && <p className="empty">还没有对话。</p>}
+        {entries.length === 0 && <p className="empty">还没有对话。开始通话后，对话会自动保存到左侧列表。</p>}
         {entries.map((entry) => (
           <div key={entry.id} className={`bubble ${entry.speaker}${entry.pending ? " pending" : ""}`}>
             {entry.text}

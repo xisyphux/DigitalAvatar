@@ -8,9 +8,13 @@ export interface Preferences {
   hud: boolean;
   /** Mirror the local camera thumbnail (selfie view). */
   mirror: boolean;
+  /** Sidebar folded to an icon rail. */
+  sidebarCollapsed: boolean;
 }
 
-export const DEFAULT_PREFERENCES: Preferences = { mode: "gesture", captions: true, hud: false, mirror: true };
+export const DEFAULT_PREFERENCES: Preferences = {
+  mode: "gesture", captions: true, hud: false, mirror: true, sidebarCollapsed: false,
+};
 
 const KEY = "da.desktop.preferences";
 
@@ -34,6 +38,7 @@ export function parsePreferences(raw: string | null): Preferences {
     captions: bool("captions"),
     hud: bool("hud"),
     mirror: bool("mirror"),
+    sidebarCollapsed: bool("sidebarCollapsed"),
   };
 }
 

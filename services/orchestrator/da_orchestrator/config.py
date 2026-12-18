@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     trigger_cooldown_s: float = 20.0
     trigger_ttl_s: float = 10.0
     persona_prompt: str = ""
+    history_context_chars: int = Field(
+        default=6000, ge=0,
+        description="Earlier turns of a resumed conversation (CreateSessionRequest.history) put before the live "
+                    "dialogue in every LLM request of the session: the newest within this many characters; 0 = off.")
 
     # --- LLM
     llm_provider: Literal["mock", "openai", "codex"] = "mock"

@@ -3,6 +3,7 @@ import {
   type ConsentPayload,
   type CreateSessionRequest,
   type CreateSessionResponse,
+  type HistoryMessage,
 } from "@da/protocol";
 import { portraitRegion, type NormalizedRect, type PortraitCrop, type PortraitRenderer } from "./portraitCrop.js";
 import type { VoiceParams } from "./voices.js";
@@ -54,12 +55,13 @@ async function failure(res: Response, what: string): Promise<ApiError> {
 export async function createSession(
   baseUrl: string,
   clientToken: string,
-  request: { platform: string; appVersion: string; consent: ConsentPayload },
+  request: { platform: string; appVersion: string; consent: ConsentPayload; history?: readonly HistoryMessage[] },
   fetchImpl: FetchLike = fetch,
 ): Promise<CreateSessionResponse> {
   const body: CreateSessionRequest = {
     client: { platform: request.platform, app_version: request.appVersion },
     consent: request.consent,
+    ...(request.history?.length ? { history: [...request.history] } : {}),
   };
   const res = await fetchImpl(`${baseUrl}/v1/sessions`, {
     method: "POST",

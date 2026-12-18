@@ -120,6 +120,8 @@ class LLMProxy:
                       messages: list[dict[str, Any]]) -> PreparedTurn:
         system = [msg for msg in messages if msg.get("role") == "system"]
         rest = [msg for msg in messages if msg.get("role") != "system"]
+        if session is not None and session.prior_history:
+            rest = [*session.prior_history, *rest]
         if self.settings.persona_prompt:
             system = [{"role": "system", "content": self.settings.persona_prompt}]
 
