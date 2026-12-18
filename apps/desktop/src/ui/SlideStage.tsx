@@ -5,13 +5,33 @@ import {
   displayedSlide,
   PRESENTATION_STATUS_TEXT,
   slideImageUrl,
+  talkTime,
   type PresentationView,
 } from "../lib/presentation.js";
+import { formatElapsed } from "../lib/status.js";
+import { useNow } from "./hooks.js";
 
 interface Props {
   view: PresentationView;
   loadImage(url: string): Promise<Blob>;
   onControl(action: PresentationAction, slide?: number): void;
+}
+
+/** Countdown of a timed talk ("请用5分钟介绍"); questions and pauses do not use up the time. */
+function TalkTimer({ view }: { view: PresentationView }) {
+  const now = useNow(view.budgetMs !== null && view.status === "presenting");
+  const time = talkTime(view, now);
+  if (!time || view.plan.length === 0) return null;
+  const over = time.remainingMs < 0;
+  const text = view.status === "finished"
+    ? `用时 ${formatElapsed(time.elapsedMs)} / ${formatElapsed(time.budgetMs)}`
+    : over ? `超时 ${formatElapsed(-time.remainingMs)}` : `剩余 ${formatElapsed(time.remainingMs)}`;
+  return (
+    <span className={`slide-timer${over ? " over" : ""}`}
+      title={`限时 ${formatElapsed(time.budgetMs)}，已讲 ${formatElapsed(time.elapsedMs)}（回答提问和暂停不计时）`}>
+      {text}
+    </span>
+  );
 }
 
 /** Object URLs for slide images, fetched with the session token; the next planned slide is prefetched. */
@@ -75,6 +95,7 @@ export function SlideStage({ view, loadImage, onControl }: Props) {
       <header className="slide-header">
         <span className="slide-title" title={view.fileName}>{view.title || view.fileName || "PPT"}</span>
         <span className={`slide-status ${view.status}`}>{PRESENTATION_STATUS_TEXT[view.status]}</span>
+        <TalkTimer view={view} />
         {slide !== null && view.slideCount > 0 && (
           <span className="slide-counter">第 {slide} / {view.slideCount} 页</span>
         )}

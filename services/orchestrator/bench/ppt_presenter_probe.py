@@ -6,6 +6,8 @@ says "continue". Prints the replies, first-token times and triggers, so tool use
 of the configured LLM can be checked without WebRTC, TTS or a GPU avatar.
 
     uv run python services/orchestrator/bench/ppt_presenter_probe.py --deck /path/to/deck.pptx --slides 4
+    # time budget: the plan, budget and per-slide length targets for a timed request
+    uv run python services/orchestrator/bench/ppt_presenter_probe.py --deck deck.pptx --request "请用5分钟介绍这个PPT"
 
 Tokens come from ``--env-file`` (default deploy/.env: DA_CLIENT_ACCESS_TOKENS, DA_INTERNAL_LLM_KEY).
 """
@@ -38,6 +40,7 @@ class Probe:
         self.base = args.orchestrator.rstrip("/")
         self.deck = Path(args.deck)
         self.skill_path = args.skill_path or str(self.deck)
+        self.request = args.request
         self.client_token = env_value(args.env_file, "DA_CLIENT_ACCESS_TOKENS").split(",")[0]
         self.internal_key = env_value(args.env_file, "DA_INTERNAL_LLM_KEY")
         self.http = httpx.AsyncClient(timeout=180)
@@ -110,10 +113,10 @@ class Probe:
             await self.send("skill.sync", {"skills": [{
                 "name": "present-ppt", "description": "当用户要求讲解、介绍或汇报 PPT 时使用",
                 "body": f"# PPT 讲解\n\nPPT 文件位置：{self.skill_path}\n"}]})
-            reply, first = await self.say("请帮我讲解一下这份PPT")
+            reply, first = await self.say(self.request)
             print(f"[open] first={first and round(first, 2)}s reply={reply!r}")
             state = await self.wait_event("presentation.state", "presenting", 10)
-            print(f"[plan] {state['plan']}")
+            print(f"[plan] {state['plan']} budget_ms={state.get('budget_ms')}")
             key = "lead-in"
             for index in range(slides):
                 await self.played(key)
@@ -141,6 +144,7 @@ def main() -> None:
     parser.add_argument("--deck", required=True, help=".pptx uploaded when the LLM opens the deck")
     parser.add_argument("--skill-path", default=None, help="path written in the skill (default: --deck)")
     parser.add_argument("--slides", type=int, default=3)
+    parser.add_argument("--request", default="请帮我讲解一下这份PPT", help="what the user asks for")
     parser.add_argument("--env-file", type=Path, default=Path("deploy/.env"))
     args = parser.parse_args()
     asyncio.run(Probe(args).run(args.slides))

@@ -22,10 +22,19 @@ export interface PresentationView {
   imageUrlTemplate: string;
   slides: SlideSummary[];
   message: string;
+  /** Requested talk length ("请用5分钟介绍"); null = no time limit. */
+  budgetMs: number | null;
+  /** Talk time used when the state arrived (`elapsedAtMs`, local clock); it only runs while presenting. */
+  elapsedMs: number;
+  elapsedAtMs: number;
 }
 
 /** Merges a `presentation.state`; slide summaries are only resent when the deck changes. */
-export function presentationReducer(prev: PresentationView | null, p: PresentationStatePayload): PresentationView {
+export function presentationReducer(
+  prev: PresentationView | null,
+  p: PresentationStatePayload,
+  receivedAtMs = Date.now(),
+): PresentationView {
   const deckId = p.deck_id ?? null;
   const slides = p.slides ?? (prev && prev.deckId === deckId ? prev.slides : []);
   return {
@@ -41,7 +50,25 @@ export function presentationReducer(prev: PresentationView | null, p: Presentati
     imageUrlTemplate: p.image_url_template ?? "",
     slides,
     message: p.message ?? "",
+    budgetMs: p.budget_ms ?? null,
+    elapsedMs: p.elapsed_ms ?? 0,
+    elapsedAtMs: receivedAtMs,
   };
+}
+
+export interface TalkTime {
+  budgetMs: number;
+  elapsedMs: number;
+  /** Negative once the talk runs over. */
+  remainingMs: number;
+}
+
+/** Time used and left under a time budget, advanced locally while presenting; null without a budget. */
+export function talkTime(view: PresentationView, nowMs: number): TalkTime | null {
+  if (view.budgetMs === null) return null;
+  const running = view.status === "presenting" ? Math.max(0, nowMs - view.elapsedAtMs) : 0;
+  const elapsedMs = view.elapsedMs + running;
+  return { budgetMs: view.budgetMs, elapsedMs, remainingMs: view.budgetMs - elapsedMs };
 }
 
 /** The slide to show: the one being presented, else the first planned one, else slide 1 (preview). */

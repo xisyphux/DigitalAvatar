@@ -35,6 +35,7 @@ from da_orchestrator.presentation import (
     TRIGGER_PREFIX,
     PresentationService,
     Presenter,
+    cap_narration,
     skills_message,
     trim_page_opener,
 )
@@ -66,6 +67,8 @@ class PreparedTurn:
     token: str | None = None
     # Spoken instead of asking the LLM (a bare presenter command such as "继续").
     fixed_reply: str | None = None
+    # A narration under a time budget is ended at the first sentence end past this many spoken characters.
+    max_chars: int | None = None
 
 
 def message_text(message: dict[str, Any]) -> str:
@@ -148,15 +151,17 @@ class LLMProxy:
                     return PreparedTurn(messages=[], used_vision=False, suppressed=True)
                 self.metrics.inc("presentation_narrations_total")
                 return PreparedTurn(messages=narration.messages, used_vision=False, kind="narration",
-                                    presenter=presenter, token=narration.token)
+                                    presenter=presenter, token=narration.token, max_chars=narration.max_chars)
             self.metrics.inc("triggers_consumed_total", reason=trigger.reason)
             rest[-1] = _replace_text(rest[-1], f"[触发事件] {trigger.instruction}")
             user_text = ""
 
         presenter = self._presenter_for(session)
         command = None
+        duration_note = None
         if presenter is not None and user_text:
             await presenter.on_user_turn()
+            duration_note = await presenter.note_duration_request(user_text)
             command = await presenter.apply_spoken_command(user_text)
 
         vision_note: str | None = None
@@ -176,6 +181,8 @@ class LLMProxy:
         if presenter is not None and session is not None:
             extra += [{"role": "system", "content": skills_message(session.skills)},
                       {"role": "system", "content": presenter.context_message()}]
+            if duration_note is not None:
+                extra.append({"role": "system", "content": duration_note})
             if command is not None:
                 extra.append({"role": "system", "content": command.note})
             rest = trim_history(rest, self.settings.presentation_history_chars)
@@ -264,6 +271,8 @@ class LLMProxy:
                     )
                     if prepared.kind == "narration":
                         stream = trim_page_opener(stream)
+                        if prepared.max_chars is not None:
+                            stream = cap_narration(stream, prepared.max_chars)
                 async for delta in stream:
                     await queue.put(delta)
             except ProviderError as exc:

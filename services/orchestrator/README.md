@@ -10,7 +10,7 @@ FastAPI 会话与事件编排服务。设计见 [架构概览](../../docs/archit
 | `llm_proxy.py` | OAC 调用的 OpenAI 兼容 `/llm/v1`（内部 key 鉴权，可被打断）；有技能时附带讲解工具 |
 | `providers/` | LLM/VLM：`mock`、任意 OpenAI 兼容端点，或原型用的 `codex`（`codex app-server`，见 [ADR-0007](../../docs/decisions/0007-codex-cli-prototype-llm.md)） |
 | `auth.py` / `ratelimit.py` / `logging_setup.py` / `metrics.py` | JWT、限流、脱敏 JSON 日志、计数器 |
-| `presentation.py` / `deck.py` / `agent.py` | PPT 讲解（[ADR-0012](../../docs/decisions/0012-ppt-presenter-skills.md)）：<br>- 技能与 LLM 工具；<br>- 文件请求、上传与页面图片；<br>- 逐页讲稿与按播放进度翻页的状态机；<br>- python-pptx 抽取文字，LibreOffice + Poppler 逐页渲染；<br>- 多步工具调用循环 |
+| `presentation.py` / `deck.py` / `agent.py` | PPT 讲解（[ADR-0012](../../docs/decisions/0012-ppt-presenter-skills.md)）：<br>- 技能与 LLM 工具；<br>- 文件请求、上传与页面图片；<br>- 逐页讲稿与按播放进度翻页的状态机；<br>- 讲解时长：按剩余时间分配每页字数，按播放时长校准；<br>- python-pptx 抽取文字，LibreOffice + Poppler 逐页渲染；<br>- 多步工具调用循环 |
 | `bench/ppt_presenter_probe.py` | 不经过 WebRTC，检查 LLM 的工具调用和讲稿（[实测](../../docs/benchmarks/ppt-presenter.md)） |
 
 ```bash

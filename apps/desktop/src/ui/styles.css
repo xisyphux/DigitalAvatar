@@ -1730,6 +1730,18 @@ button:disabled {
   color: var(--label-2);
   font-variant-numeric: tabular-nums;
 }
+.slide-timer {
+  margin-left: auto;
+  flex: none;
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+.slide-timer.over {
+  color: var(--orange);
+}
+.slide-timer + .slide-counter {
+  margin-left: 0;
+}
 .slide-frame {
   position: relative;
   flex: 1;

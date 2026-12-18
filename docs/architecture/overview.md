@@ -153,7 +153,7 @@ TTS 和 LiteAvatar 两行是 PoC 中发现并修复的问题：上游 EdgeTTS �
 
 照片角色的 SDP 应答带有 `portrait_renderer` 与 `portrait_overlay.source`，客户端据此从首帧起按原构图显示视频。用户也可按照片选择「画作口型」（`layout=scene&renderer=painting`，可附加分层头肩动作），由 CPU 驱动嘴眼区域。`DA_WHOLE_SCENE_RENDERER=flashhead` 可关闭 Ditto。各模式的接口格式见[控制协议 §4](protocol.md#4-rest)，部署与模型准备见[部署指南](../deployment.md#flashhead-lite可选)，效果对照见[容器化基准](../benchmarks/container-stack.md#ditto-整图出画与蒙娜丽莎三方对照)。
 
-### 3.7 PPT 讲解（技能 + LLM 工具，协议 1.2）
+### 3.7 PPT 讲解（技能 + LLM 工具，协议 1.2；时长 1.4）
 
 用户在桌面端「技能」面板写一份 `SKILL.md`，内容可以只有 PPT 的文件位置。大模型负责决策，编排器负责节奏，见 [ADR-0012](../decisions/0012-ppt-presenter-skills.md)。
 
@@ -171,7 +171,7 @@ sequenceDiagram
     O->>C: presentation.file_request
     C->>O: PUT presentation/file（Electron 读取本地 .pptx）
     O-->>L: 标题、页数、每页标题
-    L-->>O: start_presentation(slides?)
+    L-->>O: start_presentation(slides?, minutes?)
     O-->>A: "好的，马上开始讲解"
     O->>C: presentation.state（presenting，第 1 页）
     C->>O: avatar.playback ended（这句播完）
@@ -179,7 +179,7 @@ sequenceDiagram
         O->>C: avatar.trigger（presentation:slide:N）+ presentation.state
         C->>A: SendHumanText(token)
         A->>O: /llm/v1（讲稿轮次）
-        O->>L: 本页文字 + 技能中的讲解要求
+        O->>L: 本页文字 + 技能中的讲解要求（限时时附本页字数）
         L-->>A: 讲稿 → TTS → 数字人
         C->>O: avatar.playback ended
     end
@@ -189,6 +189,7 @@ sequenceDiagram
 - **翻页时机**：以 OAC 的 `client_playback` 播放信号为准，不以 LLM 生成完成为准。实测上一页说完约 1.1–1.9 s 后翻页，翻页后约 1.1–1.5 s 开口（[实测](../benchmarks/ppt-presenter.md)）。
 - **讲稿**：python-pptx 抽取文字。先去掉多数页重复出现的页眉页脚和页码，再按纵向重叠分行，大号数字与旁边的单位不会被拆开。每页讲稿在讲到这一页时现写，不预先生成整份讲稿。
 - **页面图片**：LibreOffice 转 PDF 后由 `pdftoppm` 并行逐页渲染，当前页优先。没有 LibreOffice 时客户端显示每页文字。
+- **讲解时长**：用户说“请用5分钟介绍”时，模型填 `minutes` 并按建议页数选页（每页约 25 s）。编排器把剩余时间按剩余页数分配，换算成每页字数写进提示，并按实际播放时长校准语速和翻页间隔；超长讲稿在句末截断，时间用完直接收尾。提问和暂停不计时，客户端显示倒计时。实测“用3分钟介绍”用时 2:55.7，“用5分钟介绍”用时 5:07.4（[实测](../benchmarks/ppt-presenter.md#讲解时长时间预算)）。
 - **打断与问答**：讲解中用户提问会暂停讲解，LLM 结合当前页内容回答，用户说“继续”后接着讲。明确口令（继续、下一页、上一页、跳到第 N 页、结束讲解）由编排器直接执行；话很短时用固定语句确认，不经过 LLM。按钮翻页会先打断正在播放的讲稿。
 
 ## 4. 安全与隐私

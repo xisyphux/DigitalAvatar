@@ -70,6 +70,7 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 2. 正文里写上 PPT 的完整路径即可，例如 `PPT 文件位置：/Users/me/Downloads/汇报.pptx`。也可以点「插入 PPT 文件…」选择文件，面板会自动填入路径。支持 `~/`、Windows 路径和 `file://` 链接，只支持 `.pptx`。正文中的其他要求（例如“附录不讲”“每页不超过 4 句”）会交给大模型。点「保存」。
 3. 开始对话后，点「开始讲解」，或直接说“讲解一下这份 PPT”。大模型会调用工具打开文件：客户端读取本地文件并上传给编排器，然后逐页讲解。
 4. 讲解时，左侧显示当前页（页码、状态、上一页 / 暂停或继续 / 下一页 / 结束），数字人移到右侧，字幕显示在数字人下方。键盘 PageUp / PageDown 翻页。讲解中直接提问会暂停讲解，说“继续”接着讲。
+5. 要限定时长，直接说“请用5分钟介绍这个PPT”（也可以写在技能正文里）。大模型按时长挑选要讲的页，编排器控制每页讲多少；页面标题栏显示剩余时间，讲完后显示“用时 / 限时”。提问、回答和暂停不计时。讲解中说“剩下的用两分钟讲完”可以重设剩余时间。
 
 技能文档只保存在本机，关闭的技能不会发送。客户端只读取**已启用技能里写明的** `.pptx` 路径，即使服务端或大模型要求其他路径也会拒绝。Electron 主进程只读取绝对路径下的常规 `.pptx` 文件，上限 200 MiB。浏览器版（`npm run dev`）不能读取本地文件。
 
@@ -212,6 +213,6 @@ git clone git@github.com:xisyphux/DigitalAvatar.git && cd DigitalAvatar
   - 安装包安装与升级；
   - CI 中的打包作业。
 - 手势 / 姿态阈值为启发式取值，需要用真实数据调参。
-- PPT 讲解的端到端脚本见 [`e2e/ppt-presenter`](e2e/ppt-presenter/run.sh)，需要已构建的应用、Xvfb 和运行中的服务栈，结果见 [PPT 讲解实测](../../docs/benchmarks/ppt-presenter.md)。
+- PPT 讲解的端到端脚本见 [`e2e/ppt-presenter`](e2e/ppt-presenter/run.sh)，需要已构建的应用、Xvfb 和运行中的服务栈，结果见 [PPT 讲解实测](../../docs/benchmarks/ppt-presenter.md)。设 `DA_E2E_REQUEST="请用5分钟介绍这个PPT" DA_E2E_SCENARIO=timed` 时改为发送这句话，并让讲解跑完，用于测量时长控制。
 - `SessionController` 与 React 组件没有单元测试，靠端到端脚本覆盖；纯逻辑模块（`src/lib`、`electron/` 中的安全与令牌逻辑）有单元测试。
 - 原 Tauri 外壳已删除，如需对比可从提交 `57a0ff5` 恢复。

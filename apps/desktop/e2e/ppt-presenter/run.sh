@@ -3,6 +3,7 @@
 #   apps/desktop/e2e/ppt-presenter/run.sh <output dir> <deck.pptx> [timeout seconds]
 # Env: XVFB (Xvfb binary, default on PATH), DA_E2E_ORCHESTRATOR (default http://127.0.0.1:8100),
 #      DA_E2E_TOKEN (client access token; default: read from the orchestrator container).
+#      DA_E2E_REQUEST / DA_E2E_SCENARIO=timed: type a request and let the talk run to its end (see run.mjs).
 set -euo pipefail
 out="${1:?output dir}"; deck="$(realpath -e -- "${2:?deck .pptx}")"; secs="${3:-480}"
 mkdir -p -m 700 -- "$out"; out="$(realpath -e -- "$out")"

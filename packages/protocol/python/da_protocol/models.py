@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.4"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
 
@@ -32,6 +32,7 @@ MAX_FRAME_BASE64_CHARS = 700_000  # ~512 KiB of binary JPEG/WebP
 MAX_SKILLS = 8
 MAX_SKILL_BODY_CHARS = 16_000
 MAX_DECK_SLIDES = 300
+MAX_TALK_BUDGET_MS = 3 * 3600 * 1000
 MAX_HISTORY_MESSAGES = 200
 MAX_HISTORY_MESSAGE_CHARS = 4_000
 
@@ -389,6 +390,11 @@ class PresentationStatePayload(_Model):
     slides: list[SlideSummary] | None = Field(
         default=None, max_length=MAX_DECK_SLIDES, description="Sent when a deck is (re)loaded; cache by deck_id.")
     message: Annotated[str, Field(max_length=512)] = ""
+    budget_ms: Annotated[int, Field(ge=0, le=MAX_TALK_BUDGET_MS)] | None = Field(
+        default=None, description="Requested length of the talk (1.4); null = no time limit.")
+    elapsed_ms: Annotated[int, Field(ge=0)] = Field(
+        default=0, description="Talk time used so far (1.4). It only runs while presenting; questions and pauses "
+                               "are not counted, so clients advance it locally only in that status.")
 
 
 class ErrorPayload(_Model):

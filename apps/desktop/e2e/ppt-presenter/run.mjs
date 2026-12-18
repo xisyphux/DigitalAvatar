@@ -1,5 +1,7 @@
 // PPT presenter E2E: saves the present-ppt skill, starts a conversation, presses "开始讲解", then records slide changes,
 // avatar audio, a mid-talk question, "continue", a "next" button press and "stop". Results → $DA_E2E_OUTPUT.
+// DA_E2E_REQUEST types that request instead of pressing the button; DA_E2E_SCENARIO=timed then lets the talk run to
+// its end (e.g. DA_E2E_REQUEST="请用5分钟介绍这个PPT" to measure the time budget).
 import { app, BrowserWindow } from "electron";
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
@@ -12,6 +14,8 @@ import "../../dist-electron/main.js";
 const output = process.env.DA_E2E_OUTPUT;
 const deck = process.env.DA_E2E_DECK;
 const address = process.env.DA_E2E_ORCHESTRATOR ?? "http://127.0.0.1:8100";
+const request = process.env.DA_E2E_REQUEST;
+const scenario = process.env.DA_E2E_SCENARIO ?? "controls";
 const SKILL = `---
 name: present-ppt
 description: 当用户要求讲解、介绍或汇报 PPT 时使用
@@ -65,6 +69,7 @@ async function main() {
     status: document.querySelector(".slide-status")?.textContent ?? null,
     image: !!document.querySelector(".slide-image"),
     message: document.querySelector(".slide-message")?.textContent ?? null,
+    timer: document.querySelector(".slide-timer")?.textContent ?? null,
   }));
   const sendText = async (text) => {
     await click("button[aria-label='对话记录']");
@@ -135,10 +140,15 @@ async function main() {
     });
 
     stage = "start";
-    await click("button[aria-label='技能']");
-    await poll("开始讲解 enabled", () => call(() => !document.querySelector(".skill-footer .album-button").disabled), 20000);
-    await click(".skill-footer .album-button");
-    await step("clicked 开始讲解");
+    if (request) {
+      await sendText(request);
+      await step("sent request", { request });
+    } else {
+      await click("button[aria-label='技能']");
+      await poll("开始讲解 enabled", () => call(() => !document.querySelector(".skill-footer .album-button").disabled), 20000);
+      await click(".skill-footer .album-button");
+      await step("clicked 开始讲解");
+    }
     await poll("deck loading/ready", () => exists(".slide-stage"), 60000);
     await step("slide stage shown", await view());
     await shot("02-opening.png");
@@ -149,47 +159,57 @@ async function main() {
     await delay(4000);
     await shot("03-slide-1.png");
 
-    stage = "auto-advance";
-    for (const n of [2, 3]) {
-      await poll(`slide ${n}`, async () => (await view()).counter?.startsWith(`第 ${n} /`), 120000);
-      await step(`slide ${n}`, await view());
-      await delay(3000);
-      await shot(`04-slide-${n}.png`);
+    if (scenario === "timed") {
+      stage = "timed";
+      await poll("talk finished", async () => (await view()).status === "已讲完", 15 * 60000, 500);
+      await step("finished", await view());
+      await shot("08-finished.png");
+      await poll("closing words finished",
+        () => call(() => !window.__audio.loud && performance.now() - window.__audio.lastLoud > 3000), 90000, 200);
+      await step("closing words finished", await view());
+    } else {
+      stage = "auto-advance";
+      for (const n of [2, 3]) {
+        await poll(`slide ${n}`, async () => (await view()).counter?.startsWith(`第 ${n} /`), 120000);
+        await step(`slide ${n}`, await view());
+        await delay(3000);
+        await shot(`04-slide-${n}.png`);
+      }
+
+      stage = "question";
+      await delay(4000); // mid-way through slide 3
+      await sendText("等一下，灵巡猫和灵巡岛分别是做什么的？");
+      await step("asked question");
+      await poll("paused", async () => (await view()).status === "已暂停", 20000);
+      await step("paused", await view());
+      await delay(2500);
+      await shot("05-question.png");
+      await poll("answer finished", () => call(() => !window.__audio.loud && performance.now() - window.__audio.lastLoud > 2500), 90000, 200);
+      await step("answer finished");
+
+      stage = "resume";
+      await sendText("好的，请继续讲");
+      await step("said continue");
+      await poll("presenting again", async () => (await view()).status === "讲解中", 20000);
+      await step("presenting again", await view());
+      await poll("next slide after resume", async () => (await view()).counter?.startsWith("第 4 /"), 150000);
+      await step("slide 4", await view());
+
+      stage = "buttons";
+      await delay(5000);
+      await click(".slide-controls button[aria-label='下一页']");
+      await step("clicked 下一页");
+      await poll("slide 5", async () => (await view()).counter?.startsWith("第 5 /"), 10000);
+      await step("slide 5", await view());
+      await delay(7000);
+      await shot("06-slide-5-button.png");
+      await click(".slide-controls button[aria-label='结束讲解']");
+      await step("clicked 结束讲解");
+      await poll("stage hidden", async () => !(await exists(".slide-stage")), 10000);
+      await step("stage hidden");
+      await delay(1500);
+      await shot("07-stopped.png");
     }
-
-    stage = "question";
-    await delay(4000); // mid-way through slide 3
-    await sendText("等一下，灵巡猫和灵巡岛分别是做什么的？");
-    await step("asked question");
-    await poll("paused", async () => (await view()).status === "已暂停", 20000);
-    await step("paused", await view());
-    await delay(2500);
-    await shot("05-question.png");
-    await poll("answer finished", () => call(() => !window.__audio.loud && performance.now() - window.__audio.lastLoud > 2500), 90000, 200);
-    await step("answer finished");
-
-    stage = "resume";
-    await sendText("好的，请继续讲");
-    await step("said continue");
-    await poll("presenting again", async () => (await view()).status === "讲解中", 20000);
-    await step("presenting again", await view());
-    await poll("next slide after resume", async () => (await view()).counter?.startsWith("第 4 /"), 150000);
-    await step("slide 4", await view());
-
-    stage = "buttons";
-    await delay(5000);
-    await click(".slide-controls button[aria-label='下一页']");
-    await step("clicked 下一页");
-    await poll("slide 5", async () => (await view()).counter?.startsWith("第 5 /"), 10000);
-    await step("slide 5", await view());
-    await delay(7000);
-    await shot("06-slide-5-button.png");
-    await click(".slide-controls button[aria-label='结束讲解']");
-    await step("clicked 结束讲解");
-    await poll("stage hidden", async () => !(await exists(".slide-stage")), 10000);
-    await step("stage hidden");
-    await delay(1500);
-    await shot("07-stopped.png");
 
     stage = "transcript";
     await click("button[aria-label='对话记录']");

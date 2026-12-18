@@ -56,6 +56,28 @@ READ_TEXT_CHARS = 1000
 READ_NOTES_CHARS = 400
 OUTLINE_CHARS = 1600
 
+# Time budget ("请用5分钟介绍这份PPT"). The agent is asked to plan about SLIDE_TARGET_S per slide; a plan that
+# leaves less than SLIDE_MIN_S per slide is sent back once, then thinned out evenly.
+SLIDE_TARGET_S = 25.0
+SLIDE_MIN_S = 15.0
+BUDGET_MIN_S, BUDGET_MAX_S = 30.0, 3 * 3600.0
+LEAD_IN_RESERVE_S = 4.0  # the "我们马上开始" reply
+CLOSING_RESERVE_S = 10.0  # the closing words (one short sentence under a budget; measured 8–12 s)
+CLOSING_MAX_CHARS = 30
+# Initial pace, recalibrated from every narration that is heard in full: speech rate in spoken characters
+# per second over the whole playback (sentence pauses included; Edge TTS zh-CN at +15 % measured 4.5–4.9)
+# and the non-speech time per slide (generation, first audio, quiet period, flip; measured 1.3–1.8 s).
+SPEECH_RATE_CPS = 4.8
+SLIDE_GAP_S = 2.0
+NARRATION_MIN_CHARS, NARRATION_MAX_CHARS = 30, 260
+# A narration running past this multiple of its target length is ended at the next sentence end.
+NARRATION_CAP_FACTOR = 1.4
+# The length asked from the model is corrected for its bias, but by at most this factor: a model that wrote
+# short twice must not be asked for so much more that it then overruns.
+LENGTH_CORRECTION_MAX = 1.3
+NARRATION_CAP_TAIL = 40
+_FIVE_MINUTE_SLIDES = round((300 - CLOSING_RESERVE_S - LEAD_IN_RESERVE_S) / SLIDE_TARGET_S)
+
 # "这一页讲的是……" openers that Qwen3 keeps using despite the prompt; dropped from the spoken narration.
 _PAGE_OPENER_RE = re.compile(
     r"^\s*(?:这一页|这页|本页|这张PPT|这张幻灯片)(?:主要)?"
@@ -89,11 +111,16 @@ TOOLS: list[dict[str, Any]] = [
     {"type": "function", "function": {
         "name": "start_presentation",
         "description": "在用户屏幕上展示已打开的 PPT 并开始逐页讲解。你这句回复播完后，系统会自动逐页讲解并同步翻页，"
-                       "所以调用后只需用一句话告诉用户马上开始，不要自己讲具体页面。",
+                       "所以调用后只需用一句话告诉用户马上开始，不要自己讲具体页面。"
+                       f"用户要求讲解时长时填 minutes，并按每页约 {SLIDE_TARGET_S:.0f} 秒估算，"
+                       "从整份 PPT 中挑出最重要的页放进 slides，系统会按时长控制每页讲多少。",
         "parameters": {"type": "object", "properties": {
             "from_slide": {"type": "integer", "minimum": 1, "description": "从第几页开始，默认第 1 页"},
             "slides": {"type": "array", "items": {"type": "integer", "minimum": 1},
-                       "description": "只讲这些页（按顺序）；不填则讲全部未隐藏的页"}},
+                       "description": "只讲这些页（按顺序）；不填则讲全部未隐藏的页"},
+            "minutes": {"type": "number", "minimum": 0.5, "maximum": 180,
+                        "description": "用户要求的讲解总时长（分钟），例如“用5分钟介绍”填 5；"
+                                       "用户没有提时长就不要填"}},
             "required": []},
     }},
     {"type": "function", "function": {
@@ -112,6 +139,9 @@ TOOL_RULES = (
     "- 打开 PPT 必须调用 open_presentation，path 用技能文档里写的完整路径，不要编造路径。\n"
     "- 打开成功后直接调用 start_presentation 开始讲解，两次调用之间不要说话（技能文档要求跳过的页不要放进 slides）。"
     "系统会在你这句回复播完后自动逐页讲解并翻页，所以调用后只用一句话告诉用户马上开始，不要自己讲页面内容。\n"
+    "- 用户（或技能文档）要求讲解时长时（例如“用5分钟介绍”），调用 start_presentation 时把 minutes 设为这个时长，"
+    f"并按每页约 {SLIDE_TARGET_S:.0f} 秒估算页数（5 分钟约 {_FIVE_MINUTE_SLIDES} 页），"
+    "从整份 PPT 中挑出最重要的页放进 slides：保留开头页，覆盖前、中、后各个部分，不要只取最前面连续的几页。\n"
     "- 讲解中用户提问时，讲解会自动暂停：结合当前页内容简短回答，然后问用户是否继续。"
     "用户说继续时必须调用 control_presentation(action=\"resume\")，不要自己讲后面页面的内容；"
     "要求翻页、跳页、暂停、结束时调用 control_presentation。\n"
@@ -259,6 +289,182 @@ class SpokenCommand:
     reply: str | None
 
 
+# --------------------------------------------------------------------------- time budget
+
+_NUMBER = r"[0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百]+"
+_DURATION_RE = re.compile(
+    rf"(?P<half_hour>半\s*个?\s*(?:小时|钟头))"
+    rf"|(?P<h>{_NUMBER})\s*个?\s*(?P<h_half>半)?\s*(?:小时|钟头)"
+    rf"|(?P<m>{_NUMBER})\s*(?:分\s*(?P<m_half>半)\s*钟?|分钟|min(?:ute)?s?(?![a-z]))"
+    rf"|(?P<s>{_NUMBER})\s*秒钟?",
+    re.IGNORECASE,
+)
+_PER_SLIDE_RE = re.compile(r"每(?:一)?\s*(?:页|张|部分|个)")
+_AFTER_RE = re.compile(r"\s*(?:以后|之后|以前|之前|后|前)")
+# A new duration said during a talk ("剩下的用两分钟讲完") re-budgets the rest of it.
+_TALK_VERB_RE = re.compile(r"讲|介绍|说完|演示|汇报|过一遍")
+
+
+def _number(text: str) -> float | None:
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+        return float(text)
+    value = chinese_number(text)
+    return float(value) if value is not None else None
+
+
+def parse_duration(text: str) -> float | None:
+    """Seconds of a requested talk length: '用5分钟', '三分半钟', '半小时', '一个半小时', '90秒'; None if none.
+
+    Per-slide limits ("每页不超过1分钟") and points in time ("10分钟后") are not talk lengths.
+    """
+    for match in _DURATION_RE.finditer(text):
+        if _PER_SLIDE_RE.search(text[max(0, match.start() - 8):match.start()]):
+            continue
+        if _AFTER_RE.match(text, match.end()):
+            continue
+        if match.group("half_hour"):
+            return 1800.0
+        if (hours := match.group("h")) and (value := _number(hours)) is not None:
+            return (value + (0.5 if match.group("h_half") else 0.0)) * 3600
+        if (minutes := match.group("m")) and (value := _number(minutes)) is not None:
+            return (value + (0.5 if match.group("m_half") else 0.0)) * 60
+        if (seconds := match.group("s")) and (value := _number(seconds)) is not None:
+            return value
+    return None
+
+
+def clamp_budget(seconds: float) -> float:
+    return min(max(seconds, BUDGET_MIN_S), BUDGET_MAX_S)
+
+
+def duration_text(seconds: float) -> str:
+    """Spoken-style Chinese duration: '45 秒', '5 分钟', '2 分 30 秒'."""
+    total = max(0, round(seconds))
+    if total < 60:
+        return f"{total} 秒"
+    minutes, rest = divmod(total, 60)
+    return f"{minutes} 分钟" if rest == 0 else f"{minutes} 分 {rest} 秒"
+
+
+def max_slides_for(budget_s: float) -> int:
+    """Most slides a talk of this length can cover (at least SLIDE_MIN_S each)."""
+    return max(1, int((budget_s - CLOSING_RESERVE_S - LEAD_IN_RESERVE_S) // SLIDE_MIN_S))
+
+
+def suggested_slides_for(budget_s: float) -> int:
+    return max(1, min(max_slides_for(budget_s),
+                      round((budget_s - CLOSING_RESERVE_S - LEAD_IN_RESERVE_S) / SLIDE_TARGET_S)))
+
+
+def pick_evenly(plan: list[int], count: int) -> list[int]:
+    """``count`` slides spread over ``plan``, keeping its first and last slide."""
+    if count >= len(plan):
+        return list(plan)
+    if count <= 1:
+        return plan[:1]
+    step = (len(plan) - 1) / (count - 1)
+    return [plan[round(i * step)] for i in range(count)]
+
+
+def spoken_chars(text: str) -> int:
+    """Characters that take speaking time (CJK, letters, digits), as the length targets count them."""
+    return sum(1 for char in text if char.isalnum())
+
+
+class TalkClock:
+    """Time spent presenting; it only runs while the talk is ``presenting`` (questions and pauses are free)."""
+
+    def __init__(self) -> None:
+        self._spent = 0.0
+        self._since: float | None = None
+
+    def start(self, now: float) -> None:
+        if self._since is None:
+            self._since = now
+
+    def stop(self, now: float) -> None:
+        if self._since is not None:
+            self._spent += now - self._since
+            self._since = None
+
+    def elapsed(self, now: float) -> float:
+        return self._spent + (now - self._since if self._since is not None else 0.0)
+
+
+def _ema(old: float, sample: float, weight: float = 0.5) -> float:
+    return old + (sample - old) * weight
+
+
+@dataclass
+class Pace:
+    """Speech rate, per-slide overhead and the model's length bias, recalibrated from what was played."""
+
+    rate_cps: float = SPEECH_RATE_CPS
+    gap_s: float = SLIDE_GAP_S
+    # Spoken / asked characters: models tend to overshoot a length target, so the next one is asked shorter.
+    length_bias: float = 1.0
+
+    def observe_speech(self, chars: int, seconds: float) -> None:
+        if chars >= 20 and seconds >= 2.0:
+            self.rate_cps = _ema(self.rate_cps, min(max(chars / seconds, 3.0), 10.0))
+
+    def observe_gap(self, seconds: float) -> None:
+        if seconds >= 0:
+            self.gap_s = _ema(self.gap_s, min(seconds, 15.0))
+
+    def observe_length(self, asked: int, spoken: int) -> None:
+        if asked > 0 and spoken > 0:
+            self.length_bias = _ema(self.length_bias, min(max(spoken / asked, 0.6), 1.8), weight=0.3)
+
+    def slide_chars(self, remaining_s: float, slides_left: int) -> int:
+        """Spoken characters for the next slide so that the remaining slides fit the remaining time."""
+        speech_s = remaining_s / max(1, slides_left) - self.gap_s
+        return int(min(max(speech_s * self.rate_cps, NARRATION_MIN_CHARS), NARRATION_MAX_CHARS))
+
+    def asked_chars(self, target: int) -> int:
+        corrected = target / max(self.length_bias, 1 / LENGTH_CORRECTION_MAX)
+        return max(NARRATION_MIN_CHARS, round(corrected))
+
+    def min_slide_s(self) -> float:
+        return self.gap_s + NARRATION_MIN_CHARS / self.rate_cps
+
+
+_SENTENCE_END = "。！？!?；;…"
+_CLAUSE_END = "，,、：:"
+
+
+async def cap_narration(stream: AsyncIterator[str], limit: int) -> AsyncIterator[str]:
+    """Ends a narration that runs past ``limit`` spoken characters at the next sentence end.
+
+    Without one within NARRATION_CAP_TAIL more characters it ends at the next clause break, at the latest
+    another NARRATION_CAP_TAIL later. Closing the stream early also stops the LLM request.
+    """
+    count = 0
+    try:
+        async for delta in stream:
+            out: list[str] = []
+            for char in delta:
+                if char.isalnum():
+                    count += 1
+                if count >= limit:
+                    if char in _SENTENCE_END:
+                        yield "".join(out) + char
+                        return
+                    if count >= limit + NARRATION_CAP_TAIL and char in _CLAUSE_END:
+                        yield "".join(out) + "。"
+                        return
+                    if count >= limit + 2 * NARRATION_CAP_TAIL:
+                        yield "".join(out) + char + "。"
+                        return
+                out.append(char)
+            if out:
+                yield "".join(out)
+    finally:
+        aclose = getattr(stream, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
 # --------------------------------------------------------------------------- file transfer
 
 
@@ -383,6 +589,11 @@ class Narration:
     messages: list[dict[str, Any]]
     token: str
     slide: int | None  # None for the closing words
+    max_chars: int | None = None  # spoken length cap under a time budget
+
+
+def _now() -> float:
+    return time.monotonic()
 
 
 class Presenter:
@@ -397,7 +608,19 @@ class Presenter:
         self.service = service
         self.session = session
         self.settings = service.settings
-        self.status = m.PresentationStatus.IDLE
+        self._status = m.PresentationStatus.IDLE
+        # Time budget: target length of the talk (None = no limit) and the presenting time spent on it.
+        self.budget_s: float | None = None
+        self._clock = TalkClock()
+        self._pace = Pace()
+        self._requested_s: float | None = None  # a duration said in the current user turn
+        self._fit_warned = False
+        self._time_skipped = 0
+        self._target_chars: int | None = None
+        self._asked_chars: int | None = None
+        self._narrate_at: float | None = None
+        self._last_play_s: float | None = None
+        self._cycle_ok = False
         self.deck: Deck | None = None
         self.images = m.SlideImages.PENDING
         self.plan: list[int] = []
@@ -415,6 +638,8 @@ class Presenter:
         self._last_narration = ""
         self._playback: set[str] = set()
         self._playback_outcome = m.PlaybackPhase.ENDED
+        self._pb_started_at = 0.0
+        self._pb_ended_at = 0.0
         self._pb_version = 0
         self._pb_cond = asyncio.Condition()
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -422,6 +647,21 @@ class Presenter:
         self._closed = False
 
     # ------------------------------------------------------------------ state
+
+    @property
+    def status(self) -> m.PresentationStatus:
+        return self._status
+
+    @status.setter
+    def status(self, value: m.PresentationStatus) -> None:
+        if value == m.PresentationStatus.PRESENTING:
+            self._clock.start(_now())
+        else:
+            self._clock.stop(_now())
+        self._status = value
+
+    def talk_elapsed_s(self) -> float:
+        return self._clock.elapsed(_now())
 
     @property
     def current_slide(self) -> int | None:
@@ -461,6 +701,9 @@ class Presenter:
             image_url_template=self.service.image_url_template(self.session.id, deck.deck_id) if deck else "",
             slides=slides,
             message=self.message[:512],
+            budget_ms=(min(round(self.budget_s * 1000), m.MAX_TALK_BUDGET_MS)
+                       if self.budget_s is not None and self.plan else None),
+            elapsed_ms=round(self.talk_elapsed_s() * 1000) if self.plan else 0,
         ))
 
     def context_message(self) -> str:
@@ -485,6 +728,9 @@ class Presenter:
             lines.append("还没有开始讲解。")
         if self.plan:
             lines.append("本次讲解的页：" + "、".join(str(n) for n in self.plan) + "。")
+        if self.budget_s is not None and self.plan:
+            lines.append(f"本次讲解限时约 {duration_text(self.budget_s)}，已经讲了约 "
+                         f"{duration_text(self.talk_elapsed_s())}（回答提问和暂停的时间不计入）。")
         outline = "；".join(f"{s.number} {s.title}" for s in deck.slides)
         lines.append("各页标题：" + outline[:OUTLINE_CHARS])
         if slide is not None:
@@ -571,11 +817,17 @@ class Presenter:
         return _result(False, error=reason)
 
     def _outline_result(self, deck: Deck, *, reused: bool) -> str:
+        next_step = "调用 start_presentation 开始讲解（按技能文档的要求选择要讲的页）。"
+        if self._requested_s is not None:
+            budget = clamp_budget(self._requested_s)
+            next_step = (f"用户要求讲约 {duration_text(budget)}：调用 start_presentation 时填 minutes={budget / 60:g}，"
+                         f"并从整份 PPT 中挑出最重要的约 {suggested_slides_for(budget)} 页放进 slides"
+                         "（保留开头页，覆盖前、中、后各个部分）。")
         return _result(
             True, title=deck.title, file_name=deck.file_name, slide_count=deck.slide_count, already_open=reused,
             slides=[{"n": s.number, "title": s.title} for s in deck.slides],
             hidden=[s.number for s in deck.slides if s.hidden],
-            next_step="调用 start_presentation 开始讲解（按技能文档的要求选择要讲的页）。",
+            next_step=next_step,
         )
 
     def _tool_read(self, args: dict[str, Any]) -> str:
@@ -605,14 +857,43 @@ class Presenter:
             plan = [n for n in deck.visible_numbers() if n >= first]
         if not plan:
             return _result(False, error="没有可以讲的页。")
+        minutes = _float_or_none(args.get("minutes"))
+        from_tool = minutes is not None and minutes > 0
+        budget = minutes * 60 if minutes is not None and from_tool else self._requested_s
+        budget = clamp_budget(budget) if budget is not None else None
+        note = None
+        if budget is not None and len(plan) > (fit := max_slides_for(budget)):
+            if not self._fit_warned:
+                # Let the model choose which slides matter; thin out evenly only if it insists.
+                self._fit_warned = True
+                self.service.metrics.inc("presentation_budget_rejected_plans_total")
+                return _result(
+                    False, error=f"{duration_text(budget)}讲不完 {len(plan)} 页：每页至少要约 {SLIDE_MIN_S:.0f} 秒，"
+                                 f"最多只能讲 {fit} 页。",
+                    next_step=f"从各页标题中选出最重要的约 {suggested_slides_for(budget)} 页"
+                              "（保留开头页，覆盖整份 PPT），"
+                              f"直接再调用 start_presentation(slides=[...], minutes={budget / 60:g})，调用前不要说话。")
+            plan = pick_evenly(plan, fit)
+            note = f"页数太多，系统按时长平均选了其中 {fit} 页。"
+            self.service.metrics.inc("presentation_budget_trimmed_plans_total")
+        self._fit_warned = False
         self.plan, self.cursor, self.slide_done = plan, 0, False
+        self.budget_s, self._clock, self._time_skipped = budget, TalkClock(), 0
         self.status, self.message = m.PresentationStatus.PRESENTING, ""
         self._begin_lead_in()
         await self.emit_state()
-        self.service.metrics.inc("presentations_started_total")
-        return _result(True, plan=plan, next_step="讲解会在你这句回复播完后自动开始并自动翻页。"
-                                                  "现在只用一句话告诉用户马上开始，"
-                                                  "不要讲任何页面的内容。")
+        self.service.metrics.inc("presentations_started_total", budget=str(budget is not None).lower())
+        log.info("presentation started", extra={
+            "session_id": self.session.id, "slides": len(plan), "budget_s": budget,
+            "budget_from": "tool" if from_tool else "request" if budget is not None else None})
+        fields: dict[str, Any] = {"plan": plan}
+        if budget is not None:
+            fields["minutes"] = round(budget / 60, 1)
+            if note:
+                fields["note"] = note
+        return _result(True, **fields, next_step="讲解会在你这句回复播完后自动开始并自动翻页。"
+                                                 "现在只用一句话告诉用户马上开始，"
+                                                 "不要讲任何页面的内容。")
 
     # ------------------------------------------------------------------ control (tools and buttons)
 
@@ -623,7 +904,7 @@ class Presenter:
             self._bump()
             self.plan, self.cursor, self.phase = [], 0, "idle"
             self.status = m.PresentationStatus.READY if deck else m.PresentationStatus.IDLE
-            self.message = ""
+            self.message, self.budget_s = "", None
             await self.emit_state()
             return _result(True, status=self.status.value)
         if deck is None or not self.plan:
@@ -688,6 +969,34 @@ class Presenter:
         if self.status == m.PresentationStatus.PRESENTING:
             await self._pause("讲解已暂停（用户提问）。")
 
+    async def note_duration_request(self, text: str) -> str | None:
+        """Remembers a talk length said in this turn ("请用5分钟介绍") for start_presentation.
+
+        During a talk, "剩下的用两分钟讲完" re-budgets the remaining slides at once (thinning them out if they
+        cannot fit); returns a note for the LLM then.
+        """
+        seconds = parse_duration(text)
+        self._requested_s = seconds
+        if (seconds is None or not self.plan or not _TALK_VERB_RE.search(text)
+                or self.status not in (m.PresentationStatus.PRESENTING, m.PresentationStatus.PAUSED)):
+            return None
+        budget = clamp_budget(seconds)
+        first = self.cursor + (1 if self.slide_done else 0)
+        rest = self.plan[first:]
+        if not rest:
+            return None
+        fit = max_slides_for(budget)
+        trimmed = len(rest) > fit
+        if trimmed:
+            self.plan = self.plan[:first] + pick_evenly(rest, fit)
+        self.budget_s = self.talk_elapsed_s() + budget
+        self._time_skipped = 0
+        await self.emit_state()
+        self.service.metrics.inc("presentation_budget_changes_total")
+        kept = f"，剩下的页里只讲 {fit} 页（第 {'、'.join(str(n) for n in self.plan[first:])} 页）" if trimmed else ""
+        return (f"[讲解时长] 已按用户要求把剩下的讲解控制在约 {duration_text(budget)}{kept}。"
+                "用一句话确认；用户要求继续时调用 control_presentation(resume)。")
+
     async def apply_spoken_command(self, text: str) -> SpokenCommand | None:
         """Runs an unambiguous spoken command and says what to tell the user; None when there was none."""
         if self.deck is None or not self.plan:
@@ -724,10 +1033,14 @@ class Presenter:
 
     async def on_playback(self, phase: m.PlaybackPhase, stream_key: str) -> None:
         if phase == m.PlaybackPhase.STARTED:
+            if not self._playback:
+                self._pb_started_at = _now()
             self._playback.add(stream_key)
         else:
             self._playback.discard(stream_key)
             self._playback_outcome = phase
+            if not self._playback:
+                self._pb_ended_at = _now()
             heard = self._heard_slide
             if heard is not None and not self._playback:
                 self._heard_slide = None
@@ -766,11 +1079,16 @@ class Presenter:
         self._narration_started = True
         persona = "\n".join(str(msg.get("content", "")) for msg in system).strip()
         if trigger.reason == CLOSING_REASON:
+            skipped = (f"因为时间关系，最后还有 {self._time_skipped} 页没有展开讲；"
+                       "先用半句话说明后面的内容就不展开了，再" if self._time_skipped else "请")
+            timed = self.budget_s is not None
+            length = f"用一句话（{CLOSING_MAX_CHARS} 个字以内）" if timed else "用一两句话"
             content = (f"{persona}\n\n你刚刚讲完了 PPT《{deck.title}》。"
-                       "请用一两句话简短收尾，感谢大家，并邀请听众提问。"
+                       f"{skipped}{length}简短收尾，感谢大家，并邀请听众提问。"
                        "不要使用 Markdown 或列表。")
             return Narration([{"role": "system", "content": content},
-                              {"role": "user", "content": "讲解结束了，请收尾。"}], trigger.token, None)
+                              {"role": "user", "content": "讲解结束了，请收尾。"}], trigger.token, None,
+                             CLOSING_MAX_CHARS if timed else None)
         number = int(trigger.reason.rsplit(":", 1)[1])
         slide = deck.slide(number)
         if slide is None:
@@ -783,12 +1101,19 @@ class Presenter:
         else:
             opening = "直接进入本页内容，不要再次问好。"
         skill_notes = "\n\n".join(s.body.strip() for s in self.session.skills if s.body.strip())
+        asked = self._asked_chars if self.budget_s is not None else None
+        if asked is not None:
+            length = (f"本次讲解限时约 {duration_text(self.budget_s or 0)}，本页只有约 "
+                      f"{max(3, round((self._target_chars or asked) / self._pace.rate_cps))} 秒："
+                      f"控制在 {asked} 个字以内，{_sentence_hint(asked)}，只挑最重要的内容讲，不要超出字数")
+        else:
+            length = "3 到 5 句话，大约 80 到 180 个字"
         parts = [
             persona,
             f"你正在作为数字人讲解员，现场为听众讲解 PPT《{deck.title}》。这份 PPT 共 {deck.slide_count} 页，"
             f"本次讲 {len(self.plan)} 页，现在讲第 {number} 页（本次讲解的第 {position}/{len(self.plan)} 部分）。",
             "讲解要求：\n"
-            "1. 只讲本页，用口语化的中文，3 到 5 句话，大约 80 到 180 个字。\n"
+            f"1. 只讲本页，用口语化的中文，{length}。\n"
             "2. 第一句直接点出本页主题，可以承接上一页自然过渡，但开头说法要和上一页不同，"
             "不要用“这一页”“本页”“这页”开头；再解释关键信息和它的意义。不要逐字照念，不要罗列全部文字，不要念页码。\n"
             "3. 数字、单位和百分比照抄幻灯片原文（保持阿拉伯数字，如“3.5 亿元”“12.6%”），"
@@ -805,13 +1130,43 @@ class Presenter:
         if slide.notes:
             parts.append(f"演讲者备注（如果是编辑说明就忽略）：\n{slide.notes}")
         content = "\n\n".join(part for part in parts if part)
+        cap = (round(self._target_chars * NARRATION_CAP_FACTOR)
+               if self.budget_s is not None and self._target_chars is not None else None)
         return Narration([{"role": "system", "content": content},
-                          {"role": "user", "content": f"请讲第 {number} 页。"}], trigger.token, number)
+                          {"role": "user", "content": f"请讲第 {number} 页。"}], trigger.token, number, cap)
+
+    def _plan_narration(self) -> None:
+        """Length target for the next slide: the remaining time shared by the remaining slides."""
+        self._target_chars = self._asked_chars = None
+        if self.budget_s is None:
+            return
+        remaining = self.budget_s - self.talk_elapsed_s() - CLOSING_RESERVE_S
+        slides_left = len(self.plan) - self.cursor
+        self._target_chars = self._pace.slide_chars(remaining, slides_left)
+        self._asked_chars = self._pace.asked_chars(self._target_chars)
+        log.info("narration budget", extra={
+            "session_id": self.session.id, "slide": self.plan[self.cursor], "remaining_s": round(remaining, 1),
+            "slides_left": slides_left, "target_chars": self._target_chars, "asked_chars": self._asked_chars,
+            "rate_cps": round(self._pace.rate_cps, 2), "gap_s": round(self._pace.gap_s, 2),
+            "length_bias": round(self._pace.length_bias, 2)})
+
+    def _time_is_up(self) -> bool:
+        """Under a budget, not even the shortest narration of one more slide fits before the closing words."""
+        if self.budget_s is None:
+            return False
+        remaining = self.budget_s - self.talk_elapsed_s() - CLOSING_RESERVE_S
+        return remaining < self._pace.min_slide_s()
 
     async def _narrate(self) -> None:
         gen = self._bump()
+        now = _now()
+        if self._cycle_ok and self._narrate_at is not None and self._last_play_s is not None:
+            # One full slide cycle (trigger → speech → quiet → next trigger) minus its speech.
+            self._pace.observe_gap(now - self._narrate_at - self._last_play_s)
+        self._cycle_ok, self._narrate_at, self._last_play_s = False, now, None
         number = self.plan[self.cursor]
         self.phase, self.slide_done = "narrating", False
+        self._plan_narration()
         trigger = self.session.create_directed_trigger(f"{TRIGGER_PREFIX}slide:{number}", f"讲解第 {number} 页")
         self._narration_token, self._narration_started = trigger.token, False
         await self.emit_state()
@@ -851,18 +1206,33 @@ class Presenter:
             await self._pause("讲解被打断。说“继续”或点继续按钮接着讲。")
             return
         self.slide_done = True
+        if outcome == m.PlaybackPhase.ENDED.value and self._last_play_s is not None:
+            chars = spoken_chars(self._last_narration)
+            self._pace.observe_speech(chars, self._last_play_s)
+            if self._asked_chars is not None:
+                self._pace.observe_length(self._asked_chars, chars)
         if self.cursor + 1 < len(self.plan):
+            if self._time_is_up():
+                self._time_skipped = len(self.plan) - self.cursor - 1
+                self.service.metrics.inc("presentation_budget_time_up_total")
+                await self._finish()
+                return
             self.cursor += 1
+            self._cycle_ok = True
             await self._narrate()
         else:
             await self._finish()
 
     async def _wait_reply_played(self, gen: int, start_timeout: float) -> str:
-        """Wait until the reply that was just generated has been heard; returns ended/cancelled/none/stale."""
+        """Wait until the reply that was just generated has been heard; returns ended/cancelled/none/stale.
+
+        ``_last_play_s`` is set to how long it played (first start to last end, across streams).
+        """
         loop = asyncio.get_running_loop()
         start = loop.time()
         hard = start + PLAYBACK_MAX_S
         seen = False
+        first_start = 0.0
         while True:
             version = self._pb_version
             if gen != self._gen:
@@ -871,10 +1241,12 @@ class Presenter:
             if now >= hard:
                 return "timeout"
             if self._playback:
-                seen = True
+                if not seen:
+                    seen, first_start = True, self._pb_started_at
                 await self._wait_change(version, hard - now)
             elif seen:
                 if not await self._wait_change(version, PLAYBACK_QUIET_S):
+                    self._last_play_s = max(0.0, self._pb_ended_at - first_start)
                     return self._playback_outcome.value
             elif now - start >= start_timeout:
                 return "none"
@@ -941,7 +1313,7 @@ class Presenter:
         if self.deck is not None:
             self.deck.cleanup()
         self.deck = None
-        self.plan, self.cursor = [], 0
+        self.plan, self.cursor, self.budget_s = [], 0, None
         self._last_narration = ""
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
@@ -991,6 +1363,27 @@ def _int_or_none(value: Any) -> int | None:
     if isinstance(value, float) and value.is_integer():
         return int(value)
     return None
+
+
+def _float_or_none(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError):
+            return float(value.strip())
+    return None
+
+
+def _sentence_hint(chars: int) -> str:
+    if chars <= 50:
+        return "一两句话"
+    if chars <= 100:
+        return "两三句话"
+    if chars <= 160:
+        return "三四句话"
+    return "四五句话"
 
 
 def _file_error_text(exc: FileRequestError) -> str:

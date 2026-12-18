@@ -228,11 +228,11 @@ class Talk:
         self.f = EventFactory(session["session_id"])
         self.sid = session["session_id"]
 
-    def open_and_start(self, deck: bytes) -> tuple[str, dict[str, Any]]:
+    def open_and_start(self, deck: bytes, request: str = "请帮我讲解一下这份PPT") -> tuple[str, dict[str, Any]]:
         self.ws.send_json(self.f.hello())
         self.ws.receive_json()
         self.ws.send_json(self.f.make("skill.sync", {"skills": [SKILL]}))
-        thread, result = in_thread(lambda: chat(self.client, self.sid, "请帮我讲解一下这份PPT"))
+        thread, result = in_thread(lambda: chat(self.client, self.sid, request))
         request = recv(self.ws, "presentation.file_request")
         assert request["path"] == DECK_PATH
         upload = self.client.put(request["upload_url"], content=deck,
@@ -446,3 +446,195 @@ def test_without_skills_turns_have_no_tools(app_factory: Callable[..., TestClien
     assert "测试模式" in chat(client, s["session_id"], "请帮我讲解一下这份PPT")
     assert time.monotonic() - started < 2
     assert client.app.state.manager.get(s["session_id"]).presenter is None
+
+
+# --------------------------------------------------------------------------- time budget
+
+
+@pytest.mark.parametrize(("text", "seconds"), [
+    ("请用5分钟介绍这个PPT", 300),
+    ("用三分半钟讲一下", 210),
+    ("两分钟以内介绍完", 120),
+    ("给你半小时", 1800),
+    ("一个半小时讲完", 5400),
+    ("用1.5分钟", 90),
+    ("90秒介绍一下", 90),
+    ("5 min 讲完", 300),
+    ("每页不超过1分钟", None),
+    ("10分钟后开始讲", None),
+    ("讲一下第5页", None),
+    ("这门课考了5分", None),
+])
+def test_requested_talk_length_is_parsed(text: str, seconds: float | None) -> None:
+    assert presentation.parse_duration(text) == seconds
+
+
+def test_pace_shares_the_remaining_time_and_learns_from_playback() -> None:
+    pace = presentation.Pace(rate_cps=6.5, gap_s=3.0)
+    assert pace.slide_chars(288, 12) == 136  # (24 s - 3 s gap) * 6.5 chars/s
+    assert pace.slide_chars(5, 3) == presentation.NARRATION_MIN_CHARS
+    assert pace.slide_chars(10_000, 1) == presentation.NARRATION_MAX_CHARS
+    pace.observe_speech(130, 26.0)  # 5 chars/s measured
+    pace.observe_gap(5.0)
+    assert (pace.rate_cps, pace.gap_s) == (5.75, 4.0)
+    pace.observe_length(asked=100, spoken=150)  # the model overshoots by 50 %...
+    assert pace.length_bias == 1.15 and pace.asked_chars(130) == 113  # ...so the next slide is asked shorter
+    pace.length_bias = 0.6  # a model that keeps writing short is asked for more, but not unboundedly
+    assert pace.asked_chars(100) == 130
+
+
+def test_overlong_plans_are_thinned_evenly() -> None:
+    assert presentation.max_slides_for(300) == 19 and presentation.suggested_slides_for(300) == 11
+    assert presentation.max_slides_for(20) == 1
+    picked = presentation.pick_evenly(list(range(1, 28)), 5)
+    assert len(picked) == 5 and picked[0] == 1 and picked[-1] == 27 and picked == sorted(set(picked))
+    assert presentation.pick_evenly([1, 3, 4, 5], 9) == [1, 3, 4, 5]
+
+
+def test_talk_clock_runs_only_while_presenting() -> None:
+    clock = presentation.TalkClock()
+    clock.start(0.0)
+    clock.start(5.0)  # still presenting: not restarted
+    clock.stop(10.0)  # a question pauses the talk
+    assert clock.elapsed(50.0) == 10.0
+    clock.start(60.0)
+    assert clock.elapsed(65.0) == 15.0
+
+
+async def _chunks(parts: list[str], closed: list[bool]) -> Any:
+    try:
+        for part in parts:
+            yield part
+    finally:
+        closed.append(True)
+
+
+@pytest.mark.parametrize(("parts", "limit", "spoken"), [
+    (["短短的一句。"], 20, "短短的一句。"),
+    (["一二三四五", "六七八九十。十一", "十二。"], 5, "一二三四五六七八九十。"),
+    (["甲乙丙丁戊己庚辛，壬癸子丑"], 5, "甲乙丙丁戊己庚辛。"),  # no sentence end: cut at a clause break
+])
+async def test_narration_past_its_length_cap_ends_at_a_sentence(
+    parts: list[str], limit: int, spoken: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(presentation, "NARRATION_CAP_TAIL", 3)
+    closed: list[bool] = []
+    out = [delta async for delta in presentation.cap_narration(_chunks(parts, closed), limit)]
+    assert "".join(out) == spoken
+    assert closed == [True]  # the LLM stream is closed, not left generating
+
+
+def test_requested_minutes_budget_the_talk_and_shorten_each_slide(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck(), "请用2分钟讲解一下这份PPT")  # the mock model passes no minutes
+        presenting = recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+        assert presenting["budget_ms"] == 120_000 and presenting["plan"] == [1, 3, 4, 5]
+        played(ws, talk.f, "lead")
+        token = recv(ws, "avatar.trigger")["token"]
+        session = client.app.state.manager.get(s["session_id"])
+        narration = session.presenter.begin_narration(session.consume_trigger(token), [])
+        system = narration.messages[0]["content"]
+        assert "限时约 2 分钟" in system and "个字以内" in system and "80 到 180" not in system
+        assert narration.max_chars is not None
+        chat(client, talk.sid, "这个市场有多大？")
+        paused = recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        spent = session.presenter.talk_elapsed_s()
+        time.sleep(0.2)
+        assert session.presenter.talk_elapsed_s() == spent  # questions do not use up the time
+        assert paused["elapsed_ms"] == pytest.approx(spent * 1000, abs=1)
+
+
+def test_without_a_requested_length_the_talk_has_no_budget(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        presenting = recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+        played(ws, talk.f, "lead")
+        token = recv(ws, "avatar.trigger")["token"]
+        session = client.app.state.manager.get(s["session_id"])
+        narration = session.presenter.begin_narration(session.consume_trigger(token), [])
+    assert "budget_ms" not in presenting  # null fields are omitted on the wire
+    assert "80 到 180" in narration.messages[0]["content"] and narration.max_chars is None
+
+
+class TimedAgentLLM(MockLLM):
+    """Starts a one-minute talk over all slides and insists once after the plan is sent back."""
+
+    def __init__(self) -> None:
+        super().__init__(0)
+        self.tool_results: list[str] = []
+
+    async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                tool_choice: str = "auto") -> Any:
+        last = messages[-1] if messages else {}
+        if last.get("role") == "tool":
+            result = str(last.get("content", ""))
+            self.tool_results.append(result)
+            if '"slide_count"' in result or "最多只能讲" in result:
+                yield ToolCall(f"start{len(self.tool_results)}", "start_presentation", '{"minutes": 1}')
+                return
+        async for item in super().stream_chat_tools(messages, tools=tools, max_tokens=max_tokens,
+                                                    tool_choice=tool_choice):
+            yield item
+
+
+def test_plan_too_long_for_the_time_is_sent_back_once_then_thinned(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    llm = TimedAgentLLM()
+    client = app_factory(llm=llm, presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck(), "请用1分钟讲解一下这份PPT")
+        presenting = recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+    opened = json.loads(llm.tool_results[0])
+    assert "minutes=1" in opened["next_step"] and "约 2 页" in opened["next_step"]  # concrete numbers for the model
+    rejected = json.loads(llm.tool_results[1])
+    assert not rejected["ok"] and "最多只能讲 3 页" in rejected["error"]
+    assert presenting["plan"] == [1, 4, 5] and presenting["budget_ms"] == 60_000
+    assert json.loads(llm.tool_results[2])["note"].startswith("页数太多")
+
+
+def test_when_time_is_up_the_remaining_slides_are_skipped(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck(), "请用2分钟讲解一下这份PPT")
+        talk.narrate_next("lead")  # slide 1
+        session = client.app.state.manager.get(s["session_id"])
+        presenter = session.presenter
+        presenter.budget_s = presenter.talk_elapsed_s() + presentation.CLOSING_RESERVE_S + 1
+        played(ws, talk.f, "n1")
+        trigger = recv(ws, "avatar.trigger")
+        closing = presenter.begin_narration(session.consume_trigger(trigger["token"]), [])
+    assert trigger["reason"] == "presentation:closing" and presenter.status.value == "finished"
+    assert "最后还有 3 页没有展开讲" in closing.messages[0]["content"]
+    assert closing.max_chars == presentation.CLOSING_MAX_CHARS  # short closing words under a budget
+
+
+def test_a_length_said_during_the_talk_rebudgets_the_rest(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")  # slide 1, no budget yet
+        chat(client, talk.sid, "剩下的用1分钟讲完吧")
+        state = recv(ws, "presentation.state", lambda p: p.get("budget_ms") is not None)
+    assert state["plan"] == [1, 4, 5]  # 4 slides do not fit one minute
+    assert 60_000 <= state["budget_ms"] < 62_000

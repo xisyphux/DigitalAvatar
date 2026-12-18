@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.4",
+  "type": "presentation.state",
+  "event_id": "srv-pres-state-12",
+  "session_id": "sess-example",
+  "seq": 12,
+  "timestamp_ms": 1730000000100,
+  "source": "orchestrator",
+  "payload": {
+    "status": "presenting",
+    "deck_id": "deck-3f2a9c",
+    "title": "产品介绍",
+    "file_name": "产品介绍.pptx",
+    "slide_count": 3,
+    "current_slide": 2,
+    "plan": [
+      1,
+      2,
+      3
+    ],
+    "images": "ready",
+    "image_url_template": "http://127.0.0.1:8100/v1/sessions/sess-example/presentation/deck-3f2a9c/slides/{n}.png",
+    "budget_ms": 300000,
+    "elapsed_ms": 84500
+  }
+}

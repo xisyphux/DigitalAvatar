@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.3",
+  "schema_version": "1.4",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -84,7 +84,7 @@
 | `fusion.state` | 感知融合摘要（UI 展示） |
 | `avatar.motion_state`（1.1） | `motion`、`accepted`、`origin`（`client` 按钮 / `voice` 语音识别）、`reason`、`ref_event_id?`。同一会话两次动作至少间隔 1.5 s |
 | `presentation.file_request`（1.2） | `request_id`、`path`、`max_bytes`、`upload_url`、`timeout_ms`。LLM 调用 `open_presentation` 时发出；客户端只读取用户技能里写明的路径 |
-| `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message` |
+| `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message`；`budget_ms`（1.4，讲解限时，未限时不发送）、`elapsed_ms`（1.4，已讲时间，只在 presenting 状态计时，客户端在该状态下本地推进倒计时） |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
 
@@ -164,8 +164,9 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 2. 用户说“讲解一下这份 PPT”（或点「开始讲解」，客户端把同样的话作为文字发给数字人），LLM 调用 `open_presentation(path)`。编排器只接受技能中出现过的 `.pptx` 路径，模型写错目录但文件名唯一时纠正为技能里的路径。
 3. 编排器发 `presentation.file_request`。客户端再次核对路径确实写在已启用的技能里，由 Electron 主进程读取本地文件，`PUT` 到上述接口。上传地址只取路径和查询串，拼在客户端配置的编排器地址后面，文件不会被发到其他主机。
 4. 编排器用 python-pptx 抽取每页文字，用 LibreOffice 和 Poppler 渲染页面图片。图片逐页发布（`ready_slides`），当前页优先。
-5. LLM 调用 `start_presentation(from_slide?, slides?)` 后，编排器逐页发 `avatar.trigger`（`reason` 为 `presentation:slide:N`，收尾为 `presentation:closing`）。每页一轮，讲稿由 LLM 根据该页文字现写。只有收到上一段回复的 `avatar.playback` ended，并经过 0.6 s 静默后，才翻到下一页。
-6. 讲解中用户说话（非触发轮次）或打断，状态变为 `paused`。LLM 结合当前页回答，用户说“继续”时调用 `control_presentation(resume)`。明确口令（继续、下一页、上一页、跳到第 N 页、结束讲解，带否定词的除外）由编排器直接执行，这一轮不再提供工具；话不超过 16 个字时用固定语句确认。被打断的页会重讲，已完整播完的页不重讲。
+5. LLM 调用 `start_presentation(from_slide?, slides?, minutes?)` 后，编排器逐页发 `avatar.trigger`（`reason` 为 `presentation:slide:N`，收尾为 `presentation:closing`）。每页一轮，讲稿由 LLM 根据该页文字现写。只有收到上一段回复的 `avatar.playback` ended，并经过 0.6 s 静默后，才翻到下一页。
+6. 讲解时长（1.4）：用户要求时长时（“请用5分钟介绍”），LLM 调用 `start_presentation(minutes=5, slides=[...])`；模型没填时，编排器用从用户本轮原话中解析出的时长。编排器按剩余时间和剩余页数决定每页字数，并按实际播放时长校准；页数明显放不下时退回一次让模型重选，坚持则均匀抽样。时间用完直接收尾。`presentation.state` 带 `budget_ms` / `elapsed_ms`，提问和暂停不计时。
+7. 讲解中用户说话（非触发轮次）或打断，状态变为 `paused`。LLM 结合当前页回答，用户说“继续”时调用 `control_presentation(resume)`。明确口令（继续、下一页、上一页、跳到第 N 页、结束讲解，带否定词的除外）由编排器直接执行，这一轮不再提供工具；话不超过 16 个字时用固定语句确认。被打断的页会重讲，已完整播完的页不重讲。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 

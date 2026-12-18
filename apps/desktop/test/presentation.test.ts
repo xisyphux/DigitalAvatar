@@ -7,6 +7,7 @@ import {
   presentationOnStage,
   presentationReducer,
   slideImageUrl,
+  talkTime,
 } from "../src/lib/presentation.js";
 
 const loaded: PresentationStatePayload = {
@@ -41,6 +42,24 @@ describe("presentationReducer", () => {
     const view = presentationReducer(null, { ...loaded, ready_slides: [1] });
     expect(slideImageUrl(view, 1)).toContain("/slides/1.png");
     expect(slideImageUrl(view, 2)).toBeNull();
+  });
+});
+
+describe("talkTime", () => {
+  const timed: PresentationStatePayload = { ...loaded, status: "presenting", plan: [1, 2], budget_ms: 300_000,
+    elapsed_ms: 60_000 };
+
+  it("counts down locally only while presenting", () => {
+    const view = presentationReducer(null, timed, 1_000);
+    expect(talkTime(view, 11_000)).toEqual({ budgetMs: 300_000, elapsedMs: 70_000, remainingMs: 230_000 });
+    const paused = presentationReducer(view, { ...timed, status: "paused", elapsed_ms: 70_000 }, 11_000);
+    expect(talkTime(paused, 99_000)?.elapsedMs).toBe(70_000); // questions and pauses do not use up the time
+  });
+
+  it("goes negative when the talk runs over and is absent without a budget", () => {
+    const view = presentationReducer(null, { ...timed, elapsed_ms: 299_000 }, 0);
+    expect(talkTime(view, 5_000)?.remainingMs).toBe(-4_000);
+    expect(talkTime(presentationReducer(null, loaded), 5_000)).toBeNull();
   });
 });
 

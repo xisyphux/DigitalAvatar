@@ -300,6 +300,10 @@ export interface PresentationStatePayload {
   /** Sent when a deck is (re)loaded; cache by `deck_id`. */
   slides?: SlideSummary[] | null;
   message?: string;
+  /** Requested length of the talk in ms (1.4); null/absent = no time limit. */
+  budget_ms?: number | null;
+  /** Talk time used so far (1.4). Runs only while `presenting`; questions and pauses are not counted. */
+  elapsed_ms?: number;
 }
 
 export interface InterruptAckPayload {
