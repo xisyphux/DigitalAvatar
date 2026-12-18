@@ -14,7 +14,7 @@ from da_orchestrator import presentation
 from da_orchestrator.deck import parse_pptx
 from da_orchestrator.presentation import deck_paths, resolve_requested_path
 from da_orchestrator.providers import ToolCall
-from da_orchestrator.providers.llm import OpenAICompatibleLLM
+from da_orchestrator.providers.llm import MockLLM, OpenAICompatibleLLM
 from fastapi.testclient import TestClient
 from orch_helpers import INTERNAL_KEY, EventFactory, create_session
 from pptx import Presentation
@@ -80,6 +80,26 @@ def test_requested_path_must_come_from_the_skills() -> None:
     assert resolve_requested_path("/somewhere/else.pptx", [DECK_PATH]) == DECK_PATH
 
 
+@pytest.mark.parametrize(("text", "status", "expected"), [
+    ("好的，请继续讲", "paused", ("resume", None)),
+    ("继续吧", "paused", ("resume", None)),
+    ("先不要继续，我还有问题", "paused", None),
+    ("继续吧", "presenting", None),  # already running: nothing to resume
+    ("讲下一页", "presenting", ("next", None)),
+    ("回到上一页", "paused", ("previous", None)),
+    ("跳到第二十七页", "paused", ("goto", 27)),
+    ("翻到第 6 页", "presenting", ("goto", 6)),
+    ("第3页的数据是哪来的？", "paused", None),  # a question about a slide, not a command
+    ("好了，结束讲解吧", "presenting", ("stop", None)),
+    ("继续", "ready", None),
+])
+def test_spoken_presenter_commands(text: str, status: str, expected: tuple[str, int | None] | None) -> None:
+    from da_protocol import models as m
+
+    command = presentation.match_spoken_command(text, m.PresentationStatus(status))
+    assert (None if command is None else (command[0].value, command[1])) == expected
+
+
 def test_parse_pptx_drops_boilerplate_and_keeps_hidden_flag() -> None:
     deck = parse_pptx(make_deck(), file_name="产品 介绍.pptx", deck_id="deck-1")
     assert deck.slide_count == 5
@@ -141,6 +161,25 @@ async def test_openai_provider_assembles_streamed_tool_calls() -> None:
     await llm.aclose()
     assert items == ["好的", ToolCall("call_1", "open_presentation", '{"path": "/a.pptx"}')]
     assert sent[0]["tools"] == presentation.TOOLS and sent[0]["tool_choice"] == "auto"
+
+
+async def test_openai_provider_sends_a_single_leading_system_message() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, text="data: [DONE]\n\n", headers={"content-type": "text/event-stream"})
+
+    llm = OpenAICompatibleLLM("http://llm.test/v1", "k", "qwen", 5, transport=httpx.MockTransport(handler))
+    messages = [{"role": "system", "content": "人设"}, {"role": "system", "content": "[当前时间] 周四"},
+                {"role": "user", "content": "你好"}, {"role": "assistant", "content": "你好呀"},
+                {"role": "user", "content": "讲PPT"}]
+    assert [d async for d in llm.stream_chat(messages, max_tokens=8)] == []
+    assert [d async for d in llm.stream_chat_tools(messages, tools=presentation.TOOLS, max_tokens=8)] == []
+    await llm.aclose()
+    for body in sent:  # Qwen3.5+ templates reject a system message that is not first
+        assert body["messages"][0] == {"role": "system", "content": "人设\n\n[当前时间] 周四"}
+        assert [m["role"] for m in body["messages"]] == ["system", "user", "assistant", "user"]
 
 
 # --------------------------------------------------------------------------- presenter flow (MockLLM)
@@ -326,6 +365,38 @@ async def test_render_slides_maps_pages_and_reports_priority_first(tmp_path: Pat
     assert sorted(images) == [1, 3, 4]
     assert "-f 2 -l 2" in images[3].read_text()  # slide 3 is the second exported page
     assert not (tmp_path / "source.pdf").exists()
+
+
+class NoToolsLLM(MockLLM):
+    """A model that answers "continue" in prose instead of calling control_presentation."""
+
+    async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                tool_choice: str = "auto") -> Any:
+        last = str(messages[-1].get("content", "")) if messages else ""
+        if "继续" in last:
+            yield "好的，下一页讲的是我编出来的内容。"
+            return
+        async for item in super().stream_chat_tools(messages, tools=tools, max_tokens=max_tokens,
+                                                    tool_choice=tool_choice):
+            yield item
+
+
+def test_spoken_continue_resumes_even_if_the_model_skips_the_tool(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(llm=NoToolsLLM(0), presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")
+        chat(client, talk.sid, "这个市场有多大？")
+        recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        reply = chat(client, talk.sid, "好的，请继续讲")
+        recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
+        trigger, _ = talk.narrate_next("resume-reply")
+    assert trigger["reason"] == "presentation:slide:1"
+    assert reply == "好的，我们继续讲第 1 页。"  # a bare command is confirmed without asking the model
 
 
 def test_client_next_supersedes_pending_narration(

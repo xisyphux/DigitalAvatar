@@ -2,7 +2,7 @@
 
 基于双 NVIDIA RTX 5090 Ubuntu 服务器的写实 AI 数字人系统。客户端运行在 Windows/macOS，支持实时语音对话、用户打断、摄像头场景理解、人体姿态和手势识别，以及低延迟写实数字人音视频输出。
 
-> 状态：PoC。P0 环境、P1 单路数字人链路与 Docker Compose 服务栈已在本机实测；当前单机配置为 FlashHead Lite（GPU1）+ 本地 vLLM Qwen3-32B-AWQ（GPU0）+ Edge TTS，结果见 [docs/benchmarks](docs/benchmarks/README.md)。“性能目标”一节仍为目标值，其他未注明实测的指标均为待测假设。
+> 状态：PoC。P0 环境、P1 单路数字人链路与 Docker Compose 服务栈已在本机实测；当前单机配置为 FlashHead Lite（GPU1）+ 本地 vLLM Qwen3.6-35B-A3B-NVFP4（GPU0）+ Edge TTS，结果见 [docs/benchmarks](docs/benchmarks/README.md)。“性能目标”一节仍为目标值，其他未注明实测的指标均为待测假设。
 
 ## 目标与范围
 
@@ -57,7 +57,7 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
 | 数字人引擎 | LiteAvatar（默认）/ FlashHead Lite（单图，当前在用） | 相册整图默认 Ditto，动物正脸用 LivePortrait 动物网络。EchoMimicV2/V3、Wav2Lip 只做过离线对照；MuseTalk 1.5、FlashHead Pro、IMTalker、Avatar Forcing 只做过离线流式对比（[模型调研](docs/benchmarks/model-survey-2026-12.md)） |
 | 动作与手势 | [MediaPipe](https://github.com/google-ai-edge/mediapipe) | 本地运行；动作事件需时间窗口判断 |
 | 语音 | SileroVAD + SenseVoice（运行于 OAC 内）/ Edge TTS（在线） | Edge TTS 为非官方接口；CosyVoice 等自托管 TTS 未接入 |
-| 对话 LLM | 本地 vLLM + Qwen3-32B-AWQ（当前，16K 上下文，Hermes 工具调用）/ Codex CLI（原型）/ OpenAI 兼容云 API / mock | 编排器统一路由，见 [ADR-0006](docs/decisions/0006-mock-providers.md)、[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)。新版 Qwen 对比见[选型调研](docs/benchmarks/llm-survey-2026-12.md) |
+| 对话 LLM | 本地 vLLM + Qwen3.6-35B-A3B-NVFP4（当前，64K 上下文，工具调用）/ Qwen3-32B-AWQ（回退）/ Codex CLI（原型）/ OpenAI 兼容云 API / mock | 编排器统一路由，见 [ADR-0006](docs/decisions/0006-mock-providers.md)、[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)。模型参数配置档在 `deploy/configs/vllm/`，选型与实测见[选型调研](docs/benchmarks/llm-survey-2026-12.md) |
 | PPT 讲解 | 技能文档 + LLM 工具（`open_presentation`、`start_presentation`、`control_presentation` 等）；python-pptx 抽取文字；LibreOffice + Poppler 渲染页面图片 | 讲稿由 LLM 逐页现写，翻页跟随 OAC 的播放开始/结束信号，见 [ADR-0012](docs/decisions/0012-ppt-presenter-skills.md) |
 | 视觉理解 | 按需抽帧 + VLM（Codex 原型 / OpenAI 兼容 API，如 Qwen-VL） | 授权门控、限流、不落盘，见 [ADR-0003](docs/decisions/0003-on-demand-vision-frames.md)；真实 VLM 未实测 |
 | 服务端 | Python + FastAPI | 鉴权、会话、事件融合、编排 |
@@ -74,7 +74,7 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
 - 通过 Compose `device_ids` 绑定显卡（容器内索引会被重映射为 0）：
   - `DA_OAC_GPU`：OAC 数字人引擎，默认 GPU 0。
   - `DA_LLM_GPU`：可选本地 vLLM，默认 GPU 1。
-- **当前单机配置**：vLLM + Qwen3-32B-AWQ 在 GPU 0（实测约 28 GB），OAC（FlashHead Lite + Ditto）在 GPU 1（[部署指南](docs/deployment.md#本地-llmvllm已在线上使用)）。
+- **当前单机配置**：vLLM + Qwen3.6-35B-A3B-NVFP4 在 GPU 0（实测约 28.7 GB），OAC（FlashHead Lite + Ditto）在 GPU 1（[部署指南](docs/deployment.md#本地-llmvllm已在线上使用)）。
 - 显存和吞吐必须逐引擎实测。双卡显存**不会自动合并为 64GB**。
 - 当前主机主板（ASUS PRIME Z790-P WIFI）只有一条 CPU 直连的 PCIe 5.0 x16 插槽，GPU1 走芯片组 PCIe 4.0 x4，两卡之间也不支持 P2P。本机不适合序列并行、张量并行等逐层通信的多卡推理；一个模型要用两张卡时，应按组件拆分（[主板与 PCIe 拓扑](docs/benchmarks/p0-environment.md#主板与-pcie-拓扑2026-12-17)）。
 
@@ -226,7 +226,7 @@ npm run electron:dev -w apps/desktop
 - [x] 双 RTX 5090 环境验证（[P0](docs/benchmarks/p0-environment.md)）
 - [x] P1 数字人 PoC：LiteAvatar + Edge TTS 单路对话、口型、打断（mock LLM，[P1 基线](docs/benchmarks/p1-liteavatar-baseline.md)）
 - [ ] 接入真实云 LLM/VLM 并复测端到端延迟（代码已支持 OpenAI 兼容接口，未实测）
-- [x] 本地 LLM：vLLM v0.33.0 + Qwen3-32B-AWQ 在 RTX 5090（sm_120）上运行无内核报错，单路 11 轮首字中位 84 ms，已用于线上对话。改用后的完整语音链路端到端时延待测（[实测](docs/benchmarks/container-stack.md#本地-llm-评估vllm--qwen32026-11-23)）
+- [x] 本地 LLM：2026-12-18 起改用 vLLM v0.33.0 + `nvidia/Qwen3.6-35B-A3B-NVFP4`，在 RTX 5090 上单路 11 轮首字中位 62 ms，整句中位 149 ms（[实测](docs/benchmarks/llm-survey-2026-12.md#本机实测2026-12-18)）。此前使用的 Qwen3-32B-AWQ 首字中位 84 ms（[实测](docs/benchmarks/container-stack.md#本地-llm-评估vllm--qwen32026-11-23)），保留作回退。用真实麦克风测量完整语音链路的端到端时延待做
 - [ ] 原型用 Codex CLI 作为 LLM/VLM（`DA_*_PROVIDER=codex`，[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)），当前仍作为 VLM 使用：
   - 已用登录账号跑通文字对话与打断。首 token P50 约 4.8 s / P95 约 7.0 s（[实测](docs/benchmarks/codex-llm-smoke.md)）。
   - 线程复用后，复用轮次首 token 约 1.6–1.9 s、首音约 2.8–3.3 s。服务端 ICE 修复后，信令从 5.1 s 降到约 0.13 s（[时延分析](docs/benchmarks/latency-analysis.md)）。

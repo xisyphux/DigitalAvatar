@@ -110,10 +110,10 @@ TOOLS: list[dict[str, Any]] = [
 TOOL_RULES = (
     "工具使用规则：\n"
     "- 打开 PPT 必须调用 open_presentation，path 用技能文档里写的完整路径，不要编造路径。\n"
-    "- 打开成功后调用 start_presentation 开始讲解（技能文档要求跳过的页不要放进 slides）。系统会在你这句回复播完后"
-    "自动逐页讲解并翻页，所以调用后只用一句话告诉用户马上开始，不要自己讲页面内容。\n"
+    "- 打开成功后直接调用 start_presentation 开始讲解，两次调用之间不要说话（技能文档要求跳过的页不要放进 slides）。"
+    "系统会在你这句回复播完后自动逐页讲解并翻页，所以调用后只用一句话告诉用户马上开始，不要自己讲页面内容。\n"
     "- 讲解中用户提问时，讲解会自动暂停：结合当前页内容简短回答，然后问用户是否继续。"
-    "用户说继续时调用 control_presentation(action=\"resume\")；"
+    "用户说继续时必须调用 control_presentation(action=\"resume\")，不要自己讲后面页面的内容；"
     "要求翻页、跳页、暂停、结束时调用 control_presentation。\n"
     "- 回答会被语音播报：用口语化中文，不要使用 Markdown、列表符号或表情。"
 )
@@ -197,6 +197,66 @@ async def trim_page_opener(stream: AsyncIterator[str]) -> AsyncIterator[str]:
 
 def _result(ok: bool, **fields: Any) -> str:
     return json.dumps({"ok": ok, **fields}, ensure_ascii=False)
+
+
+# --------------------------------------------------------------------------- spoken commands
+
+_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_NEGATION_RE = re.compile(r"(?:不要|不用|别|先不|暂时不|不想|不再)")
+_RESUME_RE = re.compile(r"继续|接着(?:讲|说|往下)|往下讲|讲下去")
+_GOTO_RE = re.compile(r"(?:跳到|跳转到|翻到|回到|切到|去)\s*第\s*([0-9一二两三四五六七八九十百]+)\s*页")
+_STOP_RE = re.compile(r"结束讲解|停止讲解|不讲了|讲解结束|结束演示")
+
+
+def chinese_number(text: str) -> int | None:
+    """'12', '十二', '二十七', '一百零三' → int (enough for slide numbers)."""
+    if text.isdigit():
+        return int(text)
+    total, current = 0, 0
+    for char in text:
+        if char in _CN_DIGITS:
+            current = _CN_DIGITS[char]
+        elif char == "十":
+            total += (current or 1) * 10
+            current = 0
+        elif char == "百":
+            total += (current or 1) * 100
+            current = 0
+        else:
+            return None
+    return total + current or None
+
+
+def match_spoken_command(text: str, status: m.PresentationStatus) -> tuple[m.PresentationAction, int | None] | None:
+    """Unambiguous presenter commands in what the user said while a talk is running or paused.
+
+    The LLM remains free to call control_presentation for anything else; these are executed directly because a
+    smaller model sometimes answers "continue" by inventing the next slide instead of calling the tool.
+    """
+    if status not in (m.PresentationStatus.PRESENTING, m.PresentationStatus.PAUSED):
+        return None
+    compact = re.sub(r"\s+", "", text)
+    if _STOP_RE.search(compact):
+        return (m.PresentationAction.STOP, None)
+    if goto := _GOTO_RE.search(compact):
+        number = chinese_number(goto.group(1))
+        return (m.PresentationAction.GOTO, number) if number else None
+    if "下一页" in compact and not _NEGATION_RE.search(compact):
+        return (m.PresentationAction.NEXT, None)
+    if "上一页" in compact and not _NEGATION_RE.search(compact):
+        return (m.PresentationAction.PREVIOUS, None)
+    if (status == m.PresentationStatus.PAUSED and len(compact) <= 16 and _RESUME_RE.search(compact)
+            and not _NEGATION_RE.search(compact)):
+        return (m.PresentationAction.RESUME, None)
+    return None
+
+
+@dataclass(frozen=True)
+class SpokenCommand:
+    """An executed presenter command: a note for the LLM and, for a bare command, a fixed confirmation."""
+
+    note: str
+    reply: str | None
 
 
 # --------------------------------------------------------------------------- file transfer
@@ -417,7 +477,8 @@ class Presenter:
             lines.append(f"正在讲第 {slide.number} 页「{slide.title}」。")
         elif self.status == m.PresentationStatus.PAUSED and slide:
             done = "已经讲完" if self.slide_done else "还没讲完"
-            lines.append(f"讲解已暂停在第 {slide.number} 页「{slide.title}」，这一页{done}。")
+            lines.append(f"讲解已暂停在第 {slide.number} 页「{slide.title}」，这一页{done}。"
+                         "用户要求继续时调用 control_presentation(resume)，不要自己讲后面页面的内容。")
         elif self.status == m.PresentationStatus.FINISHED:
             lines.append("已经全部讲完。")
         else:
@@ -626,6 +687,36 @@ class Presenter:
         """The user spoke (or typed): a question while presenting pauses the talk."""
         if self.status == m.PresentationStatus.PRESENTING:
             await self._pause("讲解已暂停（用户提问）。")
+
+    async def apply_spoken_command(self, text: str) -> SpokenCommand | None:
+        """Runs an unambiguous spoken command and says what to tell the user; None when there was none."""
+        if self.deck is None or not self.plan:
+            return None
+        command = match_spoken_command(text, self.status)
+        if command is None:
+            return None
+        action, slide = command
+        result = json.loads(await self.control(action, slide, via="voice"))
+        self.service.metrics.inc("presentation_spoken_commands_total", action=action.value,
+                                 ok=str(result["ok"]).lower())
+        if not result["ok"]:
+            note = f"[讲解指令] 用户要求{_ACTION_TEXT[action]}，但没有执行：{result.get('error', '')}请用一句话说明。"
+            return SpokenCommand(note=note, reply=None)
+        if action == m.PresentationAction.STOP:
+            return SpokenCommand(note="[讲解指令] 用户要求结束讲解，系统已经结束。请用一句话简短确认。",
+                                 reply="好的，讲解就到这里。")
+        number = int(result["slide"])
+        target = self.deck.slide(number)
+        title = f"「{target.title}」" if target and target.title else ""
+        note = (f"[讲解指令] 用户要求{_ACTION_TEXT[action]}，系统已经切到第 {number} 页{title}，"
+                "你这句回复播完后会自动讲这一页。现在只用一句话简短确认，不要讲任何页面内容，也不要调用工具。")
+        replies = {
+            m.PresentationAction.RESUME: f"好的，我们继续讲第 {number} 页。",
+            m.PresentationAction.NEXT: "好的，我们看下一页。",
+            m.PresentationAction.PREVIOUS: "好的，回到上一页。",
+            m.PresentationAction.GOTO: f"好的，我们跳到第 {number} 页。",
+        }
+        return SpokenCommand(note=note, reply=replies.get(action))
 
     async def on_interrupt(self) -> None:
         if self.status == m.PresentationStatus.PRESENTING:
@@ -878,6 +969,16 @@ class Presenter:
                 await task
         self._drop_deck()
         self.service.remove_session_dir(self.session.id)
+
+
+_ACTION_TEXT = {
+    m.PresentationAction.NEXT: "讲下一页",
+    m.PresentationAction.PREVIOUS: "回到上一页",
+    m.PresentationAction.GOTO: "跳页",
+    m.PresentationAction.PAUSE: "暂停",
+    m.PresentationAction.RESUME: "继续讲解",
+    m.PresentationAction.STOP: "结束讲解",
+}
 
 
 def _int_or_none(value: Any) -> int | None:

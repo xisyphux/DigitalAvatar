@@ -1,0 +1,9 @@
+# vLLM serve profile: Qwen/Qwen3-32B-AWQ on one RTX 5090 (DA_LOCAL_LLM_CONFIG=qwen3-32b-awq).
+# Verified 2026-11-23 (chat) and 2026-12-18 (PPT presenter tool calls); weights ~18.2 GiB, ~31K KV tokens.
+# Model, revision, served name, host, port, API key and memory share come from deploy/docker-compose.yml.
+max-model-len: 16384
+enable-auto-tool-choice: true
+tool-call-parser: hermes
+# Qwen3 thinks before answering unless told not to.
+default-chat-template-kwargs:
+  enable_thinking: false

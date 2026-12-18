@@ -23,6 +23,28 @@ class ProviderError(Exception):
         self.timeout = timeout
 
 
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+    return ""
+
+
+def merge_system_messages(messages: Sequence[ChatMessage]) -> list[ChatMessage]:
+    """All system messages folded into one leading message, in order.
+
+    The orchestrator adds context as extra system messages, but some chat templates (Qwen3.5 and later)
+    reject a system message anywhere except first ("System message must be at the beginning").
+    """
+    system = [msg for msg in messages if msg.get("role") == "system"]
+    if len(system) <= 1 and (not system or messages[0] is system[0]):
+        return list(messages)
+    merged = "\n\n".join(text for msg in system if (text := _text(msg.get("content")).strip()))
+    rest = [msg for msg in messages if msg.get("role") != "system"]
+    return ([{"role": "system", "content": merged}] if merged else []) + rest
+
+
 @dataclass(frozen=True)
 class ToolCall:
     """A complete function call requested by the model (OpenAI ``tool_calls`` entry)."""
@@ -97,7 +119,8 @@ class OpenAICompatibleLLM:
 
     async def stream_chat(self, messages: Sequence[ChatMessage], *, max_tokens: int,
                           conversation_id: str | None = None) -> AsyncIterator[str]:
-        body = {"model": self._model, "messages": list(messages), "stream": True, "max_tokens": max_tokens}
+        body = {"model": self._model, "messages": merge_system_messages(messages), "stream": True,
+                "max_tokens": max_tokens}
         try:
             async with self._client.stream("POST", "chat/completions", json=body) as resp:
                 if resp.status_code >= 400:
@@ -129,7 +152,7 @@ class OpenAICompatibleLLM:
     async def stream_chat_tools(self, messages: Sequence[ChatMessage], *, tools: Sequence[dict[str, Any]],
                                 max_tokens: int, tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
         """Like ``stream_chat`` but with OpenAI ``tools``; complete tool calls are yielded after the text."""
-        body: dict[str, Any] = {"model": self._model, "messages": list(messages), "stream": True,
+        body: dict[str, Any] = {"model": self._model, "messages": merge_system_messages(messages), "stream": True,
                                 "max_tokens": max_tokens}
         if tools:
             body["tools"] = list(tools)

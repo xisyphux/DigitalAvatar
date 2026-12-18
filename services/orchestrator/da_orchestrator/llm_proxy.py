@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -48,6 +49,8 @@ FALLBACK_REPLY = "抱歉，我这边出了点问题，请再说一次。"
 # heartbeats a superseded request (e.g. VAD split an utterance at a comma) blocks that handler until the
 # LLM's first token (2.5-4 s with Codex) before the follow-up request can even be sent.
 SSE_HEARTBEAT_S = 0.25
+# A presenter command this short ("好的，继续吧") is confirmed with a fixed sentence instead of the LLM.
+BARE_COMMAND_CHARS = 16
 _END = object()
 
 
@@ -61,6 +64,8 @@ class PreparedTurn:
     tools: list[dict[str, Any]] | None = None
     presenter: Presenter | None = None
     token: str | None = None
+    # Spoken instead of asking the LLM (a bare presenter command such as "继续").
+    fixed_reply: str | None = None
 
 
 def message_text(message: dict[str, Any]) -> str:
@@ -147,8 +152,10 @@ class LLMProxy:
             user_text = ""
 
         presenter = self._presenter_for(session)
+        command = None
         if presenter is not None and user_text:
             await presenter.on_user_turn()
+            command = await presenter.apply_spoken_command(user_text)
 
         vision_note: str | None = None
         unavailable: str | None = None
@@ -167,9 +174,15 @@ class LLMProxy:
         if presenter is not None and session is not None:
             extra += [{"role": "system", "content": skills_message(session.skills)},
                       {"role": "system", "content": presenter.context_message()}]
+            if command is not None:
+                extra.append({"role": "system", "content": command.note})
             rest = trim_history(rest, self.settings.presentation_history_chars)
-            return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, kind="agent", tools=TOOLS,
-                                presenter=presenter)
+            # An executed spoken command must not be repeated by a tool call (it would skip a slide twice). A bare
+            # command gets a fixed confirmation: models tend to start narrating (and inventing) the next slide.
+            bare = command is not None and len(re.sub(r"\s+", "", user_text)) <= BARE_COMMAND_CHARS
+            return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, kind="agent",
+                                tools=None if command is not None else TOOLS, presenter=presenter,
+                                fixed_reply=command.reply if bare and command is not None else None)
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
 
     def _presenter_for(self, session: Session | None) -> Presenter | None:
@@ -236,7 +249,9 @@ class LLMProxy:
         async def produce() -> None:
             try:
                 stream: AsyncIterator[str]
-                if prepared.tools and prepared.presenter is not None and isinstance(self.llm, ToolCallingLLM):
+                if prepared.fixed_reply is not None:
+                    stream = _single(prepared.fixed_reply)
+                elif prepared.tools and prepared.presenter is not None and isinstance(self.llm, ToolCallingLLM):
                     stream = run_tool_loop(self.llm, prepared.messages, prepared.tools, prepared.presenter,
                                            max_tokens=self.settings.llm_max_tokens,
                                            max_steps=self.settings.presentation_tool_steps)
@@ -413,6 +428,10 @@ async def _sse(deltas: AsyncIterator[str], completion_id: str, model: str,
         aclose = getattr(deltas, "aclose", None)
         if aclose is not None:
             await aclose()
+
+
+async def _single(text: str) -> AsyncIterator[str]:
+    yield text
 
 
 async def _next_delta(deltas: AsyncIterator[str]) -> str:

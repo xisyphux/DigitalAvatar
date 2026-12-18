@@ -1,6 +1,7 @@
 # 本地 LLM 选型调研：Qwen3-32B-AWQ 是否该升级（2026-12-18）
 
-> 资料调研，**未下载任何模型，也未实测**。标“已核对”的条目由本仓库维护者直接查看 Hugging Face API 或模型卡确认；其余来自调研代理引用的官方页面与 vLLM 配方，启用前需复核。
+> 前几节为资料调研：标“已核对”的条目由本仓库维护者直接查看 Hugging Face API 或模型卡确认，其余来自调研代理引用的官方页面与 vLLM 配方。
+> 同日按建议下载并换上 `nvidia/Qwen3.6-35B-A3B-NVFP4`，结果见[本机实测](#本机实测2026-12-18)。
 
 ## 结论
 
@@ -10,7 +11,7 @@
   - 在 Qwen 官方同一张表、同为非思考模式的对比中，Qwen3-30B-A3B-Instruct-2507 的 MMLU-Pro、GPQA、LiveCodeBench、BFCL-v3（工具调用）、τ²-Retail 都高于 Qwen3-32B，但 τ²-Telecom 更低。
   - 更新代模型的公开分数大多是思考模式，不能直接和现在的非思考部署比较。
 - **对 PPT 讲解最有价值的变化**：Qwen3.5 / 3.6 / 3.8 / 4 是原生多模态模型，可以直接看页面图片（图表、照片、架构图）。现在的 Qwen3-32B 是纯文本模型，只能读抽取出的文字。
-- **建议先试 Qwen3.6-35B-A3B（NVFP4 量化）**：MoE 架构，每次只激活约 3B 参数，原生视觉，Apache-2.0。下载约 22 GB，需要你确认后再下载，并在本机实测首 token、工具调用成功率、中文讲稿和显存。
+- **建议先试 Qwen3.6-35B-A3B（NVFP4 量化）**：MoE 架构，每次只激活约 3B 参数，原生视觉，Apache-2.0。**已于 2026-12-18 换上线**，本机实测更快，而且讲稿、问答和工具调用都可用，见下文。
 
 ## 新版本一览
 
@@ -50,10 +51,45 @@
 | Qwen3.6 / 3.8 的 27B FP8 | 约 28.8 GiB | 在 `gpu-memory-utilization=0.9` 下几乎放不下 |
 | Qwen4-35B-A3B | 官方 FP8 约 56 GiB | 单卡放不下，且需要专用 vLLM 镜像 |
 
-vLLM 参数（Qwen3.5 及之后）：`--enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3`，请求时设 `chat_template_kwargs.enable_thinking=false`。要保留视觉能力，就不要加 `--language-model-only`。本仓库可用 `DA_LOCAL_LLM_TOOL_PARSER=qwen3_coder` 和 `DA_LOCAL_LLM_MODEL` 切换。
+vLLM 参数（Qwen3.5 及之后）：`--enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3`，请求时设 `chat_template_kwargs.enable_thinking=false`。要保留视觉能力，就不要加 `--language-model-only`。本仓库把这些参数写在 `deploy/configs/vllm/<配置档>.yaml` 里，用 `DA_LOCAL_LLM_CONFIG` 选择（见[部署指南](../deployment.md#本地-llmvllm已在线上使用)）。
 
-## 升级前要做的事（需要你确认后再做）
+## 本机实测（2026-12-18）
 
-1. 下载候选权重到 `DA_HF_CACHE`。约 22 GB，下载期间不影响线上服务。
-2. 换上新模型后，用 [`ppt_presenter_probe.py`](../../services/orchestrator/bench/ppt_presenter_probe.py) 和现有语音基准对比：首 token、工具调用成功率、讲稿中数字是否正确、显存峰值、并发。
-3. 若新模型的视觉能力可用，再给讲稿轮次加上页面图片，替代现在“只读文字”的方式。这一步需要改代码。
+环境：
+- GPU0：RTX 5090，与 OAC（GPU1）同机运行。
+- `vllm/vllm-openai:v0.33.0`，配置档为 [`qwen3.6-35b-a3b-nvfp4`](../../deploy/configs/vllm/qwen3.6-35b-a3b-nvfp4.yaml)，取自官方配方的 `rtx_5090` 项，未开启 MTP。
+- 权重：`nvidia/Qwen3.6-35B-A3B-NVFP4` `1355db6`，下载约 22 GB，用时约 6 分钟。
+
+对话测试沿用[容器化基准](container-stack.md#本地-llm-评估vllm--qwen32026-11-23)的方法：同样的人设和日期提示，单路 11 轮带历史的短对话，流式请求。Qwen3-32B-AWQ 一栏引用当时的数据。
+
+| | Qwen3-32B-AWQ（回退） | Qwen3.6-35B-A3B-NVFP4（当前） |
+| --- | --- | --- |
+| 启动到健康检查通过 | 约 140–150 s | 115 s |
+| 权重 / GPU0 整卡 | 18.2 GiB / 28.1 GB | 20.3 GiB / 28.7 GB |
+| KV 池（可用 KV 显存） | 约 31K token（7.6 GiB） | 约 46.5 万 token（5.9 GiB，FP8，混合注意力） |
+| 上下文 / 并发上限 | 16K / 约 1.9 路 | 64K / 约 7.1 路 |
+| 首字中位 / 最大 | 84 / 162 ms | **62 / 81 ms** |
+| 整句中位 | 320 ms | **149 ms** |
+| 解码速度 | 未记录 | 约 276 tok/s |
+| 流式工具调用：首个片段 / 完成 | 约 300 / 560 ms | **106 / 288 ms** |
+| PPT 讲稿首 token | 0.13–0.24 s | **0.08–0.09 s** |
+
+行为抽查：
+- 记住了用户的名字。日期和星期都答对（当天为星期五）。
+- 能原样复述上一轮讲的笑话，Qwen3-32B 当时做不到。
+- 总结对话时编造了“聊了天气”。
+- 没有出现思考内容（`reasoning_content` 为空）。
+- 讲稿中的数字（3.09 亿、40.28 万、202 万+、556 万+）照原文读出。
+
+发现的问题和处理：
+- **聊天模板只允许第一条消息是 system**，编排器原先的多条 system 消息会被拒绝（400）。现在在 OpenAI 兼容提供方中统一合并为一条。
+- **用户说“继续”时，模型有时不调用 resume 工具，而是自己编出下一页的内容。** 现在由编排器直接执行明确口令，话很短时用固定语句确认（见 [PPT 讲解实测](ppt-presenter.md)）。
+
+未测：
+- 多路并发；
+- MTP 投机解码（配方中为可选项）；
+- 让讲稿轮次看页面图片（需要改代码）；
+- 长时间运行；
+- 真实麦克风下完整语音链路的端到端时延。
+
+**回退**：`deploy/.env` 里改回 `DA_LOCAL_LLM_CONFIG=qwen3-32b-awq`、`DA_LOCAL_LLM_MODEL=Qwen/Qwen3-32B-AWQ`、`DA_LOCAL_LLM_REVISION=0499c3a…`、`DA_LLM_MODEL=qwen3-32b`、`DA_LOCAL_LLM_FLASHINFER_CUBIN=0`。然后重建 vLLM，再重启编排器（[部署指南](../deployment.md#本地-llmvllm已在线上使用)）。

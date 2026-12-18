@@ -1,0 +1,25 @@
+# vLLM serve profile: nvidia/Qwen3.6-35B-A3B-NVFP4 on one RTX 5090 (DA_LOCAL_LLM_CONFIG=qwen3.6-35b-a3b-nvfp4).
+# Flags follow the vLLM recipe's rtx_5090 entry for this checkpoint (recipes/models/Qwen/Qwen3.6-35B-A3B.yaml):
+# ModelOpt mixed precision (NVFP4 W4A16 experts on Marlin, FP8 attention projections), FlashInfer TRT-LLM
+# attention (needs block size 128 and VLLM_HAS_FLASHINFER_CUBIN=1, set via DA_LOCAL_LLM_FLASHINFER_CUBIN).
+# MTP speculative decoding and --language-model-only are opt-in in the recipe and left off here.
+quantization: modelopt_fp4
+kv-cache-dtype: fp8
+block-size: 128
+moe-backend: marlin
+attention-backend: flashinfer
+attention-config:
+  use_trtllm_attention: true
+max-model-len: 65536
+max-num-seqs: 8
+max-num-batched-tokens: 8192
+enable-chunked-prefill: true
+enable-prefix-caching: true
+async-scheduling: true
+skip-mm-profiling: true
+enable-auto-tool-choice: true
+tool-call-parser: qwen3_coder
+reasoning-parser: qwen3
+# Voice replies must start fast: no thinking block by default.
+default-chat-template-kwargs:
+  enable_thinking: false

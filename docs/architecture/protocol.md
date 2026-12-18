@@ -165,7 +165,7 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 3. 编排器发 `presentation.file_request`。客户端再次核对路径确实写在已启用的技能里，由 Electron 主进程读取本地文件，`PUT` 到上述接口。上传地址只取路径和查询串，拼在客户端配置的编排器地址后面，文件不会被发到其他主机。
 4. 编排器用 python-pptx 抽取每页文字，用 LibreOffice 和 Poppler 渲染页面图片。图片逐页发布（`ready_slides`），当前页优先。
 5. LLM 调用 `start_presentation(from_slide?, slides?)` 后，编排器逐页发 `avatar.trigger`（`reason` 为 `presentation:slide:N`，收尾为 `presentation:closing`）。每页一轮，讲稿由 LLM 根据该页文字现写。只有收到上一段回复的 `avatar.playback` ended，并经过 0.6 s 静默后，才翻到下一页。
-6. 讲解中用户说话（非触发轮次）或打断，状态变为 `paused`。LLM 结合当前页回答，用户说“继续”时调用 `control_presentation(resume)`。被打断的页会重讲，已完整播完的页不重讲。
+6. 讲解中用户说话（非触发轮次）或打断，状态变为 `paused`。LLM 结合当前页回答，用户说“继续”时调用 `control_presentation(resume)`。明确口令（继续、下一页、上一页、跳到第 N 页、结束讲解，带否定词的除外）由编排器直接执行，这一轮不再提供工具；话不超过 16 个字时用固定语句确认。被打断的页会重讲，已完整播完的页不重讲。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 

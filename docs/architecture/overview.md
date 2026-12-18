@@ -189,7 +189,7 @@ sequenceDiagram
 - **翻页时机**：以 OAC 的 `client_playback` 播放信号为准，不以 LLM 生成完成为准。实测上一页说完约 1.1–1.9 s 后翻页，翻页后约 1.1–1.5 s 开口（[实测](../benchmarks/ppt-presenter.md)）。
 - **讲稿**：python-pptx 抽取文字。先去掉多数页重复出现的页眉页脚和页码，再按纵向重叠分行，大号数字与旁边的单位不会被拆开。每页讲稿在讲到这一页时现写，不预先生成整份讲稿。
 - **页面图片**：LibreOffice 转 PDF 后由 `pdftoppm` 并行逐页渲染，当前页优先。没有 LibreOffice 时客户端显示每页文字。
-- **打断与问答**：讲解中用户提问会暂停讲解，LLM 结合当前页内容回答，用户说“继续”后接着讲。按钮翻页会先打断正在播放的讲稿。
+- **打断与问答**：讲解中用户提问会暂停讲解，LLM 结合当前页内容回答，用户说“继续”后接着讲。明确口令（继续、下一页、上一页、跳到第 N 页、结束讲解）由编排器直接执行；话很短时用固定语句确认，不经过 LLM。按钮翻页会先打断正在播放的讲稿。
 
 ## 4. 安全与隐私
 
@@ -210,7 +210,9 @@ sequenceDiagram
   - 仅 FlashHead 时，峰值 7154 MiB。
   - 与 Ditto 同进程时，合计约 10 GB。
   - 加载动物模型后，空闲 OAC 从 9.2 GB 增至 10.8 GB（[容器化基准](../benchmarks/container-stack.md)）。
-- **本地 LLM**：vLLM + Qwen3-32B-AWQ 整卡约 28.1 GB，需要单独一张卡。为支持 PPT 讲解，2026-12-18 起上下文改为 `--max-model-len 16384`，并开启 Hermes 工具调用。KV 池仍约 31K token，单请求 16K 时最多约 1.9 路并发，显存占用不变。
+- **本地 LLM**：需要单独一张卡，模型参数配置档见 `deploy/configs/vllm/`。
+  - 当前为 vLLM + Qwen3.6-35B-A3B-NVFP4（2026-12-18 起），整卡约 28.7 GB，其中权重 20.3 GiB。它是线性注意力与全注意力混合的结构，KV 池约 46.5 万 token，64K 上下文时约 7 路并发。
+  - 回退选项为 Qwen3-32B-AWQ，整卡约 28.1 GB，KV 池约 31K token，16K 上下文时约 1.9 路并发。
 - **当前单机分配**：vLLM 在 GPU0（`DA_LLM_GPU=0`），OAC 在 GPU1（`DA_OAC_GPU=1`）。两个变量的 Compose 默认值分别为 1 和 0。
 - **并发**：默认 1 路。FlashHead Lite 的配置渲染强制单会话；LiteAvatar 多路需要提高 OAC `concurrent_limit` 与 `DA_MAX_SESSIONS` 并重新压测，**未验证**。
 

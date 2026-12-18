@@ -42,7 +42,7 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             if not text and last_char and last_char not in _SENTENCE_END:
                 yield "。"  # keep TTS from gluing text spoken before and after a tool call
             text.append(item)
-            last_char = item[-1]
+            last_char = item.rstrip()[-1:] or last_char
             yield item
         if not calls or final:
             return

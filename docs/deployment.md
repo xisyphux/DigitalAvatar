@@ -110,7 +110,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
 - **密钥**：OAC 容器只获得 `DA_INTERNAL_LLM_KEY`；编排器读取整个 `deploy/.env`。
 - **GPU**：
   - OAC 由 `DA_OAC_GPU`（默认 0）指定。整卡显存实测：LiteAvatar 约 5 GB；FlashHead Lite + Ditto 约 10 GB，加载动物模型后空闲约 10.8 GB。
-  - vLLM 由 `DA_LLM_GPU` 指定（默认 1）。数字人在 GPU1 时请设为空闲的 GPU0；Qwen3-32B-AWQ 实测占用约 28 GB。
+  - vLLM 由 `DA_LLM_GPU` 指定（默认 1）。数字人在 GPU1 时请设为空闲的 GPU0；GPU0 整卡实测约 28–29 GB（Qwen3.6-35B-A3B-NVFP4 或 Qwen3-32B-AWQ）。
   - 容器内看到的显卡索引会被重映射为 0，因此不要在容器内设置 `CUDA_VISIBLE_DEVICES`。
 - **重启策略**：`restart: unless-stopped`，Docker 或主机重启后会自动拉起，执行 `down` 后不会。
 - **隐私**：上游 SenseVoice 会把用户语音写入 `dump_talk_audio.pcm`，镜像中已将该文件链接到 `/dev/null`。原生运行时该文件仍会写在 `third_party/OpenAvatarChat/` 下。
@@ -233,13 +233,30 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 
 ### 本地 LLM（vLLM，已在线上使用）
 
-2026-11-23 起线上对话使用 GPU0 上的 `Qwen/Qwen3-32B-AWQ`（vLLM v0.33.0，关闭思考模式），首字约 40–160 ms；视觉问答仍走 Codex。评估数据见[容器化基准](benchmarks/container-stack.md)。
+2026-12-18 起，线上对话使用 GPU0 上的 `nvidia/Qwen3.6-35B-A3B-NVFP4`（`1355db6`）：vLLM v0.33.0，关闭思考模式，64K 上下文，开启工具调用。视觉问答仍走 Codex。
 
-1. 预先下载权重到 `DA_HF_CACHE`（默认 `~/.cache/huggingface`），vLLM 以离线模式加载，不会自行下载：`huggingface_hub.snapshot_download("Qwen/Qwen3-32B-AWQ", revision=…)`。
-2. `deploy/.env`：`COMPOSE_PROFILES=local-llm`、`DA_LLM_GPU=0`、`DA_LOCAL_LLM_MODEL`、`DA_LOCAL_LLM_REVISION`、`DA_LOCAL_LLM_API_KEY`（随机值），以及 `DA_LLM_PROVIDER=openai`、`DA_LLM_BASE_URL=http://127.0.0.1:8000/v1`、`DA_LLM_API_KEY`（与前者相同）、`DA_LLM_MODEL=qwen3-32b`（同时作为 vLLM 的服务名）。
-3. `scripts/compose_up.sh vllm` 启动并等待健康检查（约 2.5 分钟），再 `./simple_run.py restart orchestrator`。只重建 vLLM 而不动 OAC 和编排器时用 `bash scripts/compose_up.sh --force-recreate --no-deps vllm`。
+- 实测首字中位 62 ms，整句中位 149 ms，解码约 276 tok/s。
+- 权重 20.3 GiB，GPU0 整卡约 28.7 GiB，KV 池约 46.5 万 token。
+- 之前用的 `Qwen/Qwen3-32B-AWQ`（2026-11-23 至 12-18）仍保留在缓存中，可随时回退。
+- 对比数据与选型过程见[本地 LLM 选型调研](benchmarks/llm-survey-2026-12.md)，旧模型评估见[容器化基准](benchmarks/container-stack.md)。
 
-**工具调用与上下文（PPT 讲解用，2026-12-18 起）**：vLLM 启动参数包含 `--enable-auto-tool-choice --tool-call-parser ${DA_LOCAL_LLM_TOOL_PARSER:-hermes}` 和 `--max-model-len ${DA_LOCAL_LLM_MAX_LEN:-16384}`。Qwen3-32B-AWQ 在一张 5090 上的 KV 池约 31K token，16K 上下文时最多约 1.9 路并发，显存不变。实测流式工具调用约 0.3 s 给出第一个工具调用片段，讲稿首 token 0.13–0.24 s（[PPT 讲解实测](benchmarks/ppt-presenter.md)）。更换模型前见 [本地 LLM 选型调研](benchmarks/llm-survey-2026-12.md)：Qwen3.5 及之后版本的配方使用 `qwen3_coder` 解析器。
+**模型配置档**：每个模型特有的 vLLM 参数（上下文、量化内核、工具调用和推理解析器、关闭思考）放在 [`deploy/configs/vllm/<名称>.yaml`](../deploy/configs/vllm/)，用 `--config` 加载。`DA_LOCAL_LLM_CONFIG` 选择配置档，Compose 里只保留模型、版本、服务名、端口、密钥和显存比例。
+
+| `DA_LOCAL_LLM_CONFIG` | 模型（`DA_LOCAL_LLM_MODEL` @ `DA_LOCAL_LLM_REVISION`） | 其他 |
+| --- | --- | --- |
+| `qwen3.6-35b-a3b-nvfp4`（当前） | `nvidia/Qwen3.6-35B-A3B-NVFP4` @ `1355db6a052410cfd62085d94b58866fd0f2c3c5` | `DA_LOCAL_LLM_FLASHINFER_CUBIN=1`，`DA_LLM_MODEL=qwen3.6-35b-a3b`。参数取自 vLLM 官方配方的 `rtx_5090` 项：ModelOpt NVFP4/FP8 混合精度、Marlin MoE、FlashInfer TRT-LLM 注意力、FP8 KV、`qwen3_coder` 工具解析器。多 token 预测（MTP）投机解码和 `--language-model-only` 未开启，视觉编码器保留以便以后看图 |
+| `qwen3-32b-awq`（回退） | `Qwen/Qwen3-32B-AWQ` @ `0499c3ac83fdef8810b907a23894ba91e95eddd8` | `DA_LOCAL_LLM_FLASHINFER_CUBIN=0`，`DA_LLM_MODEL=qwen3-32b`。16K 上下文，Hermes 工具解析器 |
+
+1. 预先下载权重到 `DA_HF_CACHE`（默认 `~/.cache/huggingface`）。vLLM 以离线模式加载，不会自行下载。例如 `uvx --from "huggingface_hub[hf_xet]" hf download nvidia/Qwen3.6-35B-A3B-NVFP4 --revision 1355db6a052410cfd62085d94b58866fd0f2c3c5`，本机约 22 GB，耗时 6 分钟左右。
+2. `deploy/.env`：
+   - 启用本地 LLM：`COMPOSE_PROFILES=local-llm`、`DA_LLM_GPU=0`、`DA_LOCAL_LLM_API_KEY`（随机值）。
+   - 选择模型：`DA_LOCAL_LLM_MODEL`、`DA_LOCAL_LLM_REVISION`、`DA_LOCAL_LLM_CONFIG`，按上表填写。
+   - 让编排器使用它：`DA_LLM_PROVIDER=openai`、`DA_LLM_BASE_URL=http://127.0.0.1:8000/v1`、`DA_LLM_API_KEY`（与 `DA_LOCAL_LLM_API_KEY` 相同）、`DA_LLM_MODEL`（同时作为 vLLM 的服务名）。
+3. 运行 `bash scripts/compose_up.sh --force-recreate --no-deps vllm`，只重建 vLLM，不动 OAC 和编排器。Qwen3.6 约 2 分钟通过健康检查。然后运行 `./simple_run.py restart orchestrator`，让新的 `DA_LLM_MODEL` 生效。**换模型期间本地 LLM 不可用。**
+
+**注意**：
+- Qwen3.5 及之后版本的聊天模板只允许第一条消息是 system，否则返回 400 `System message must be at the beginning`。编排器在 OpenAI 兼容提供方中把所有 system 消息合并为开头一条，任何模型都适用。
+- 讲解中的明确口令（“继续”“下一页”“跳到第 N 页”“结束讲解”）由编排器直接执行并用固定语句确认。实测 Qwen3.6 有时不调用 resume 工具，而是自己编出下一页的内容（[PPT 讲解实测](benchmarks/ppt-presenter.md)）。
 
 **回退到 Codex**：把 `DA_LLM_PROVIDER` 改回 `codex`，运行 `./simple_run.py restart orchestrator`；不再需要 vLLM 时去掉 `COMPOSE_PROFILES` 并 `docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile local-llm stop vllm` 释放 GPU0。
 
@@ -256,7 +273,7 @@ OAC 服务端的 WebRTC peer 默认只用 host 候选（模板中 `RtcClient.ser
 - `./simple_run.py status`：一次看到容器健康、编排器 `/readyz`（含活动会话数）与 GPU 显存，异常时退出码为 1（见第 3 节“日常运维”）。
 - `GET /healthz` / `GET /readyz`：编排器存活/就绪；`GET /metrics`（Prometheus 文本）与 `/metrics.json`：计数器；`uv run da-avatar-adapter health --insecure`：OAC 可达。
 - 编排器日志为 JSON 行，已对 token/API key 打码；不记录原始图像/音频。**OAC 日志是上游的 loguru 文本，没有打码，并且包含 ASR 识别出的用户语音文字以及 LLM 的输入和回复文本**，对外分享前先检查。
-- 单卡显存：LiteAvatar 路线实测约 5 GB（见 [P1 基准](benchmarks/p1-liteavatar-baseline.md)）；FlashHead Lite + Ditto 约 10–10.8 GB；vLLM + Qwen3-32B-AWQ 约 28 GB（见[容器化基准](benchmarks/container-stack.md)）。
+- 单卡显存：LiteAvatar 路线实测约 5 GB（见 [P1 基准](benchmarks/p1-liteavatar-baseline.md)）；FlashHead Lite + Ditto 约 10–10.8 GB；vLLM 约 28.7 GB（Qwen3.6-35B-A3B-NVFP4；回退用的 Qwen3-32B-AWQ 约 28 GB，见[容器化基准](benchmarks/container-stack.md)）。
 
 ## 7. 未验证项
 
