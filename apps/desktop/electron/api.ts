@@ -36,7 +36,17 @@ export type PresentationReadResult =
   | { ok: true; name: string; data: Uint8Array }
   | { ok: false; status: "not_found" | "too_large" | "unsupported" | "error"; message: string };
 
-export type PresentationWebsiteSite = "akool-live-camera";
+const PRESENTATION_WEBSITE_PREVIEW_SITES = [
+  "qualcomm-ces", "sunfeast", "livex-ai", "coca-cola",
+  "heybondio", "hand-talk", "w3c-sign-languages",
+] as const;
+
+export type PresentationWebsitePreviewSite = typeof PRESENTATION_WEBSITE_PREVIEW_SITES[number];
+export type PresentationWebsiteSite = "akool-live-camera" | PresentationWebsitePreviewSite;
+
+export function isPresentationWebsitePreviewSite(value: string): value is PresentationWebsitePreviewSite {
+  return (PRESENTATION_WEBSITE_PREVIEW_SITES as readonly string[]).includes(value);
+}
 
 /** Public text from one visible section of an allowlisted presentation site. */
 export interface PresentationWebsiteSection {

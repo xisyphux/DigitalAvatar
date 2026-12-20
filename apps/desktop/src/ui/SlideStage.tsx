@@ -35,6 +35,12 @@ const WEBSITE_STATUS = {
   fallback: "AKOOL 暂不可用，显示幻灯片",
 };
 
+const PREVIEW_STATUS = {
+  loading: "正在用 Chrome 打开官网…",
+  live: "正在 Chrome 中预览案例官网",
+  fallback: "案例官网暂不可用",
+};
+
 /** Countdown of a timed talk ("请用5分钟介绍"); questions and pauses do not use up the time. */
 function TalkTimer({ view }: { view: PresentationView }) {
   const now = useNow(view.budgetMs !== null && view.status === "presenting");
@@ -105,8 +111,10 @@ export function SlideStage({ view, loadImage, onControl, website, websiteApi, on
   const presenting = view.status === "presenting";
   const started = view.plan.length > 0 && view.currentSlide !== null;
   const waitingForImages = view.images === "pending";
-  const { status: websiteStatus, scrolledSection } = useWebsiteStage(website?.site ?? null,
-    `${view.deckId}:${slide}:${website?.cue?.id ?? ""}`, websiteApi, website?.cue, onWebsiteContent, onWebsitePosition);
+  const previewSites = website?.preview?.sites;
+  const { status: websiteStatus, scrolledSection } = useWebsiteStage(website?.site ?? null, previewSites,
+    `${view.deckId}:${slide}:${website?.cue?.id ?? previewSites?.join(",") ?? ""}`,
+    websiteApi, website?.cue, onWebsiteContent, onWebsitePosition);
 
   return (
     <section className="slide-stage" aria-label="PPT 讲解">
@@ -139,7 +147,7 @@ export function SlideStage({ view, loadImage, onControl, website, websiteApi, on
         {websiteStatus && (
           <span className="slide-website-status" role="status" data-website-status={websiteStatus}
             data-website-section={scrolledSection}>
-            {WEBSITE_STATUS[websiteStatus]}
+            {(previewSites ? PREVIEW_STATUS : WEBSITE_STATUS)[websiteStatus]}
           </span>
         )}
         <button type="button" className="icon-btn" disabled={!started || at <= 0} onClick={() => onControl("previous")}

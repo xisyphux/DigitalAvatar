@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_SKILL_TEXT, deckPaths, deckVideos, deckWebsite, isAllowedDeckPath, parseSkill, skillForSync, withDeckPath,
+  DEFAULT_SKILL_TEXT, deckPaths, deckVideos, deckWebsite, deckWebsitePreviews, isAllowedDeckPath, parseSkill, skillForSync, withDeckPath,
 } from "../src/lib/skills.js";
 
 const MAC = "/Users/haxi/Downloads/MoodonCompany/docs/长护险内控稽核监管系统采购汇报1026_v2.5.pptx";
@@ -150,5 +150,45 @@ describe("deckVideos", () => {
     for (const body of [`<!-- ${deck} -->`, `~~~md\n${deck}\n~~~`]) {
       expect(deckVideos(deck, [`${DEFAULT_SKILL_TEXT}\n${body}\n${directive}\n`])).toEqual([]);
     }
+  });
+});
+
+describe("deckWebsitePreviews", () => {
+  const deck = "/first/demo.pptx";
+  const caseSites = "PPT 预览：6 qualcomm-ces sunfeast livex-ai coca-cola";
+  const marketSites = "PPT 预览：7 heybondio hand-talk w3c-sign-languages";
+  const skill = (body: string, path = deck) => `${withDeckPath(DEFAULT_SKILL_TEXT, path)}\n${body}\n`;
+
+  it("preserves configured site order and keeps the distinct AKOOL narration and video bindings", () => {
+    const doc = skill(`PPT 网页：4 akool-live-camera 自动讲解\n${caseSites}\n${marketSites}\nPPT 视频：6 ~/cases.mp4`);
+    expect(deckWebsitePreviews(deck, [doc])).toEqual([
+      { slide: 6, sites: ["qualcomm-ces", "sunfeast", "livex-ai", "coca-cola"] },
+      { slide: 7, sites: ["heybondio", "hand-talk", "w3c-sign-languages"] },
+    ]);
+    expect(deckWebsite(deck, [doc])).toEqual({ slide: 4, site: "akool-live-camera", narrate: true });
+    expect(deckVideos(deck, [doc])).toEqual([{ slide: 6, path: "~/cases.mp4" }]);
+    expect(deckWebsitePreviews("/other/demo.pptx", [doc])).toEqual([]);
+  });
+
+  it.each([
+    "PPT 预览：6 https://example.com",
+    "PPT 预览：6 akool-live-camera",
+    "PPT 预览：6 sunfeast sunfeast",
+    "PPT 预览：0 heybondio",
+    "PPT 预览：301 heybondio",
+  ])("fails closed for %s", (directive) => {
+    expect(deckWebsitePreviews(deck, [skill(`${marketSites}\n${directive}`)])).toEqual([]);
+  });
+
+  it("does not authorize overlapping slides or fences, commented deck paths, and settings synced to the model", () => {
+    expect(deckWebsitePreviews(deck, [skill(caseSites), skill("PPT 预览：6 sunfeast")])).toEqual([]);
+    expect(deckWebsitePreviews(deck, [withDeckPath(skill(caseSites), "/second/demo.pptx")])).toEqual([]);
+    expect(deckWebsitePreviews(deck, [`${DEFAULT_SKILL_TEXT}\n<!-- ${deck} -->\n${caseSites}`])).toEqual([]);
+    const text = skill(`${caseSites}\n\`\`\`md\n${marketSites}\n\`\`\`\n<!-- ${marketSites} -->\n继续讲解。`);
+    expect(deckWebsitePreviews(deck, [text])).toHaveLength(1);
+    const parsed = parseSkill(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(skillForSync(parsed.skill).body).not.toContain("PPT 预览");
+    expect(skillForSync(parsed.skill).body).toContain("继续讲解。");
   });
 });

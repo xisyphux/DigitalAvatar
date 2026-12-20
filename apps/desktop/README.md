@@ -84,6 +84,17 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 
 复用时可导入 [网页自动浏览 Skill 模板](examples/browse-website/SKILL.md)，填入本机 PPT 完整路径和 `PPT 网页：<页码> <站点 ID> 自动讲解`。页码从 1 开始。当前登记的站点 ID 为 `akool-live-camera`。桌面端从专用 Chrome 窗口读取公开产品段落，向编排器发送少量纯文本。网页自动讲解需要支持协议 1.7 的桌面客户端和编排器。简式指令 `PPT 网页：4 akool-live-camera` 只展示网页，讲稿来自幻灯片正文和备注。
 
+#### 讲解时预览案例官网
+
+在启用的本地 Skill 中填入对应的 PPT 完整路径，再为需要展示官网的页面填写预览顺序。第 6、7 页的配置如下。
+
+```text
+PPT 预览：6 qualcomm-ces sunfeast livex-ai coca-cola
+PPT 预览：7 heybondio hand-talk w3c-sign-languages
+```
+
+每页填写一条指令，站点使用已登记的 ID。讲解开始后先显示 PPT，然后用专用 Chrome 窗口预览各站，最后切回 PPT。暂停、翻页或开始播放该页的本地 MP4 时会关闭预览。站点加载较慢时继续讲解。预览指令保留在客户端，讲稿由幻灯片正文和备注提供。
+
 #### PPT 本地 MP4 插播
 
 在一个已启用的技能正文里填入本机 PPT 路径，再为每个需要插播的页码添加一行视频路径。例如：

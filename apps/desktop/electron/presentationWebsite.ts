@@ -1,8 +1,9 @@
 import { app, type BrowserWindow } from "electron";
-import type { PresentationWebsiteSection, PresentationWebsiteSite } from "./api.js";
+import { isPresentationWebsitePreviewSite, type PresentationWebsiteSection, type PresentationWebsiteSite } from "./api.js";
 import { openPresentationChrome, type PresentationChrome } from "./presentationChrome.js";
+import { isPresentationPreviewAsset, presentationPreviewUrl } from "./presentationWebsitePreviews.js";
 
-const SITE: PresentationWebsiteSite = "akool-live-camera";
+const SITE = "akool-live-camera";
 const PAGE_URL = "https://main.akool.com/live-camera";
 const PAGE_ORIGIN = "https://main.akool.com";
 const LOAD_TIMEOUT_MS = 10_500;
@@ -17,17 +18,25 @@ function parseHttpsUrl(value: string): URL | null {
   return url?.protocol === "https:" && !url.port && !url.username && !url.password ? url : null;
 }
 
-export function isPresentationPage(value: string): boolean {
-  const url = parseHttpsUrl(value);
-  return url?.origin === PAGE_ORIGIN && !url.search &&
-    (url.pathname === "/live-camera" || url.pathname === "/live-camera/");
+function websiteUrl(site: PresentationWebsiteSite): string {
+  return site === SITE ? PAGE_URL : presentationPreviewUrl(site);
 }
 
-export function isPresentationRequest(value: string, method: string, resourceType: string): boolean {
+export function isPresentationPage(value: string, site: PresentationWebsiteSite = SITE): boolean {
+  const url = parseHttpsUrl(value);
+  if (site === SITE) return url?.origin === PAGE_ORIGIN && !url.search &&
+    (url.pathname === "/live-camera" || url.pathname === "/live-camera/");
+  const registered = new URL(presentationPreviewUrl(site));
+  return url?.origin === registered.origin && !url.search &&
+    url.pathname.replace(/\/$/, "") === registered.pathname.replace(/\/$/, "");
+}
+
+export function isPresentationRequest(value: string, method: string, resourceType: string, site: PresentationWebsiteSite = SITE): boolean {
   if (method !== "GET" && method !== "HEAD") return false;
-  if (resourceType === "Document") return isPresentationPage(value);
+  if (resourceType === "Document") return isPresentationPage(value, site);
   const url = parseHttpsUrl(value);
   if (!url) return false;
+  if (site !== SITE) return STATIC_TYPES.has(resourceType) && isPresentationPreviewAsset(site, url, resourceType);
   if (url.origin === "https://ddenxr7gdwm90.cloudfront.net" && url.pathname.startsWith("/b/prod/_next/static/")) {
     return STATIC_TYPES.has(resourceType) || resourceType === "Script";
   }
@@ -105,6 +114,7 @@ function readProductSections(snapshot: DomSnapshot): WebsiteAnchor[] {
 }
 
 interface OpenWebsite {
+  site: PresentationWebsiteSite;
   cancel: AbortController;
   result: Promise<boolean>;
   chrome?: PresentationChrome;
@@ -131,12 +141,13 @@ interface PausedRequest {
   responseHeaders?: { name: string; value: string }[];
 }
 
-async function applyDocumentPolicy(chrome: PresentationChrome, sessionId: string, event: PausedRequest): Promise<void> {
+async function applyDocumentPolicy(chrome: PresentationChrome, sessionId: string, event: PausedRequest,
+  site: PresentationWebsiteSite): Promise<void> {
   const { requestId, responseStatusCode, responseHeaders } = event;
   if (responseStatusCode !== 200) {
     const location = responseHeaders?.find(({ name }) => name.toLowerCase() === "location");
     const destination = location && URL.parse(location.value, event.request.url);
-    if (!REDIRECT_STATUSES.has(responseStatusCode ?? 0) || !destination || !isPresentationPage(destination.href)) {
+    if (!REDIRECT_STATUSES.has(responseStatusCode ?? 0) || !destination || !isPresentationPage(destination.href, site)) {
       throw new Error("Chrome document response is not allowed");
     }
     await chrome.send("Fetch.continueResponse", { requestId }, sessionId);
@@ -159,17 +170,18 @@ async function applyDocumentPolicy(chrome: PresentationChrome, sessionId: string
   }, sessionId);
 }
 
-function respondToRequest(chrome: PresentationChrome, sessionId: string, frameId: string, event: PausedRequest): void {
+function respondToRequest(chrome: PresentationChrome, sessionId: string, frameId: string, event: PausedRequest,
+  site: PresentationWebsiteSite): void {
   const { requestId, request, resourceType } = event;
   const blockRequest = () => chrome.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, sessionId)
     .catch(() => {});
-  if (!isPresentationRequest(request.url, request.method, resourceType) ||
+  if (!isPresentationRequest(request.url, request.method, resourceType, site) ||
       (resourceType === "Document" && event.frameId !== frameId)) {
     void blockRequest();
     return;
   }
   if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) {
-    void applyDocumentPolicy(chrome, sessionId, event).catch(blockRequest);
+    void applyDocumentPolicy(chrome, sessionId, event, site).catch(blockRequest);
     return;
   }
   const publicHeaders = Object.entries(request.headers).filter(([name]) =>
@@ -240,7 +252,7 @@ export function createPresentationWebsite(owner: BrowserWindow) {
 
   function activePage(site: unknown) {
     const page = current;
-    return site === SITE && page?.ready && page.chrome && page.sessionId && page.frameId && !owner.isDestroyed()
+    return site === SITE && page?.site === SITE && page.ready && page.chrome && page.sessionId && page.frameId && !owner.isDestroyed()
       ? { page, chrome: page.chrome, sessionId: page.sessionId, frameId: page.frameId }
       : null;
   }
@@ -257,7 +269,7 @@ export function createPresentationWebsite(owner: BrowserWindow) {
   }
 
   async function load(page: OpenWebsite, previousClose: Promise<void>): Promise<boolean> {
-    const { signal } = page.cancel;
+    const { site, cancel: { signal } } = page;
     const timer = setTimeout(() => page.cancel.abort(), LOAD_TIMEOUT_MS);
     let completeDocument = (_ready: boolean) => {};
     const documentReady = new Promise<boolean>((resolve) => { completeDocument = resolve; });
@@ -298,7 +310,7 @@ export function createPresentationWebsite(owner: BrowserWindow) {
         }
         if (eventSession !== sessionId) return;
         if (method === "Fetch.requestPaused") {
-          respondToRequest(chrome, sessionId, frameId, params as unknown as PausedRequest);
+          respondToRequest(chrome, sessionId, frameId, params as unknown as PausedRequest, site);
         } else if (method === "Fetch.authRequired") {
           void chrome.send("Fetch.continueWithAuth", {
             requestId: params.requestId,
@@ -308,13 +320,13 @@ export function createPresentationWebsite(owner: BrowserWindow) {
           void chrome.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => {});
         } else if (method === "Network.responseReceived" && params.type === "Document" && params.frameId === frameId) {
           const response = params.response as { url: string; status: number };
-          committed = isPresentationPage(response.url) && response.status === 200;
+          committed = isPresentationPage(response.url, site) && response.status === 200;
           if (!committed) completeDocument(false);
         } else if (method === "Page.frameNavigated") {
           const frame = params.frame as { id: string; url: string };
-          if (frame.id === frameId && !isPresentationPage(frame.url)) void close(true);
+          if (frame.id === frameId && !isPresentationPage(frame.url, site)) void close(true);
         } else if (method === "Page.navigatedWithinDocument" && params.frameId === frameId &&
-                   typeof params.url === "string" && !isPresentationPage(params.url)) {
+                   typeof params.url === "string" && !isPresentationPage(params.url, site)) {
           void close(true);
         } else if (method === "Page.domContentEventFired" && committed) {
           completeDocument(true);
@@ -328,9 +340,11 @@ export function createPresentationWebsite(owner: BrowserWindow) {
         chrome.send("Network.enable", {}, sessionId),
         chrome.send("Network.setBypassServiceWorker", { bypass: true }, sessionId),
         chrome.send("Fetch.enable", { handleAuthRequests: true }, sessionId),
+        // The case pages are previews of public, server-rendered material. Their marketing scripts are unnecessary.
+        ...(site === SITE ? [] : [chrome.send("Emulation.setScriptExecutionDisabled", { value: true }, sessionId)]),
       ]);
       if (signal.aborted) return false;
-      const navigation = await chrome.send<{ errorText?: string }>("Page.navigate", { url: PAGE_URL }, sessionId);
+      const navigation = await chrome.send<{ errorText?: string }>("Page.navigate", { url: websiteUrl(site) }, sessionId);
       if (navigation.errorText || !(await documentReady) || signal.aborted || owner.isDestroyed()) return false;
       await chrome.send("Page.bringToFront", {}, sessionId);
       page.ready = current === page && !signal.aborted;
@@ -381,9 +395,12 @@ export function createPresentationWebsite(owner: BrowserWindow) {
     },
     show(site: unknown): Promise<boolean> {
       if (site === null) return close(true).then(() => false);
-      if (site !== SITE || owner.isDestroyed()) return Promise.resolve(false);
-      if (current) return current.result;
-      const newPage: OpenWebsite = { cancel: new AbortController(), result: Promise.resolve(false), ready: false };
+      if (typeof site !== "string" || (site !== SITE && !isPresentationWebsitePreviewSite(site)) || owner.isDestroyed()) {
+        return Promise.resolve(false);
+      }
+      if (current?.site === site) return current.result;
+      if (current) void close(false);
+      const newPage: OpenWebsite = { site, cancel: new AbortController(), result: Promise.resolve(false), ready: false };
       current = newPage;
       newPage.result = load(newPage, closing);
       return newPage.result;

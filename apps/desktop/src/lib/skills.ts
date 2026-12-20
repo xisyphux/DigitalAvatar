@@ -1,5 +1,5 @@
 import type { SkillDocument } from "@da/protocol";
-import type { PresentationWebsiteSite } from "../../electron/api.js";
+import { isPresentationWebsitePreviewSite, type PresentationWebsitePreviewSite, type PresentationWebsiteSite } from "../../electron/api.js";
 import { presentationVideoDirectives, type PresentationVideoDirective } from "../../electron/presentationVideoPolicy.js";
 
 /** Agent Skills naming rule (agentskills.io): lowercase letters, digits and hyphens. */
@@ -126,6 +126,35 @@ export function deckWebsite(path: string, skillTexts: readonly string[]): DeckWe
   return website;
 }
 
+export interface DeckWebsitePreview {
+  slide: number;
+  sites: readonly PresentationWebsitePreviewSite[];
+}
+
+/** Local Chrome previews require a single explicitly authorized deck and registered site IDs. */
+export function deckWebsitePreviews(path: string, skillTexts: readonly string[]): DeckWebsitePreview[] {
+  const target = path.normalize("NFC");
+  const previews = new Map<number, DeckWebsitePreview>();
+  for (const text of skillTexts) {
+    const parsed = parseSkill(text);
+    if (!parsed.ok || !parsed.paths.includes(target)) continue;
+    const lines = [...activeSkillLines(parsed.skill.body ?? "")];
+    const declarations = lines.filter((line) => line.startsWith("PPT 预览"));
+    if (!declarations.length) continue;
+    if (parsed.paths.length !== 1 || !deckPaths(lines.join("\n")).includes(target)) return [];
+    for (const line of declarations) {
+      const directive = /^PPT 预览[：:][ \t]*([1-9][0-9]{0,2})[ \t]+(\S+(?:[ \t]+\S+)*)[ \t]*$/.exec(line);
+      if (!directive) return [];
+      const slide = Number(directive[1]);
+      const sites = directive[2]!.split(/[ \t]+/);
+      if (slide > 300 || previews.has(slide) || new Set(sites).size !== sites.length ||
+          !sites.every(isPresentationWebsitePreviewSite)) return [];
+      previews.set(slide, { slide, sites });
+    }
+  }
+  return [...previews.values()];
+}
+
 /** Returns local videos from unambiguous, explicit directives for this exact authorized deck. */
 export function deckVideos(path: string, skillTexts: readonly string[]): PresentationVideoDirective[] {
   const target = path.normalize("NFC");
@@ -147,9 +176,9 @@ export function deckVideos(path: string, skillTexts: readonly string[]): Present
   return [...clips.values()].sort((a, b) => a.slide - b.slide);
 }
 
-/** Keep local video paths on the desktop, even when examples are shown in code blocks or comments. */
+/** Keep local clips and preview directives on the desktop, including examples in fenced or commented text. */
 export function skillForSync(skill: SkillDocument): SkillDocument {
-  const body = skill.body?.split(/\r?\n/).filter((line) => !/PPT 视频[ \t]*[：:]/.test(line)).join("\n");
+  const body = skill.body?.split(/\r?\n/).filter((line) => !/PPT (?:视频|预览)[ \t]*[：:]/.test(line)).join("\n");
   return { ...skill, body };
 }
 

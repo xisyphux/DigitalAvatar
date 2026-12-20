@@ -33,9 +33,12 @@ import {
   isPortraitScene, type PortraitCrop, type PortraitOverlay, type PortraitRenderer, type WholePortraitOverlay,
 } from "./portraitCrop.js";
 import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
-import { playbackEvent, presentationReducer, websiteOnStage, type PresentationView } from "./presentation.js";
+import { playbackEvent, presentationReducer, websiteOnStage, websitePreviewOnStage, type PresentationView } from "./presentation.js";
 import type { Settings } from "./settings.js";
-import { deckVideos, deckWebsite, isAllowedDeckPath, parseSkill, skillForSync, type DeckWebsite } from "./skills.js";
+import {
+  deckVideos, deckWebsite, deckWebsitePreviews, isAllowedDeckPath, parseSkill, skillForSync,
+  type DeckWebsite, type DeckWebsitePreview,
+} from "./skills.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
 import type { VoiceParams } from "./voices.js";
@@ -60,10 +63,9 @@ export interface PresentationVideoCue {
   audio?: true;
 }
 
-export interface PresentationWebsiteStage {
-  site: PresentationWebsiteSite;
-  cue?: PresentationWebsiteCue;
-}
+export type PresentationWebsiteStage =
+  | { site: PresentationWebsiteSite; cue?: PresentationWebsiteCue; preview?: never }
+  | { site?: never; cue?: never; preview: DeckWebsitePreview };
 
 export interface PerceptionStatus {
   state: "off" | "loading" | "running" | "error";
@@ -174,7 +176,7 @@ export interface SessionControllerOptions {
   avatarReconnectAttempts?: number;
   /** Local file access for the PPT presenter (Electron only). */
   presentationFiles?: (Pick<DesktopPresentationApi, "read"> & Partial<Pick<DesktopPresentationApi,
-    "openVideo" | "closeVideo" | "websiteSections" | "scrollWebsite">>) | null;
+    "openVideo" | "closeVideo" | "showWebsite" | "websiteSections" | "scrollWebsite">>) | null;
 }
 
 /**
@@ -214,7 +216,8 @@ export class SessionController {
   /** Enabled skill documents (SKILL.md text); decks are only read for paths written here. */
   private skillTexts: string[] = [];
   private presentationMediaUploads = new Map<string, {
-    path: string; website: DeckWebsite | null; websiteNarration: boolean; videos: PresentationVideoDirective[];
+    path: string; website: DeckWebsite | null; websiteNarration: boolean;
+    previews: DeckWebsitePreview[]; videos: PresentationVideoDirective[];
   }>();
   private supportsWebsiteNarration = false;
   private pendingVideoUploads = new Set<string>();
@@ -794,16 +797,23 @@ export class SessionController {
 
   private websiteFor(presentation: PresentationView | null): PresentationWebsiteStage | null {
     const upload = presentation?.sourceRequestId ? this.presentationMediaUploads.get(presentation.sourceRequestId) : null;
-    if (!upload?.website) return null;
+    if (!upload) return null;
     // The directive must still be enabled and unchanged from the time this exact upload began.
-    const current = deckWebsite(upload.path, this.skillTexts);
-    if (current?.slide !== upload.website.slide || current.site !== upload.website.site ||
-        current.narrate !== upload.website.narrate) return null;
-    const site = websiteOnStage(presentation, current);
-    if (!site) return null;
-    if (!upload.websiteNarration) return { site };
-    const cue = presentation?.website;
-    return cue?.site === site ? { site, cue } : null;
+    if (upload.website && upload.website.slide === presentation?.currentSlide) {
+      const current = deckWebsite(upload.path, this.skillTexts);
+      if (current?.slide !== upload.website.slide || current.site !== upload.website.site ||
+          current.narrate !== upload.website.narrate) return null;
+      const site = websiteOnStage(presentation, current);
+      if (!site) return null;
+      if (!upload.websiteNarration) return { site };
+      const cue = presentation?.website;
+      return cue?.site === site ? { site, cue } : null;
+    }
+    const preview = websitePreviewOnStage(presentation, upload.previews);
+    if (!preview) return null;
+    const current = websitePreviewOnStage(presentation, deckWebsitePreviews(upload.path, this.skillTexts));
+    return current && current.sites.length === preview.sites.length &&
+      current.sites.every((site, index) => site === preview.sites[index]) ? { preview } : null;
   }
 
   private videoFor(presentation: PresentationView | null): PresentationVideoCue | null {
@@ -826,9 +836,9 @@ export class SessionController {
     const presentationWebsite = this.websiteFor(presentation);
     const presentationVideo = this.videoFor(presentation);
     if (presentationWebsite?.site !== this.state.presentationWebsite?.site ||
+      presentationWebsite?.preview !== this.state.presentationWebsite?.preview ||
       presentationWebsite?.cue !== this.state.presentationWebsite?.cue || presentationVideo?.id !== this.state.presentationVideo?.id ||
-      presentationVideo?.path !== this.state.presentationVideo?.path ||
-      presentationVideo?.audio !== this.state.presentationVideo?.audio) {
+      presentationVideo?.path !== this.state.presentationVideo?.path || presentationVideo?.audio !== this.state.presentationVideo?.audio) {
       this.update({ presentationWebsite, presentationVideo });
     }
   }
@@ -930,6 +940,7 @@ export class SessionController {
       const ids = new URL(upload_url, settings.baseUrl).searchParams.getAll("request_id");
       const bound = ids.length === 1 && ids[0] === request_id;
       const website = bound ? deckWebsite(path, this.skillTexts) : null;
+      const previews = bound && files.showWebsite ? deckWebsitePreviews(path, this.skillTexts) : [];
       const videos = bound && files.openVideo && files.closeVideo ? deckVideos(path, this.skillTexts) : [];
       const websiteNarration = Boolean(website?.narrate && this.supportsWebsiteNarration &&
         files.websiteSections && files.scrollWebsite);
@@ -939,8 +950,8 @@ export class SessionController {
       const target = presentationUploadUrl(settings.baseUrl, upload_url, videos.map(({ slide }) => slide),
         websiteNarration ? website?.slide : undefined);
       await uploadPresentation(settings.baseUrl, target, session.session_token, result.data);
-      if ((website || videos.length > 0) && this.session === session) {
-        this.presentationMediaUploads.set(request_id, { path, website, websiteNarration, videos });
+      if ((website || previews.length > 0 || videos.length > 0) && this.session === session) {
+        this.presentationMediaUploads.set(request_id, { path, website, websiteNarration, previews, videos });
         if (this.presentationMediaUploads.size > 8) {
           const oldest = this.presentationMediaUploads.keys().next().value;
           if (oldest !== undefined) this.presentationMediaUploads.delete(oldest);

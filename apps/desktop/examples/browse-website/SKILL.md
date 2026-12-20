@@ -8,6 +8,9 @@ PPT 文件位置：
 
 <!-- 将 PPT 文件位置填成本机完整路径。将下面这一行移出注释，并将 4 改为对应的页码。
 PPT 网页：4 akool-live-camera 自动讲解
+以下两行可按需要移出注释，用于在本地浏览视频及市场案例的官网。
+PPT 预览：6 qualcomm-ces sunfeast livex-ai coca-cola
+PPT 预览：7 heybondio hand-talk w3c-sign-languages
 -->
 
 用户只要求浏览官网时，打开上述 PPT，调用 `start_presentation` 并选择绑定页。用户要求在讲解中展示官网时，按用户要求选择包含绑定页的讲解范围。

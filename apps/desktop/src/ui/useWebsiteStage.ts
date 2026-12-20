@@ -1,13 +1,53 @@
 import type { PresentationWebsiteCue, PresentationWebsitePositionPayload, PresentationWebsiteSection } from "@da/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DesktopPresentationApi, PresentationWebsiteSite } from "../../electron/api.js";
+import type { DesktopPresentationApi, PresentationWebsitePreviewSite, PresentationWebsiteSite } from "../../electron/api.js";
 
 type WebsiteApi = Pick<DesktopPresentationApi, "showWebsite" | "websiteSections" | "scrollWebsite">;
 type WebsiteStatus = "loading" | "live" | "fallback";
+const SLIDE_BEFORE_PREVIEW_MS = 3000;
+const WEBSITE_PREVIEW_MS = 4000;
+
+/** Shows each official source briefly while the current slide's narration continues. */
+export function startWebsitePreviews(
+  sites: readonly PresentationWebsitePreviewSite[],
+  show: WebsiteApi["showWebsite"],
+  onStatus: (status: WebsiteStatus | null) => void,
+): () => void {
+  let cancelled = false;
+  let requested = false;
+  const close = () => {
+    if (!requested) return;
+    requested = false;
+    void show(null).catch(() => {});
+  };
+  function advance(index: number): void {
+    const site = sites[index];
+    if (!site) {
+      close();
+      onStatus(null);
+      return;
+    }
+    requested = true;
+    onStatus("loading");
+    const complete = (ok: boolean) => {
+      if (cancelled) return;
+      onStatus(ok ? "live" : "fallback");
+      timer = setTimeout(() => advance(index + 1), ok ? WEBSITE_PREVIEW_MS : 0);
+    };
+    void show(site).then(complete, () => complete(false));
+  }
+  let timer = setTimeout(() => advance(0), SLIDE_BEFORE_PREVIEW_MS);
+  return () => {
+    cancelled = true;
+    clearTimeout(timer);
+    close();
+  };
+}
 
 /** Keeps the Chrome demo open for the current website cue, even while the PPT window is in the background. */
 export function useWebsiteStage(
   site: PresentationWebsiteSite | null,
+  previewSites: readonly PresentationWebsitePreviewSite[] | undefined,
   pageKey: string,
   api: WebsiteApi | undefined,
   cue: PresentationWebsiteCue | undefined,
@@ -15,8 +55,8 @@ export function useWebsiteStage(
   onPosition: (id: string, section: number, status: PresentationWebsitePositionPayload["status"]) => void,
 ): { status: WebsiteStatus | null; scrolledSection?: number } {
   const showWebsite = api?.showWebsite;
-  const [load, setLoad] = useState<{ pageKey: string; status: WebsiteStatus }>();
-  let status: WebsiteStatus = "loading";
+  const [load, setLoad] = useState<{ pageKey: string; status: WebsiteStatus | null }>();
+  let status: WebsiteStatus | null = previewSites ? null : "loading";
   if (!showWebsite) status = "fallback";
   else if (load?.pageKey === pageKey) status = load.status;
   const [located, setLocated] = useState<{ id: string; section: number }>();
@@ -25,7 +65,12 @@ export function useWebsiteStage(
   const section = cue?.section;
 
   useLayoutEffect(() => {
-    if (!site || !showWebsite) return;
+    if (!showWebsite) return;
+    if (previewSites?.length) {
+      setLoad({ pageKey, status: null });
+      return startWebsitePreviews(previewSites, showWebsite, (status) => setLoad({ pageKey, status }));
+    }
+    if (!site) return;
     let cancelled = false;
     setLoad({ pageKey, status: "loading" });
     const complete = (ok: boolean) => {
@@ -36,7 +81,7 @@ export function useWebsiteStage(
       cancelled = true;
       void showWebsite(null).catch(() => undefined);
     };
-  }, [site, pageKey, showWebsite]);
+  }, [site, previewSites, pageKey, showWebsite]);
 
   useEffect(() => {
     if (!site || !id || section != null || status === "loading" || sent.current === id) return;
@@ -63,7 +108,7 @@ export function useWebsiteStage(
   }, [api, id, onPosition, section, site, status]);
 
   return {
-    status: site ? status : null,
+    status: site || previewSites?.length ? status : null,
     scrolledSection: site && status === "live" && located?.id === id && located?.section === section
       ? located?.section : undefined,
   };

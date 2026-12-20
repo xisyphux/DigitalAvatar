@@ -6,6 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
 const COMMAND_TIMEOUT_MS = 2_500;
+const NAVIGATION_TIMEOUT_MS = 8_000;
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const CLOSE_WAIT_MS = 600;
 
@@ -110,7 +111,9 @@ class ChromePipe implements PresentationChrome {
         if (error) reject(error);
         else resolve(result as T);
       };
-      const timer = setTimeout(() => settle(new Error(`Chrome command timed out: ${method}`)), COMMAND_TIMEOUT_MS);
+      // Chrome answers Page.navigate after the main document commits, which can require several network round trips.
+      const timeout = method === "Page.navigate" ? NAVIGATION_TIMEOUT_MS : COMMAND_TIMEOUT_MS;
+      const timer = setTimeout(() => settle(new Error(`Chrome command timed out: ${method}`)), timeout);
       this.pending.set(id, { settle });
       this.input.write(`${JSON.stringify({ id, method, params, sessionId })}\0`, (error) => {
         if (error) settle(new Error("Chrome command could not be sent"));

@@ -8,7 +8,7 @@ import type {
 } from "@da/protocol";
 import type { PresentationWebsiteSite } from "../../electron/api.js";
 import type { OacMessage } from "./oacChannel.js";
-import type { DeckWebsite } from "./skills.js";
+import type { DeckWebsite, DeckWebsitePreview } from "./skills.js";
 
 export interface PresentationView {
   status: PresentationStatus;
@@ -100,13 +100,23 @@ export function presentationOnStage(view: PresentationView | null): boolean {
   return view.deckId !== null && view.status !== "idle" && view.status !== "error";
 }
 
+function websitePageOnStage(view: PresentationView | null): number | null {
+  if (!view?.deckId || view.status !== "presenting" || view.videoId || view.currentSlide === null ||
+      view.currentSlide > view.slideCount) return null;
+  return view.currentSlide;
+}
+
 /** A website can open only during its designated slide. */
 export function websiteOnStage(
   view: PresentationView | null,
   website: DeckWebsite | null,
 ): PresentationWebsiteSite | null {
-  if (!view?.deckId || view.status !== "presenting" || view.videoId || !website) return null;
-  return view.currentSlide === website.slide && website.slide <= view.slideCount ? website.site : null;
+  return website && websitePageOnStage(view) === website.slide ? website.site : null;
+}
+
+export function websitePreviewOnStage(view: PresentationView | null, previews: readonly DeckWebsitePreview[]): DeckWebsitePreview | null {
+  const slide = websitePageOnStage(view);
+  return previews.find((preview) => preview.slide === slide) ?? null;
 }
 
 const PLAYBACK_PHASES: Record<string, PlaybackPhase> = {

@@ -1,7 +1,8 @@
 import type { PresentationStatePayload } from "@da/protocol";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { presentationUploadUrl } from "../src/lib/api.js";
 import { parseOacMessage } from "../src/lib/oacChannel.js";
+import { startWebsitePreviews } from "../src/ui/useWebsiteStage.js";
 import {
   displayedSlide,
   playbackEvent,
@@ -10,6 +11,7 @@ import {
   slideImageUrl,
   talkTime,
   websiteOnStage,
+  websitePreviewOnStage,
 } from "../src/lib/presentation.js";
 
 const loaded: PresentationStatePayload = {
@@ -95,6 +97,59 @@ describe("websiteOnStage", () => {
     expect(started.website?.section).toBe(0);
     expect(presentationReducer(started, presenting).website).toBeUndefined();
     expect(presentationReducer(started, { ...presenting, current_slide: 3 }).website).toBeUndefined();
+  });
+
+  it("only selects a preview on the designated live slide before an MP4 takes over", () => {
+    const preview = { slide: 2, sites: ["qualcomm-ces", "sunfeast"] } as const;
+    expect(websitePreviewOnStage(presentationReducer(null, presenting), [preview])).toBe(preview);
+    for (const state of [
+      { ...presenting, current_slide: 1 },
+      { ...presenting, status: "paused" as const },
+      { ...presenting, video_id: "video-1" },
+      { ...presenting, slide_count: 1 },
+    ]) expect(websitePreviewOnStage(presentationReducer(null, state), [preview])).toBeNull();
+  });
+});
+
+describe("local website preview sequence", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps the slide visible initially, shows each successful site in order, and returns to the slide", async () => {
+    vi.useFakeTimers();
+    const show = vi.fn(async () => true);
+    const status = vi.fn();
+    const stop = startWebsitePreviews(["qualcomm-ces", "sunfeast"], show, status);
+
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(show).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(show.mock.calls).toEqual([["qualcomm-ces"]]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(show.mock.calls).toEqual([["qualcomm-ces"], ["sunfeast"]]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(show.mock.calls).toEqual([["qualcomm-ces"], ["sunfeast"], [null]]);
+    expect(status.mock.calls).toEqual([["loading"], ["live"], ["loading"], ["live"], [null]]);
+    stop();
+    expect(show).toHaveBeenCalledTimes(3);
+  });
+
+  it("skips unreachable sites and cancels an in-flight preview on pause or slide change", async () => {
+    vi.useFakeTimers();
+    let finish!: (value: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { finish = resolve; });
+    const show = vi.fn(async () => true).mockRejectedValueOnce(new Error("unavailable"))
+      .mockReturnValueOnce(pending);
+    const status = vi.fn();
+    const stop = startWebsitePreviews(["qualcomm-ces", "sunfeast", "livex-ai"], show, status);
+
+    await vi.advanceTimersByTimeAsync(3001);
+    expect(show.mock.calls).toEqual([["qualcomm-ces"], ["sunfeast"]]);
+    expect(status.mock.calls).toEqual([["loading"], ["fallback"], ["loading"]]);
+    stop();
+    finish(true);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(show.mock.calls).toEqual([["qualcomm-ces"], ["sunfeast"], [null]]);
+    expect(status.mock.calls).toEqual([["loading"], ["fallback"], ["loading"]]);
   });
 });
 

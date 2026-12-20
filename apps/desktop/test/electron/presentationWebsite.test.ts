@@ -29,8 +29,8 @@ function fakeChrome() {
   const emit = (method: string, params: Record<string, unknown>, eventSession = sessionId) => {
     for (const listener of listeners) listener({ method, params, sessionId: eventSession });
   };
-  const loaded = (status = 200) => {
-    emit("Network.responseReceived", { type: "Document", frameId, response: { url, status } });
+  const loaded = (status = 200, pageUrl = url) => {
+    emit("Network.responseReceived", { type: "Document", frameId, response: { url: pageUrl, status } });
     emit("Page.domContentEventFired", {});
   };
   const send = vi.fn(async (method: string, _params?: Record<string, unknown>, _session?: string) => {
@@ -54,8 +54,8 @@ function fakeChrome() {
   return chrome;
 }
 
-async function expectNavigation(chrome: ReturnType<typeof fakeChrome>) {
-  await vi.waitFor(() => expect(chrome.send).toHaveBeenCalledWith("Page.navigate", { url }, sessionId), { interval: 1 });
+async function expectNavigation(chrome: ReturnType<typeof fakeChrome>, pageUrl = url) {
+  await vi.waitFor(() => expect(chrome.send).toHaveBeenCalledWith("Page.navigate", { url: pageUrl }, sessionId), { interval: 1 });
 }
 
 function productSnapshot() {
@@ -111,6 +111,18 @@ describe("presentation Chrome restrictions", () => {
     }
   });
 
+  it("limits case previews to their own official page and approved static assets", () => {
+    const caseUrl = "https://www.handtalk.me/en/app/";
+    const asset = "https://www.handtalk.me/en/wp-content/themes/hand-talk/assets/imgs/video.mp4";
+    expect(isPresentationRequest(caseUrl, "GET", "Document", "hand-talk")).toBe(true);
+    expect(isPresentationRequest(asset, "GET", "Media", "hand-talk")).toBe(true);
+    expect(isPresentationRequest(asset, "GET", "Document", "hand-talk")).toBe(false);
+    expect(isPresentationRequest(asset, "POST", "Media", "hand-talk")).toBe(false);
+    expect(isPresentationRequest("https://heybondio.com/", "GET", "Document", "hand-talk")).toBe(false);
+    expect(isPresentationRequest("https://www.handtalk.me/en/app/?next=anything", "GET", "Document", "hand-talk")).toBe(false);
+    expect(isPresentationRequest("https://127.0.0.1/media/a.mp4", "GET", "Media", "hand-talk")).toBe(false);
+  });
+
   it("allows the official page, its assets and only the registered client scripts", () => {
     const video = "https://static.website-files.org/assets/preview.mp4";
     const cdn = "https://ddenxr7gdwm90.cloudfront.net/b/prod/_next/static/chunks";
@@ -143,6 +155,29 @@ describe("presentation Chrome lifecycle", () => {
     expect(chrome.send).toHaveBeenCalledWith("Page.bringToFront", {}, sessionId);
     await presenter.show(null);
     expect(chrome.close).toHaveBeenCalledTimes(1);
+    expect(owner.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces the previous preview and keeps its DOM private from narration reads", async () => {
+    const { presenter, owner } = stage();
+    const first = fakeChrome();
+    const frame = presenter.show("heybondio");
+    const frameUrl = "https://heybondio.com/";
+    await expectNavigation(first, frameUrl);
+    first.loaded(200, frameUrl);
+    await expect(frame).resolves.toBe(true);
+    await expect(presenter.websiteSections(site)).resolves.toEqual([]);
+
+    const second = fakeChrome();
+    const handTalk = presenter.show("hand-talk");
+    const handTalkUrl = "https://www.handtalk.me/en/app/";
+    await expectNavigation(second, handTalkUrl);
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(owner.focus).not.toHaveBeenCalled();
+    second.loaded(200, handTalkUrl);
+    await expect(handTalk).resolves.toBe(true);
+    await presenter.show(null);
+    expect(second.close).toHaveBeenCalledTimes(1);
     expect(owner.focus).toHaveBeenCalledTimes(1);
   });
 
