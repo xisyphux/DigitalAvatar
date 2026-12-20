@@ -10,6 +10,9 @@ export const IPC_CHANNELS = {
   tokenSave: "da:token:save",
   tokenClear: "da:token:clear",
   presentationRead: "da:presentation:read",
+  presentationShowWebsite: "da:presentation:show-website",
+  presentationWebsiteSections: "da:presentation:website-sections",
+  presentationScrollWebsite: "da:presentation:scroll-website",
   skillsList: "da:skills:list",
   skillsSave: "da:skills:save",
   skillsRemove: "da:skills:remove",
@@ -31,11 +34,33 @@ export type PresentationReadResult =
   | { ok: true; name: string; data: Uint8Array }
   | { ok: false; status: "not_found" | "too_large" | "unsupported" | "error"; message: string };
 
+export type PresentationWebsiteSite = "akool-live-camera";
+
+/** Native stage rectangle in device-independent pixels relative to the window's content. */
+export interface PresentationWebsiteBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Public text from one visible section of an allowlisted presentation site. */
+export interface PresentationWebsiteSection {
+  title: string;
+  text: string;
+}
+
 export interface DesktopPresentationApi {
   /** Reads a local `.pptx` (absolute or `~/` path). Callers must only pass paths from the user's skills. */
   read(path: string, maxBytes: number): Promise<PresentationReadResult>;
   /** Absolute path of a file picked with `<input type="file">` (Electron `webUtils`). */
   pathForFile(file: File): string;
+  /** Shows an allowlisted site in the stage. `null` closes it. Resolves true only when visible. */
+  showWebsite(site: PresentationWebsiteSite | null, bounds?: PresentationWebsiteBounds): Promise<boolean>;
+  /** Reads a bounded outline from the currently displayed page. */
+  websiteSections(site: PresentationWebsiteSite): Promise<PresentationWebsiteSection[]>;
+  /** Scrolls to the section at the same index in the captured outline. */
+  scrollWebsite(site: PresentationWebsiteSite, index: number): Promise<boolean>;
 }
 
 /** One skill folder `<skills>/<name>/SKILL.md`. */

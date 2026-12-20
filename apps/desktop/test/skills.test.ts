@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SKILL_TEXT, deckPaths, isAllowedDeckPath, parseSkill, withDeckPath } from "../src/lib/skills.js";
+import {
+  DEFAULT_SKILL_TEXT, deckPaths, deckWebsite, isAllowedDeckPath, parseSkill, withDeckPath,
+} from "../src/lib/skills.js";
 
 const MAC = "/Users/haxi/Downloads/MoodonCompany/docs/长护险内控稽核监管系统采购汇报1026_v2.5.pptx";
 
@@ -46,5 +48,46 @@ describe("parseSkill", () => {
   it("appends a picked file when the location line is already filled", () => {
     const once = withDeckPath(DEFAULT_SKILL_TEXT, "/a.pptx");
     expect(withDeckPath(once, "/b.pptx")).toContain("PPT 文件位置：/a.pptx\n\nPPT 文件位置：/b.pptx");
+  });
+});
+
+describe("deckWebsite", () => {
+  const skill = (path: string, directive = "PPT 网页：4 akool-live-camera") =>
+    `${withDeckPath(DEFAULT_SKILL_TEXT, path)}\n${directive}\n`;
+
+  it("requires a matching exact path from the enabled skill even if another file has the same name", () => {
+    const one = skill("/first/demo.pptx");
+    const two = skill("/second/demo.pptx", "PPT 网页: 7 akool-live-camera");
+    expect(deckWebsite("/first/demo.pptx", [one, two])).toEqual({ slide: 4, site: "akool-live-camera" });
+    expect(deckWebsite("/second/demo.pptx", [one, two])).toEqual({ slide: 7, site: "akool-live-camera" });
+    expect(deckWebsite("/third/demo.pptx", [one, two])).toBeNull();
+    expect(deckWebsite("/first/demo.pptx", [two])).toBeNull();
+  });
+
+  it("rejects conflicting or ambiguous configuration", () => {
+    const path = "/first/demo.pptx";
+    expect(deckWebsite(path, [skill(path), skill(path, "PPT 网页：6 akool-live-camera")])).toBeNull();
+    expect(deckWebsite(path, [withDeckPath(skill(path), "/other.pptx")])).toBeNull();
+  });
+
+  it("opts into narration only for a registered site in the exact deck skill", () => {
+    const path = "/first/demo.pptx";
+    const automated = skill(path, "PPT 网页：4 akool-live-camera 自动讲解");
+    expect(deckWebsite(path, [automated])).toEqual({ slide: 4, site: "akool-live-camera", narrate: true });
+    expect(deckWebsite("/second/demo.pptx", [automated])).toBeNull();
+    expect(deckWebsite(path, [skill(path, "PPT 网页：4 https://main.akool.com/live-camera 自动讲解")])).toBeNull();
+  });
+
+  it.each([
+    "PPT 网页：4 https://example.com/",
+    "PPT 网页：0 akool-live-camera",
+    "PPT 网页：301 akool-live-camera",
+    "PPT 网页：4 akool-live-camera extra",
+    "PPT 网页：4 akool-live-camera\nPPT 网页：4 akool-live-camera",
+    "```md\nPPT 网页：4 akool-live-camera\n```",
+    "<!--\nPPT 网页：4 akool-live-camera\n-->",
+  ])("treats %s as inert", (directive) => {
+    const path = "/first/demo.pptx";
+    expect(deckWebsite(path, [skill(path, directive)])).toBeNull();
   });
 });

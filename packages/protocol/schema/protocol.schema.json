@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://digital-avatar.local/schema/protocol.schema.json",
   "title": "DigitalAvatar control protocol",
-  "x-schema-version": "1.4",
+  "x-schema-version": "1.7",
   "x-trigger-token-prefix": "DATRIGGER",
   "x-roots": [
     "ClientEvent",
@@ -20,7 +20,7 @@
     "AssistantTurn": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -136,7 +136,7 @@
       "description": "Since 1.1: ask the avatar to play a preset motion (whole-photo Realita sessions).",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -225,7 +225,7 @@
       "description": "Since 1.1: outcome of a motion request, including motions recognised in the user's speech.",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -350,7 +350,7 @@
       "description": "Since 1.2: the avatar reply started / finished / was cut off on the client (paces presentations).",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -423,7 +423,7 @@
     "AvatarTrigger": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -505,6 +505,8 @@
           "perception.presence": "#/$defs/PerceptionPresence",
           "presentation.control": "#/$defs/PresentationControl",
           "presentation.file_status": "#/$defs/PresentationFileStatusEvent",
+          "presentation.website_content": "#/$defs/PresentationWebsiteContentEvent",
+          "presentation.website_position": "#/$defs/PresentationWebsitePositionEvent",
           "session.ack": "#/$defs/SessionAck",
           "session.hello": "#/$defs/SessionHello",
           "session.ping": "#/$defs/SessionPing",
@@ -555,6 +557,12 @@
         },
         {
           "$ref": "#/$defs/PresentationFileStatusEvent"
+        },
+        {
+          "$ref": "#/$defs/PresentationWebsiteContentEvent"
+        },
+        {
+          "$ref": "#/$defs/PresentationWebsitePositionEvent"
         }
       ]
     },
@@ -647,7 +655,7 @@
     "ConsentStateEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -720,7 +728,7 @@
     "ConsentUpdate": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -793,7 +801,7 @@
     "ControlInterrupt": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -866,7 +874,7 @@
     "ControlInterruptAck": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1028,7 +1036,7 @@
     "ErrorEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1252,7 +1260,7 @@
     "FusionState": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1574,7 +1582,7 @@
     "PerceptionGesture": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1647,7 +1655,7 @@
     "PerceptionPose": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1720,7 +1728,7 @@
     "PerceptionPresence": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1929,7 +1937,7 @@
       "description": "Since 1.2: presenter buttons (next / previous / goto / pause / resume / stop).",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2030,7 +2038,7 @@
       "description": "Since 1.2: the LLM asked to open a deck; the client uploads it if the path is in the user's skills.",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2159,7 +2167,7 @@
       "description": "Since 1.2: the client refused or failed a presentation.file_request (success is the REST upload).",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2260,7 +2268,7 @@
       "description": "Since 1.2: deck, current slide and presenter status.",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2350,6 +2358,22 @@
           "default": null,
           "title": "Deck Id"
         },
+        "source_request_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_\\-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Upload request that supplied this deck (1.5).",
+          "title": "Source Request Id"
+        },
         "title": {
           "default": "",
           "maxLength": 256,
@@ -2382,6 +2406,18 @@
           ],
           "default": null,
           "title": "Current Slide"
+        },
+        "website": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PresentationWebsiteCue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Current live website narration cue (1.7)."
         },
         "plan": {
           "description": "Slides the avatar will present, in order.",
@@ -2480,6 +2516,273 @@
       "title": "PresentationStatus",
       "type": "string"
     },
+    "PresentationWebsiteContentEvent": {
+      "description": "Since 1.7: plain text captured from the current presentation website.",
+      "properties": {
+        "schema_version": {
+          "default": "1.7",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "presentation.website_content",
+          "default": "presentation.website_content",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresentationWebsiteContentPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PresentationWebsiteContentEvent",
+      "type": "object"
+    },
+    "PresentationWebsiteContentPayload": {
+      "properties": {
+        "website_id": {
+          "description": "Echo of the active presentation.state.website.id.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Website Id",
+          "type": "string"
+        },
+        "sections": {
+          "description": "Plain text in DOM order; empty if the page or its content is unavailable.",
+          "items": {
+            "$ref": "#/$defs/PresentationWebsiteSection"
+          },
+          "maxItems": 3,
+          "title": "Sections",
+          "type": "array"
+        }
+      },
+      "required": [
+        "website_id",
+        "sections"
+      ],
+      "title": "PresentationWebsiteContentPayload",
+      "type": "object"
+    },
+    "PresentationWebsiteCue": {
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "site": {
+          "const": "akool-live-camera",
+          "title": "Site",
+          "type": "string"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent or null requests content; a zero-based index cues scrolling.",
+          "title": "Section"
+        }
+      },
+      "required": [
+        "id",
+        "site"
+      ],
+      "title": "PresentationWebsiteCue",
+      "type": "object"
+    },
+    "PresentationWebsitePositionEvent": {
+      "description": "Since 1.7: completion or failure of scrolling to the current website section.",
+      "properties": {
+        "schema_version": {
+          "default": "1.7",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "presentation.website_position",
+          "default": "presentation.website_position",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresentationWebsitePositionPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PresentationWebsitePositionEvent",
+      "type": "object"
+    },
+    "PresentationWebsitePositionPayload": {
+      "properties": {
+        "website_id": {
+          "description": "Echo of the active presentation.state.website.id.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Website Id",
+          "type": "string"
+        },
+        "section": {
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Section",
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "located",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "website_id",
+        "section",
+        "status"
+      ],
+      "title": "PresentationWebsitePositionPayload",
+      "type": "object"
+    },
+    "PresentationWebsiteSection": {
+      "properties": {
+        "title": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "text"
+      ],
+      "title": "PresentationWebsiteSection",
+      "type": "object"
+    },
     "ServerEvent": {
       "discriminator": {
         "mapping": {
@@ -2548,7 +2851,7 @@
     "SessionAck": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2621,7 +2924,7 @@
     "SessionClosing": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2694,7 +2997,7 @@
     "SessionHello": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2800,7 +3103,7 @@
     "SessionPing": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2875,7 +3178,7 @@
     "SessionPong": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2995,7 +3298,7 @@
     "SessionWelcome": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3097,7 +3400,7 @@
       "description": "Since 1.2: the user's skill documents (e.g. \"present this PPT\"); offered to the LLM with its tools.",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3310,7 +3613,7 @@
     "VisionFrame": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3383,7 +3686,7 @@
     "VisionFrameRequest": {
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.7",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"

@@ -210,6 +210,25 @@ export interface PresentationFileStatusPayload {
   message?: string;
 }
 
+export interface PresentationWebsiteSection {
+  title: string;
+  text: string;
+}
+
+/** Since 1.7. Plain text from the active presentation page. */
+export interface PresentationWebsiteContentPayload {
+  website_id: string;
+  /** Up to three sections in DOM order, or empty when the page cannot be read. */
+  sections: PresentationWebsiteSection[];
+}
+
+/** Since 1.7. Confirms whether the active website section is visible. */
+export interface PresentationWebsitePositionPayload {
+  website_id: string;
+  section: number;
+  status: "located" | "unavailable";
+}
+
 // --------------------------------------------------------------------------- server -> client payloads
 
 export interface SessionLimits {
@@ -282,14 +301,25 @@ export interface SlideSummary {
   hidden?: boolean;
 }
 
+export interface PresentationWebsiteCue {
+  id: string;
+  site: "akool-live-camera";
+  /** Absent or null requests content; a zero-based index cues scrolling to that section. */
+  section?: number | null;
+}
+
 /** Since 1.2. Deck, current slide and presenter status. */
 export interface PresentationStatePayload {
   status: PresentationStatus;
   deck_id?: string | null;
+  /** Upload request that supplied this deck (1.5). */
+  source_request_id?: string | null;
   title?: string;
   file_name?: string;
   slide_count?: number;
   current_slide?: number | null;
+  /** Current live website narration cue (1.7). */
+  website?: PresentationWebsiteCue | null;
   /** Slides the avatar will present, in order. */
   plan?: number[];
   images?: SlideImages;
@@ -352,6 +382,8 @@ export type SkillSync = Event<"skill.sync", SkillSyncPayload>;
 export type AvatarPlayback = Event<"avatar.playback", PlaybackPayload>;
 export type PresentationControl = Event<"presentation.control", PresentationControlPayload>;
 export type PresentationFileStatusEvent = Event<"presentation.file_status", PresentationFileStatusPayload>;
+export type PresentationWebsiteContentEvent = Event<"presentation.website_content", PresentationWebsiteContentPayload>;
+export type PresentationWebsitePositionEvent = Event<"presentation.website_position", PresentationWebsitePositionPayload>;
 
 export type SessionWelcome = Event<"session.welcome", WelcomePayload>;
 export type SessionPong = Event<"session.pong", PongPayload>;
@@ -381,7 +413,9 @@ export type ClientEvent =
   | SkillSync
   | AvatarPlayback
   | PresentationControl
-  | PresentationFileStatusEvent;
+  | PresentationFileStatusEvent
+  | PresentationWebsiteContentEvent
+  | PresentationWebsitePositionEvent;
 
 export type ServerEvent =
   | SessionWelcome
@@ -414,6 +448,8 @@ export const CLIENT_EVENT_TYPES = [
   "avatar.playback",
   "presentation.control",
   "presentation.file_status",
+  "presentation.website_content",
+  "presentation.website_position",
 ] as const satisfies readonly ClientEvent["type"][];
 
 export const SERVER_EVENT_TYPES = [

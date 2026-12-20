@@ -74,6 +74,14 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 
 技能文档只保存在本机，关闭的技能不会发送。客户端只读取**已启用技能里写明的** `.pptx` 路径，即使服务端或大模型要求其他路径也会拒绝。Electron 主进程只读取绝对路径下的常规 `.pptx` 文件，上限 200 MiB。浏览器版（`npm run dev`）不能读取本地文件。
 
+#### AKOOL Live Camera 官网演示
+
+1. 在桌面版导入 [AKOOL 示例技能](examples/present-akool-live-camera/SKILL.md)，或在现有 PPT 技能正文中添加一行 `PPT 网页：4 akool-live-camera 自动讲解`。将示例中空白的「PPT 文件位置」填为自己的本机 .pptx 完整路径。按示例讲解第 3–5 页时，请选用至少五页的演示稿。
+2. 启用技能并开始会话，说「请用 AKOOL 官网 Skill 依次讲解第 3、4、5 页」，或说「只打开并自动浏览 AKOOL 官网」。进入第 4 页时，左侧加载 [AKOOL Live Camera 官网](https://main.akool.com/live-camera)，右侧保留数字人、语音与字幕。讲解到每个功能时网页会自动滚动到对应区域，播完后关闭网页。讲解范围包含第 5 页时自动翻到第 5 页。
+3. 暂停、结束或跳离网页页时恢复 PPT。官网打开或读取失败时，改用幻灯片正文和备注继续讲解。
+
+复用时可导入 [网页自动浏览 Skill 模板](examples/browse-website/SKILL.md)，填入本机 PPT 完整路径和 `PPT 网页：<页码> <站点 ID> 自动讲解`。页码从 1 开始。当前登记的站点 ID 为 `akool-live-camera`。桌面端从独立浏览视图读取官网中的公开产品段落，向编排器发送少量纯文本。网页自动讲解需要支持协议 1.7 的桌面客户端和编排器。简式指令 `PPT 网页：4 akool-live-camera` 只展示网页，讲稿来自幻灯片正文和备注。远端观众可通过会议客户端共享讲解窗口观看。
+
 ### 性能 HUD
 
 在设置中打开 HUD，会话进行时才会显示和采样。
@@ -214,5 +222,7 @@ git clone git@github.com:xisyphux/DigitalAvatar.git && cd DigitalAvatar
   - CI 中的打包作业。
 - 手势 / 姿态阈值为启发式取值，需要用真实数据调参。
 - PPT 讲解的端到端脚本见 [`e2e/ppt-presenter`](e2e/ppt-presenter/run.sh)，需要已构建的应用、Xvfb 和运行中的服务栈，结果见 [PPT 讲解实测](../../docs/benchmarks/ppt-presenter.md)。设 `DA_E2E_REQUEST="请用5分钟介绍这个PPT" DA_E2E_SCENARIO=timed` 时改为发送这句话，并让讲解跑完，用于测量时长控制。
+- 用同一脚本设置 `DA_E2E_SCENARIO=webpage` 可验收 AKOOL 官网自动出现、暂停时还原 PPT、继续时重开官网及自动进入下一页。设置 `DA_E2E_SCENARIO=webpage-fallback` 会模拟官网 DNS 失败并验证讲解仍然翻页。运行时将本机 PPT 路径作为第二个参数传入，演示稿至少包含五页。
+- 设置 `DA_E2E_SCENARIO=webpage-through` 会通过客户端导入 AKOOL 示例 Skill，验收第 3–5 页无人工干预地讲完，并检查各官网段落的滚动和播报、关闭官网以及第 5 页续讲。
 - `SessionController` 与 React 组件没有单元测试，靠端到端脚本覆盖；纯逻辑模块（`src/lib`、`electron/` 中的安全与令牌逻辑）有单元测试。
 - 原 Tauri 外壳已删除，如需对比可从提交 `57a0ff5` 恢复。

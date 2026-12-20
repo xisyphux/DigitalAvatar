@@ -416,7 +416,15 @@ export function App() {
   const presentation = state.presentation;
   const onStage = active && presentation !== null && presentationOnStage(presentation)
     && !(hiddenDeck !== null && hiddenDeck === presentation.deckId);
+  const website = running && state.control === "open" && state.avatar === "connected" && state.dataChannelOpen
+    && !sheet && !diagnosticsOpen && !pendingDelete && !pendingMode && !pendingPortrait
+    && !errorText && !portraitPreferenceFailed && !fullscreenError && !conversations.error
+    ? state.presentationWebsite : null;
   const loadSlideImage = useCallback((url: string) => controller.slideImage(url), [controller]);
+  const onWebsiteContent = useCallback<Parameters<typeof SlideStage>[0]["onWebsiteContent"]>(
+    (id, sections) => controller.presentationWebsiteContent(id, sections), [controller]);
+  const onWebsitePosition = useCallback<Parameters<typeof SlideStage>[0]["onWebsitePosition"]>(
+    (id, section, status) => controller.presentationWebsitePosition(id, section, status), [controller]);
   const avDiagnostics = useAvSync(hudVisible, avatarVideo, state.remoteStream, avatarStats);
 
   // Saved turns of the active conversation, then this call's live transcript (with its pending lines).
@@ -466,7 +474,9 @@ export function App() {
       <div className="workspace">
         <main className="stage">
           {onStage && presentation && (
-            <SlideStage view={presentation} loadImage={loadSlideImage} onControl={(action, slide) => {
+            <SlideStage view={presentation} loadImage={loadSlideImage} website={website}
+              websiteApi={desktop?.presentation} onWebsiteContent={onWebsiteContent}
+              onWebsitePosition={onWebsitePosition} onControl={(action, slide) => {
               if (action === "stop") setHiddenDeck(presentation.deckId);
               controller.presentationControl(action, slide);
             }} />

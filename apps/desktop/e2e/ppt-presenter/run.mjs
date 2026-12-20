@@ -2,9 +2,11 @@
 // avatar audio, a mid-talk question, "continue", a "next" button press and "stop". Results → $DA_E2E_OUTPUT.
 // DA_E2E_REQUEST types that request instead of pressing the button; DA_E2E_SCENARIO=timed then lets the talk run to
 // its end (e.g. DA_E2E_REQUEST="请用5分钟介绍这个PPT" to measure the time budget).
+// DA_E2E_SCENARIO=webpage verifies a live AKOOL page on slide 4. webpage-fallback simulates a DNS failure.
+// DA_E2E_SCENARIO=webpage-through verifies the AKOOL example scrolls with narration on slide 4 and returns to PPT.
 import { app, BrowserWindow } from "electron";
 import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -14,8 +16,17 @@ import "../../dist-electron/main.js";
 const output = process.env.DA_E2E_OUTPUT;
 const deck = process.env.DA_E2E_DECK;
 const address = process.env.DA_E2E_ORCHESTRATOR ?? "http://127.0.0.1:8100";
-const request = process.env.DA_E2E_REQUEST;
 const scenario = process.env.DA_E2E_SCENARIO ?? "controls";
+const uninterruptedWebsite = scenario === "webpage-through";
+const akoolSections = ["Streaming Avatar", "Real-time Translation", "Live Face Swap"];
+const checkWebpage = uninterruptedWebsite || scenario === "webpage" || scenario === "webpage-fallback";
+const simulateOfflineWebsite = scenario === "webpage-fallback";
+const request = process.env.DA_E2E_REQUEST ??
+  (uninterruptedWebsite ? "请按 AKOOL Live Camera 官网演示技能，依次讲解这份 PPT 的第 3、4、5 页，只讲这三页。" :
+    checkWebpage ? "请用PPT讲解技能，按顺序只讲这份PPT的第3、4、5页，从第3页开始。" : undefined);
+if (simulateOfflineWebsite) {
+  app.commandLine.appendSwitch("host-resolver-rules", "MAP main.akool.com ~NOTFOUND");
+}
 const SKILL = `---
 name: present-ppt
 description: 当用户要求讲解、介绍或汇报 PPT 时使用
@@ -23,6 +34,7 @@ description: 当用户要求讲解、介绍或汇报 PPT 时使用
 # PPT 讲解
 
 PPT 文件位置：${deck}
+${checkWebpage ? "PPT 网页：4 akool-live-camera\n" : ""}
 `;
 
 const poll = async (what, predicate, timeout = 15000, step = 100) => {
@@ -36,6 +48,38 @@ const poll = async (what, predicate, timeout = 15000, step = 100) => {
 };
 const clientToken = () => process.env.DA_E2E_TOKEN || execFileSync("docker", ["exec", "digital-avatar-orchestrator-1", "python", "-c",
   "import os; print(os.environ['DA_CLIENT_ACCESS_TOKENS'].split(',')[0].strip())"], { encoding: "utf8" }).trim();
+
+function audibleTime(audio, start, end) {
+  return audio.reduce((total, [from, to]) =>
+    total + Math.max(0, Math.min(end, to) - Math.max(start, from)), 0);
+}
+
+function narratedSlides(timeline, audio) {
+  const expected = [3, 4, 5];
+  const slides = [];
+  for (const [time, key] of timeline) {
+    const [counter, status] = key.split("|");
+    if (status === "已暂停") throw Error("The presentation paused during uninterrupted narration");
+    if (status === "已讲完") {
+      if (slides.length > 0) slides.at(-1).end = time;
+      break;
+    }
+    if (status !== "讲解中") continue;
+    const number = Number(/^第 (\d+) \//.exec(counter)?.[1]);
+    const previous = slides.at(-1);
+    if (previous?.number === number) continue;
+    if (previous) previous.end = time;
+    slides.push({ number, start: time, end: null });
+  }
+  if (slides.map((slide) => slide.number).join(",") !== expected.join(",") || slides.at(-1)?.end === null) {
+    throw Error(`Expected only slides ${expected} followed by completion; observed ${slides.map((slide) => slide.number)}`);
+  }
+  return slides.map(({ number, start, end }) => {
+    const audioMs = audibleTime(audio, start, end);
+    if (audioMs < 300) throw Error(`Slide ${number} had no recorded narration`);
+    return { number, start, end, audioMs };
+  });
+}
 
 async function main() {
   await app.whenReady();
@@ -64,19 +108,86 @@ async function main() {
     results.steps.push(entry);
     console.log("[e2e]", JSON.stringify(entry));
   };
-  const view = () => call(() => ({
-    counter: document.querySelector(".slide-counter")?.textContent ?? null,
-    status: document.querySelector(".slide-status")?.textContent ?? null,
-    image: !!document.querySelector(".slide-image"),
-    message: document.querySelector(".slide-message")?.textContent ?? null,
-    timer: document.querySelector(".slide-timer")?.textContent ?? null,
-  }));
+  const view = () => call(() => {
+    const image = document.querySelector(".slide-image");
+    const website = document.querySelector("[data-website-status]");
+    const section = website?.getAttribute("data-website-section");
+    return {
+      counter: document.querySelector(".slide-counter")?.textContent ?? null,
+      status: document.querySelector(".slide-status")?.textContent ?? null,
+      image: image instanceof HTMLImageElement && image.naturalWidth > 0,
+      message: document.querySelector(".slide-message")?.textContent ?? null,
+      timer: document.querySelector(".slide-timer")?.textContent ?? null,
+      website: website?.getAttribute("data-website-status") ?? null,
+      websiteSection: section == null ? null : Number(section),
+    };
+  });
+  const visibleWebsite = () => win.contentView.children.find((child) => {
+    if (!child.webContents || child.webContents === wc || child.webContents.isDestroyed() || !child.getVisible()) {
+      return false;
+    }
+    const bounds = child.getBounds();
+    return bounds.width > 0 && bounds.height > 0;
+  });
+  const liveWebsite = async () => {
+    const current = await view();
+    if (!current.counter?.startsWith("第 4 /") || current.website !== "live") return null;
+    const child = visibleWebsite();
+    if (!child) return null;
+    const url = new URL(child.webContents.mainFrame.url);
+    const title = child.webContents.getTitle();
+    if (url.origin !== "https://main.akool.com" || !/^\/live-camera\/?$/.test(url.pathname) || !/\bAkool\b/i.test(title)) {
+      throw Error("Native view did not load the official AKOOL Live Camera page");
+    }
+    const bounds = child.getBounds();
+    const frame = await call(() => document.querySelector(".slide-frame")?.getBoundingClientRect().toJSON());
+    if (!frame || bounds.x < frame.left - 1 || bounds.y < frame.top - 1 ||
+        bounds.x + bounds.width > frame.right + 1 || bounds.y + bounds.height > frame.bottom + 1) {
+      throw Error("The official AKOOL page is outside the PPT slide frame");
+    }
+    return { child, url: url.href, title, bounds };
+  };
+  const recordLiveWebsite = async (name, screenshot) => {
+    const { child, url, title, bounds } = await poll(name, liveWebsite, 30000);
+    const visibleSince = await now();
+    await writeFile(join(output, screenshot), (await child.webContents.capturePage()).toPNG());
+    await step(name, { ...await view(), url, title, bounds });
+    return visibleSince;
+  };
+  const recordWebsiteSection = async (index, section, previousY) => {
+    const { child, start } = await poll(`browser scroll completed for ${section}`, async () => {
+      const current = await view();
+      if (current.websiteSection !== index) return null;
+      const live = await liveWebsite();
+      return live ? { child: live.child, start: Math.round(await now()) } : null;
+    }, 120000);
+    // The native scroll IPC detaches after completion. Read the actual page offset through CDP.
+    const browser = child.webContents.debugger;
+    browser.attach("1.3");
+    let scrollY;
+    try {
+      const { cssLayoutViewport } = await browser.sendCommand("Page.getLayoutMetrics");
+      scrollY = cssLayoutViewport.pageY;
+    } finally {
+      if (browser.isAttached()) browser.detach();
+    }
+    if (!Number.isFinite(scrollY) || scrollY <= previousY) {
+      throw Error(`Section ${section} did not advance the native page scroll (previous ${previousY}, current ${scrollY})`);
+    }
+    const screenshot = `04-website-section-${index}.png`;
+    await writeFile(join(output, screenshot), (await child.webContents.capturePage()).toPNG());
+    const entry = { index, section, start, scrollY, screenshot };
+    await step(`scrolled to ${section}`, { ...await view(), ...entry });
+    return entry;
+  };
   const sendText = async (text) => {
     await click("button[aria-label='对话记录']");
     await setValue("input[aria-label='发送文字']", text);
     await call(() => document.querySelector(".composer").requestSubmit());
     await click(".transcript-sheet button[aria-label='关闭']");
   };
+  const audioTimeline = () => call(() => (window.__audio?.segments ?? []).map(([a, b]) =>
+    [Math.round(a), Math.round(b)]));
 
   let stage = "boot";
   try {
@@ -91,14 +202,34 @@ async function main() {
 
     stage = "skill";
     await click("button[aria-label='技能']");
-    await poll("skill library", () => exists(".skill-item[data-skill='present-ppt'] .skill-open"));
-    await click(".skill-item[data-skill='present-ppt'] .skill-open");
-    await setValue(".skill-editor", SKILL);
-    await poll("skill parsed", () => call(() => document.querySelector(".skill-status")?.textContent.includes("present-ppt")));
+    const skillName = uninterruptedWebsite ? "present-akool-live-camera" : "present-ppt";
+    if (uninterruptedWebsite) {
+      const skillUrl = new URL("../../examples/present-akool-live-camera/SKILL.md", import.meta.url);
+      const example = await readFile(skillUrl, "utf8");
+      const pathLine = /^PPT 文件位置：[^\r\n]*$/m;
+      if (!pathLine.test(example)) throw Error("The example skill is missing a deck path");
+      const configured = example.replace(pathLine, () => `PPT 文件位置：${deck}`);
+      await poll("skill importer", () => exists(".skill-toolbar input[type='file']"));
+      await call((skill) => {
+        const input = document.querySelector(".skill-toolbar input[type='file']");
+        const files = new DataTransfer();
+        files.items.add(new File([skill], "SKILL.md", { type: "text/markdown" }));
+        input.files = files.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }, configured);
+    } else {
+      await poll("skill library", () => exists(".skill-item[data-skill='present-ppt'] .skill-open"));
+      await click(".skill-item[data-skill='present-ppt'] .skill-open");
+      await setValue(".skill-editor", SKILL);
+    }
+    await poll("skill parsed", () => call((name) => document.querySelector(".skill-status")?.textContent.includes(name), skillName));
     results.skillPaths = await call(() => [...document.querySelectorAll(".skill-path .row-label")].map((x) => x.textContent));
+    if (uninterruptedWebsite && (results.skillPaths.length !== 1 || results.skillPaths[0] !== deck)) {
+      throw Error("The imported skill could not resolve the exact deck path");
+    }
     await shot("01-skill-sheet.png");
     await click(".skill-save");
-    await poll("skill saved", () => exists(".skill-item[data-skill='present-ppt']"));
+    await poll("skill saved", () => exists(`.skill-item[data-skill='${skillName}']`));
     await click(".skill-sheet button[aria-label='关闭']");
 
     stage = "connect";
@@ -107,12 +238,24 @@ async function main() {
       const v = document.querySelector(".stage .media.avatar video");
       return !!v && v.srcObject && v.videoWidth > 0;
     }), 60000);
+    if (uninterruptedWebsite) {
+      await poll("avatar audio track", () => call(() =>
+        document.querySelector(".stage .media.avatar video")?.srcObject?.getAudioTracks().length > 0), 30000);
+    }
     await delay(6000); // OAC ignores DataChannel text during stream_start_delay
     await step("avatar connected");
 
     // Avatar audio monitor + slide timeline, both on the renderer clock.
-    await call(() => {
+    await call((recordAudio) => {
       const video = document.querySelector(".stage .media.avatar video");
+      if (recordAudio) {
+        const recorder = new MediaRecorder(new MediaStream(video.srcObject.getAudioTracks()),
+          { mimeType: "audio/webm;codecs=opus" });
+        const chunks = [];
+        recorder.ondataavailable = ({ data }) => { if (data.size > 0) chunks.push(data); };
+        recorder.start(1000);
+        window.__narrationRecording = { recorder, chunks };
+      }
       const ctx = new AudioContext();
       const analyser = ctx.createAnalyser();
       ctx.createMediaStreamSource(video.srcObject).connect(analyser);
@@ -134,10 +277,10 @@ async function main() {
       let last = "";
       setInterval(() => {
         const key = [document.querySelector(".slide-counter")?.textContent, document.querySelector(".slide-status")?.textContent,
-          !!document.querySelector(".slide-image")].join("|");
+          !!document.querySelector(".slide-image"), document.querySelector("[data-website-status]")?.getAttribute("data-website-status")].join("|");
         if (key !== last) { last = key; window.__timeline.push([Math.round(performance.now()), key]); }
       }, 50);
-    });
+    }, uninterruptedWebsite);
 
     stage = "start";
     if (request) {
@@ -152,14 +295,112 @@ async function main() {
     await poll("deck loading/ready", () => exists(".slide-stage"), 60000);
     await step("slide stage shown", await view());
     await shot("02-opening.png");
-    await poll("presenting slide 1", async () => (await view()).counter?.startsWith("第 1 /") && (await view()).status === "讲解中", 60000);
-    await step("presenting slide 1", await view());
+    const firstSlide = checkWebpage ? 3 : 1;
+    await poll(`presenting slide ${firstSlide}`, async () => {
+      const current = await view();
+      return current.counter?.startsWith(`第 ${firstSlide} /`) && current.status === "讲解中";
+    }, 60000);
+    await step(`presenting slide ${firstSlide}`, await view());
     await poll("slide image", async () => (await view()).image, 60000);
     await step("slide image shown", await view());
-    await delay(4000);
-    await shot("03-slide-1.png");
+    if (!checkWebpage) await delay(4000);
+    await shot(`03-slide-${firstSlide}.png`);
 
-    if (scenario === "timed") {
+    if (checkWebpage) {
+      stage = "website-off-slide";
+      if ((await view()).website || visibleWebsite()) throw Error("The website is already showing before its slide");
+
+      stage = "website-slide";
+      await poll("automatic transition to slide 4", async () => (await view()).counter?.startsWith("第 4 /"), 120000);
+      let narrationSince = await now();
+      if (simulateOfflineWebsite) {
+        await poll("website failure falls back to PPT", async () => {
+          const current = await view();
+          return current.counter?.startsWith("第 4 /") && current.website === "fallback" &&
+            current.image && !visibleWebsite();
+        }, 30000);
+        await step("website failure falls back to PPT", await view());
+        await shot("04-website-fallback.png");
+      } else {
+        const visibleSince = await recordLiveWebsite("official AKOOL page loaded on slide 4", "04-website-live.png");
+        if (uninterruptedWebsite) narrationSince = visibleSince;
+      }
+
+      if (scenario === "webpage") {
+        stage = "website-pause";
+        await click(".slide-controls button[aria-label='暂停讲解']");
+        await poll("pause restores slide 4", async () => {
+          const current = await view();
+          return current.counter?.startsWith("第 4 /") && current.status === "已暂停" &&
+            current.image && !current.website && !visibleWebsite();
+        });
+        await step("paused with PPT on slide 4", await view());
+        await shot("05-website-paused.png");
+        narrationSince = await now();
+        await click(".slide-controls button[aria-label='继续讲解']");
+        await recordLiveWebsite("resume reopens the AKOOL page", "06-website-resumed.png");
+      }
+
+      if (uninterruptedWebsite) {
+        results.websiteSections = [];
+        for (const [index, section] of akoolSections.entries()) {
+          stage = `website-section-${index}`;
+          results.websiteSections.push(await recordWebsiteSection(index, section, results.websiteSections.at(-1)?.scrollY ?? 0));
+        }
+      }
+
+      stage = "website-return";
+      await poll("automatic return to PPT on slide 5", async () => {
+        const current = await view();
+        return current.counter?.startsWith("第 5 /") && current.image && !current.website && !visibleWebsite();
+      }, 120000);
+      const returnedAt = await now();
+      const heardNarration = audibleTime(await audioTimeline(), narrationSince, returnedAt) >= 300;
+      if (!heardNarration) throw Error(uninterruptedWebsite
+        ? "Slide 4 advanced without audible narration while the AKOOL page was visible"
+        : "Slide 4 advanced without audible narration");
+      await step("automatically returned to PPT on slide 5", await view());
+      await shot("07-website-return.png");
+      if (uninterruptedWebsite) {
+        stage = "website-finished";
+        await poll("uninterrupted talk finished", () => call(() =>
+          window.__timeline.some(([, key]) => key.split("|")[1] === "已讲完")), 120000, 200);
+        const audio = await audioTimeline();
+        results.narration = narratedSlides(await call(() => window.__timeline), audio);
+        const slide4 = results.narration.find(({ number }) => number === 4);
+        for (const [index, cue] of results.websiteSections.entries()) {
+          const end = results.websiteSections[index + 1]?.start ?? slide4.end;
+          cue.end = end;
+          cue.audioMs = audibleTime(audio, cue.start, end);
+          if (cue.audioMs < 300) throw Error(`No audible narration while the website displayed ${cue.section}`);
+        }
+        const finalSlide = await view();
+        if (!finalSlide.counter?.startsWith("第 5 /") || !finalSlide.image || finalSlide.website || visibleWebsite()) {
+          throw Error("The finished presentation did not keep PPT slide 5 visible");
+        }
+        await step("finished PPT on slide 5", finalSlide);
+        await shot("08-website-finished.png");
+        await poll("closing audio finished",
+          () => call(() => !window.__audio.loud && performance.now() - window.__audio.lastLoud > 3000), 90000, 200);
+        const dataUrl = await call(() => new Promise((resolve, reject) => {
+          const { recorder, chunks } = window.__narrationRecording;
+          recorder.addEventListener("stop", () => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(new Blob(chunks, { type: recorder.mimeType }));
+          }, { once: true });
+          recorder.stop();
+        }));
+        const audioBytes = Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
+        if (audioBytes.length === 0) throw Error("The narration recording is empty");
+        results.audioFile = "09-website-narration.webm";
+        await writeFile(join(output, results.audioFile), audioBytes);
+      } else {
+        await click(".slide-controls button[aria-label='结束讲解']");
+        await poll("stage hidden", async () => !(await exists(".slide-stage")));
+      }
+    } else if (scenario === "timed") {
       stage = "timed";
       await poll("talk finished", async () => (await view()).status === "已讲完", 15 * 60000, 500);
       await step("finished", await view());
@@ -222,11 +463,12 @@ async function main() {
     await shot("99-failure.png").catch(() => undefined);
   }
   results.timeline = await call(() => window.__timeline ?? []).catch(() => []);
-  results.audio = await call(() => (window.__audio?.segments ?? []).map(([a, b]) => [Math.round(a), Math.round(b)])).catch(() => []);
+  results.audio = await audioTimeline().catch(() => []);
   await writeFile(join(output, "results.json"), JSON.stringify(results, null, 2));
   await click(".shutter").catch(() => undefined); // end the session (DELETE /v1/sessions)
   await delay(1500);
-  app.quit();
+  if (results.ok) app.quit();
+  else app.exit(1);
 }
 
 main().catch((err) => {

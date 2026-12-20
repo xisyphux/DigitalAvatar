@@ -1,4 +1,5 @@
 import type { SkillDocument } from "@da/protocol";
+import type { PresentationWebsiteSite } from "../../electron/api.js";
 
 /** Agent Skills naming rule (agentskills.io): lowercase letters, digits and hyphens. */
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -75,6 +76,53 @@ export function parseSkill(text: string): ParsedSkill {
 export function isAllowedDeckPath(requested: string, skillTexts: readonly string[]): boolean {
   const target = requested.normalize("NFC");
   return skillTexts.some((text) => deckPaths(text).includes(target));
+}
+
+export interface DeckWebsite {
+  slide: number;
+  site: PresentationWebsiteSite;
+  narrate?: true;
+}
+
+/** Lines eligible to opt in to presentation media. Markup and examples stay inert. */
+function* activeSkillLines(body: string): Iterable<string> {
+  let fence: string | undefined;
+  let comment = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (!fence && (comment || line.includes("<!--"))) {
+      comment = line.includes("-->") ? line.lastIndexOf("<!--") > line.lastIndexOf("-->") : true;
+      continue;
+    }
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker?.[1]) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2]?.trim()) fence = undefined;
+      continue;
+    }
+    if (!fence) yield line;
+  }
+}
+
+/** Authorizes a website only from an explicit line in the enabled skill for this exact deck path. */
+export function deckWebsite(path: string, skillTexts: readonly string[]): DeckWebsite | null {
+  const target = path.normalize("NFC");
+  let website: DeckWebsite | null = null;
+  for (const text of skillTexts) {
+    const parsed = parseSkill(text);
+    if (!parsed.ok || !parsed.paths.includes(target)) continue;
+    const body = parsed.skill.body ?? "";
+    for (const line of activeSkillLines(body)) {
+      if (!line.startsWith("PPT 网页")) continue;
+      const directive = /^PPT 网页[：:][ \t]*([1-9][0-9]{0,2})[ \t]+(akool-live-camera)(?:[ \t]+(自动讲解))?[ \t]*$/.exec(line);
+      if (website || parsed.paths.length !== 1 || !deckPaths(body).includes(target) || !directive) {
+        return null;
+      }
+      const slide = Number(directive[1]);
+      if (slide > 300) return null;
+      website = { slide, site: "akool-live-camera", ...(directive[3] ? { narrate: true as const } : {}) };
+    }
+  }
+  return website;
 }
 
 /** Appends a "PPT 文件位置" line for a picked file, or fills an empty one. */

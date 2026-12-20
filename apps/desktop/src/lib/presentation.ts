@@ -2,14 +2,19 @@ import type {
   PlaybackPhase,
   PresentationStatePayload,
   PresentationStatus,
+  PresentationWebsiteCue,
   SlideImages,
   SlideSummary,
 } from "@da/protocol";
+import type { PresentationWebsiteSite } from "../../electron/api.js";
 import type { OacMessage } from "./oacChannel.js";
+import type { DeckWebsite } from "./skills.js";
 
 export interface PresentationView {
   status: PresentationStatus;
   deckId: string | null;
+  sourceRequestId: string | null;
+  website?: PresentationWebsiteCue;
   title: string;
   fileName: string;
   slideCount: number;
@@ -40,6 +45,8 @@ export function presentationReducer(
   return {
     status: p.status,
     deckId,
+    sourceRequestId: p.source_request_id ?? null,
+    ...(p.website ? { website: p.website } : {}),
     title: p.title ?? "",
     fileName: p.file_name ?? "",
     slideCount: p.slide_count ?? 0,
@@ -88,6 +95,15 @@ export function presentationOnStage(view: PresentationView | null): boolean {
   if (!view) return false;
   if (view.status === "loading") return true;
   return view.deckId !== null && view.status !== "idle" && view.status !== "error";
+}
+
+/** A native website view can replace the fallback picture only during its designated slide. */
+export function websiteOnStage(
+  view: PresentationView | null,
+  website: DeckWebsite | null,
+): PresentationWebsiteSite | null {
+  if (!view?.deckId || view.status !== "presenting" || !website) return null;
+  return view.currentSlide === website.slide && website.slide <= view.slideCount ? website.site : null;
 }
 
 const PLAYBACK_PHASES: Record<string, PlaybackPhase> = {

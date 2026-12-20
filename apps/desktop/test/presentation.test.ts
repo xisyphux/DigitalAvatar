@@ -1,5 +1,6 @@
 import type { PresentationStatePayload } from "@da/protocol";
 import { describe, expect, it } from "vitest";
+import { presentationUploadUrl } from "../src/lib/api.js";
 import { parseOacMessage } from "../src/lib/oacChannel.js";
 import {
   displayedSlide,
@@ -8,6 +9,7 @@ import {
   presentationReducer,
   slideImageUrl,
   talkTime,
+  websiteOnStage,
 } from "../src/lib/presentation.js";
 
 const loaded: PresentationStatePayload = {
@@ -60,6 +62,48 @@ describe("talkTime", () => {
     const view = presentationReducer(null, { ...timed, elapsed_ms: 299_000 }, 0);
     expect(talkTime(view, 5_000)?.remainingMs).toBe(-4_000);
     expect(talkTime(presentationReducer(null, loaded), 5_000)).toBeNull();
+  });
+});
+
+describe("websiteOnStage", () => {
+  const configured = { slide: 2, site: "akool-live-camera" } as const;
+  const presenting = { ...loaded, status: "presenting", current_slide: 2, source_request_id: "pfr-1" } as const;
+
+  it("shows the website only on the configured live slide", () => {
+    const current = presentationReducer(null, presenting);
+    expect(current.sourceRequestId).toBe("pfr-1");
+    expect(websiteOnStage(current, configured)).toBe("akool-live-camera");
+    expect(websiteOnStage(current, null)).toBeNull();
+    expect(websiteOnStage(presentationReducer(current, { ...presenting, current_slide: 1 }), configured)).toBeNull();
+    for (const status of ["ready", "paused", "finished", "error"] as const) {
+      expect(websiteOnStage(presentationReducer(current, { ...presenting, status }), configured)).toBeNull();
+    }
+  });
+
+  it("replaces website cues and clears them on fallback or advancing", () => {
+    const website = { id: "website-1", site: "akool-live-camera" } as const;
+    const loading = presentationReducer(null, { ...presenting, website });
+    const started = presentationReducer(loading, { ...presenting, website: { ...website, section: 0 } });
+    expect(loading.website?.section).toBeUndefined();
+    expect(started.website?.section).toBe(0);
+    expect(presentationReducer(started, presenting).website).toBeUndefined();
+    expect(presentationReducer(started, { ...presenting, current_slide: 3 }).website).toBeUndefined();
+  });
+});
+
+describe("presentationUploadUrl", () => {
+  it("replaces server-provided website metadata with the local binding", () => {
+    const upload = new URL(presentationUploadUrl("http://localhost:8100",
+      "http://foreign/api/presentation?request_id=req-1&website_slide=9", 4));
+    expect(upload.origin).toBe("http://localhost:8100");
+    expect(upload.searchParams.getAll("request_id")).toEqual(["req-1"]);
+    expect(upload.searchParams.getAll("website_slide")).toEqual(["4"]);
+  });
+
+  it("does not add website metadata without local authorization", () => {
+    const upload = new URL(presentationUploadUrl("http://localhost:8100",
+      "/api/presentation?request_id=req-1&website_slide=4"));
+    expect(upload.searchParams.has("website_slide")).toBe(false);
   });
 });
 

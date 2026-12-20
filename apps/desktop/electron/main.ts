@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { IPC_CHANNELS } from "./api.js";
 import { readPresentationFile } from "./presentationFile.js";
+import { createPresentationWebsite } from "./presentationWebsite.js";
 import { createSkillFiles, type SkillFiles } from "./skillFiles.js";
 import {
   APP_ORIGIN,
@@ -39,6 +40,7 @@ const devOrigin = app.isPackaged ? null : devServerOrigin(process.env.DA_DESKTOP
 const trustedOrigins: readonly string[] = [devOrigin ?? APP_ORIGIN];
 const startUrl = devOrigin ? `${devOrigin}/` : `${APP_ORIGIN}/index.html`;
 const csp = contentSecurityPolicy(devOrigin !== null);
+const presentationWebsites = new WeakMap<BrowserWindow, ReturnType<typeof createPresentationWebsite>>();
 
 protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true } },
@@ -132,6 +134,12 @@ function registerIpc(vault: TokenVault, skills: SkillFiles): void {
   const trusted = (event: IpcMainInvokeEvent) => {
     if (!isTrustedUrl(event.senderFrame?.url, trustedOrigins)) throw new Error("untrusted IPC sender");
   };
+  const presentationOwner = (event: IpcMainInvokeEvent): BrowserWindow | null => {
+    trusted(event);
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    return owner && !owner.isDestroyed() && owner.webContents === event.sender &&
+      event.senderFrame === event.sender.mainFrame ? owner : null;
+  };
   ipcMain.handle(IPC_CHANNELS.tokenLoad, (event) => {
     trusted(event);
     return vault.load();
@@ -150,6 +158,18 @@ function registerIpc(vault: TokenVault, skills: SkillFiles): void {
       throw new Error("invalid presentation read request");
     }
     return readPresentationFile(file, Math.min(maxBytes, MAX_PRESENTATION_BYTES));
+  });
+  ipcMain.handle(IPC_CHANNELS.presentationShowWebsite, (event, site: unknown, bounds: unknown) => {
+    const owner = presentationOwner(event);
+    return owner ? (presentationWebsites.get(owner)?.show(site, bounds) ?? false) : false;
+  });
+  ipcMain.handle(IPC_CHANNELS.presentationWebsiteSections, (event, site: unknown) => {
+    const owner = presentationOwner(event);
+    return owner ? (presentationWebsites.get(owner)?.websiteSections(site) ?? []) : [];
+  });
+  ipcMain.handle(IPC_CHANNELS.presentationScrollWebsite, (event, site: unknown, index: unknown) => {
+    const owner = presentationOwner(event);
+    return owner ? (presentationWebsites.get(owner)?.scrollWebsite(site, index) ?? false) : false;
   });
   ipcMain.handle(IPC_CHANNELS.skillsList, async (event) => {
     trusted(event);
@@ -226,6 +246,7 @@ function createWindow(): BrowserWindow {
   };
   win.webContents.on("will-navigate", blockForeign);
   win.webContents.on("will-redirect", blockForeign);
+  presentationWebsites.set(win, createPresentationWebsite(win));
   if (devOrigin && process.env.DA_DESKTOP_DEVTOOLS === "1") win.webContents.openDevTools({ mode: "detach" });
   void win.loadURL(startUrl);
   return win;

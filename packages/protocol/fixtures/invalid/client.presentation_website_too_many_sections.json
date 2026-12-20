@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.7",
+  "type": "presentation.website_content",
+  "event_id": "c-pres-website-1",
+  "session_id": "sess-example",
+  "seq": 3,
+  "timestamp_ms": 1730000000500,
+  "source": "desktop-client",
+  "payload": {
+    "website_id": "pweb-8e23f4",
+    "sections": [
+      {"title": "First", "text": "First section."},
+      {"title": "Second", "text": "Second section."},
+      {"title": "Third", "text": "Third section."},
+      {"title": "Fourth", "text": "Fourth section exceeds the limit."}
+    ]
+  }
+}

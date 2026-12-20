@@ -1,6 +1,7 @@
-import type { PresentationAction } from "@da/protocol";
+import type { PresentationAction, PresentationWebsitePositionPayload, PresentationWebsiteSection } from "@da/protocol";
 import { ChevronLeft, ChevronRight, LoaderCircle, Pause, Play, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import type { DesktopPresentationApi } from "../../electron/api.js";
 import {
   displayedSlide,
   PRESENTATION_STATUS_TEXT,
@@ -9,13 +10,25 @@ import {
   type PresentationView,
 } from "../lib/presentation.js";
 import { formatElapsed } from "../lib/status.js";
+import type { PresentationWebsiteStage } from "../lib/sessionController.js";
 import { useNow } from "./hooks.js";
+import { useWebsiteStage } from "./useWebsiteStage.js";
 
 interface Props {
   view: PresentationView;
   loadImage(url: string): Promise<Blob>;
   onControl(action: PresentationAction, slide?: number): void;
+  website: PresentationWebsiteStage | null;
+  websiteApi: Pick<DesktopPresentationApi, "showWebsite" | "websiteSections" | "scrollWebsite"> | undefined;
+  onWebsiteContent(id: string, sections: PresentationWebsiteSection[]): boolean;
+  onWebsitePosition(id: string, section: number, status: PresentationWebsitePositionPayload["status"]): void;
 }
+
+const WEBSITE_STATUS = {
+  loading: "正在打开 AKOOL…",
+  live: "AKOOL 网页演示",
+  fallback: "AKOOL 暂不可用，显示幻灯片",
+};
 
 /** Countdown of a timed talk ("请用5分钟介绍"); questions and pauses do not use up the time. */
 function TalkTimer({ view }: { view: PresentationView }) {
@@ -43,8 +56,8 @@ function useSlideImages(view: PresentationView, slide: number | null, loadImage:
   useEffect(() => {
     const urls = cache.current;
     return () => {
-      for (const url of urls.values()) URL.revokeObjectURL(url);
-      urls.clear();
+      for (const url of urls.values()) if (url) URL.revokeObjectURL(url);
+      cache.current = new Map();
     };
   }, [deckId]);
 
@@ -60,28 +73,26 @@ function useSlideImages(view: PresentationView, slide: number | null, loadImage:
   const key = wanted.join("|");
 
   useEffect(() => {
-    let cancelled = false;
+    const images = cache.current;
     for (const url of wanted) {
-      if (cache.current.has(url)) continue;
-      cache.current.set(url, "");
+      if (images.has(url)) continue;
+      images.set(url, "");
       loadImage(url)
         .then((blob) => {
-          if (cancelled) return;
-          cache.current.set(url, URL.createObjectURL(blob));
+          if (cache.current !== images) return;
+          images.set(url, URL.createObjectURL(blob));
           setVersion((v) => v + 1);
         })
-        .catch(() => cache.current.delete(url));
+        .catch(() => images.delete(url));
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [key, loadImage]); // `wanted` is derived from `key`
+  }, [deckId, key, loadImage]); // `wanted` is derived from `key`
 
   const current = slide !== null ? slideImageUrl(view, slide) : null;
   return current ? cache.current.get(current) || null : null;
 }
 
-export function SlideStage({ view, loadImage, onControl }: Props) {
+export function SlideStage({ view, loadImage, onControl, website, websiteApi, onWebsiteContent,
+  onWebsitePosition }: Props) {
   const slide = displayedSlide(view);
   const image = useSlideImages(view, slide, loadImage);
   const summary = slide !== null ? view.slides.find((s) => s.number === slide) : undefined;
@@ -89,6 +100,9 @@ export function SlideStage({ view, loadImage, onControl }: Props) {
   const presenting = view.status === "presenting";
   const started = view.plan.length > 0 && view.currentSlide !== null;
   const waitingForImages = view.images === "pending";
+  const frame = useRef<HTMLDivElement | null>(null);
+  const { status: websiteStatus, scrolledSection } = useWebsiteStage(frame, website?.site ?? null,
+    `${view.deckId}:${slide}:${website?.cue?.id ?? ""}`, websiteApi, website?.cue, onWebsiteContent, onWebsitePosition);
 
   return (
     <section className="slide-stage" aria-label="PPT 讲解">
@@ -101,7 +115,7 @@ export function SlideStage({ view, loadImage, onControl }: Props) {
         )}
       </header>
 
-      <div className="slide-frame">
+      <div className="slide-frame" ref={frame}>
         {view.status === "loading" && (
           <div className="slide-placeholder"><LoaderCircle className="spin" size={28} /> {view.message || "正在打开 PPT…"}</div>
         )}
@@ -117,6 +131,12 @@ export function SlideStage({ view, loadImage, onControl }: Props) {
 
       <footer className="slide-controls">
         {view.message && view.status !== "loading" && <span className="slide-message">{view.message}</span>}
+        {websiteStatus && (
+          <span className="slide-website-status" role="status" data-website-status={websiteStatus}
+            data-website-section={scrolledSection}>
+            {WEBSITE_STATUS[websiteStatus]}
+          </span>
+        )}
         <button type="button" className="icon-btn" disabled={!started || at <= 0} onClick={() => onControl("previous")}
           aria-label="上一页" title="上一页"><ChevronLeft size={18} /></button>
         {presenting ? (

@@ -330,6 +330,16 @@ class ControlChannel:
         log.info("presentation file status", extra={"session_id": session.id,
                                                     "status": event.payload.status.value})
 
+    async def _on_presentation_website_content(self, session: Session,
+                                               event: m.PresentationWebsiteContentEvent) -> None:
+        if session.presenter is not None:
+            session.presenter.on_website_content(event.payload)
+
+    async def _on_presentation_website_position(self, session: Session,
+                                                event: m.PresentationWebsitePositionEvent) -> None:
+        if session.presenter is not None:
+            session.presenter.on_website_position(event.payload)
+
     async def _on_avatar_motion(self, session: Session, event: m.AvatarMotion) -> None:
         if session.is_stale(event.timestamp_ms):
             self.metrics.inc("perception_stale_dropped_total", type=event.type)

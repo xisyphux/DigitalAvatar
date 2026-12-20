@@ -554,6 +554,10 @@ export class ControlChannel {
         return INTERRUPT_TTL_MS;
       case "presentation.file_status":
         return 30_000;
+      case "presentation.website_content":
+        return 13_000;
+      case "presentation.website_position":
+        return 3_000;
       case "consent.update":
       case "skill.sync":
         return Number.POSITIVE_INFINITY;

@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.7",
+  "type": "presentation.website_position",
+  "event_id": "c-pres-web-position-1",
+  "session_id": "sess-example",
+  "seq": 4,
+  "timestamp_ms": 1730000000600,
+  "source": "desktop-client",
+  "payload": {
+    "website_id": "pweb-8e23f4",
+    "section": 0,
+    "status": "located"
+  }
+}

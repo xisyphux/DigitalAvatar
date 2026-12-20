@@ -54,6 +54,8 @@ class Deck:
     title: str
     slides: list[Slide]
     source_path: str = ""
+    source_request_id: str | None = None
+    website_slide: int | None = None
     workdir: Path | None = None
     images: dict[int, Path] = field(default_factory=dict)
 

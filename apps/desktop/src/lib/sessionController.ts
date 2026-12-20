@@ -5,10 +5,13 @@ import type {
   CreateSessionResponse,
   HistoryMessage,
   PresentationAction,
+  PresentationWebsiteCue,
+  PresentationWebsitePositionPayload,
+  PresentationWebsiteSection,
   ServerEventOf,
   SkillDocument,
 } from "@da/protocol";
-import type { DesktopPresentationApi } from "../../electron/api.js";
+import type { DesktopPresentationApi, PresentationWebsiteSite } from "../../electron/api.js";
 import type { MediaPipePerception, MediaPipePerceptionOptions } from "@da/perception-client";
 import {
   createSession,
@@ -16,6 +19,7 @@ import {
   detectPlatform,
   fetchSlideImage,
   prepareSessionPortrait,
+  presentationUploadUrl,
   setSessionPortrait,
   uploadPresentation,
 } from "./api.js";
@@ -28,9 +32,9 @@ import {
   isPortraitScene, type PortraitCrop, type PortraitOverlay, type PortraitRenderer, type WholePortraitOverlay,
 } from "./portraitCrop.js";
 import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
-import { playbackEvent, presentationReducer, type PresentationView } from "./presentation.js";
+import { playbackEvent, presentationReducer, websiteOnStage, type PresentationView } from "./presentation.js";
 import type { Settings } from "./settings.js";
-import { isAllowedDeckPath, parseSkill } from "./skills.js";
+import { deckWebsite, isAllowedDeckPath, parseSkill, type DeckWebsite } from "./skills.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
 import type { VoiceParams } from "./voices.js";
@@ -47,6 +51,10 @@ import {
 
 export type SessionPhase = "idle" | "starting" | "running" | "ending" | "ended" | "error";
 export type AvatarStatus = RTCPeerConnectionState | "idle" | "signaling";
+export interface PresentationWebsiteStage {
+  site: PresentationWebsiteSite;
+  cue?: PresentationWebsiteCue;
+}
 
 export interface PerceptionStatus {
   state: "off" | "loading" | "running" | "error";
@@ -95,6 +103,8 @@ export interface SessionState {
   startedAtMs: number | null;
   /** PPT presenter: deck, current slide and status as reported by the orchestrator. */
   presentation: PresentationView | null;
+  /** An explicitly enabled website awaiting display on its matching slide. */
+  presentationWebsite: PresentationWebsiteStage | null;
 }
 
 const PERCEPTION_OFF: PerceptionStatus = { state: "off", message: null, lastDetection: null };
@@ -126,6 +136,7 @@ const INITIAL_STATE: SessionState = {
   microphoneLive: false,
   startedAtMs: null,
   presentation: null,
+  presentationWebsite: null,
 };
 
 const GESTURE_TEXT: Record<string, string> = {
@@ -150,7 +161,8 @@ export interface SessionControllerOptions {
   /** Max avatar (WebRTC) reconnect attempts before giving up. */
   avatarReconnectAttempts?: number;
   /** Local file access for the PPT presenter (Electron only). */
-  presentationFiles?: DesktopPresentationApi | null;
+  presentationFiles?: (Pick<DesktopPresentationApi, "read"> & Partial<Pick<DesktopPresentationApi,
+    "websiteSections" | "scrollWebsite">>) | null;
 }
 
 /**
@@ -189,6 +201,10 @@ export class SessionController {
   private generation = 0;
   /** Enabled skill documents (SKILL.md text); decks are only read for paths written here. */
   private skillTexts: string[] = [];
+  private presentationWebsiteUploads = new Map<string, {
+    path: string; website: DeckWebsite; websiteNarration: boolean;
+  }>();
+  private supportsWebsiteNarration = false;
 
   constructor(private readonly options: SessionControllerOptions) {
     this.state = { ...INITIAL_STATE, camera: options.camera ?? INITIAL_STATE.camera };
@@ -309,8 +325,11 @@ export class SessionController {
     this.peer?.dispose();
     this.peer = null;
     this.portraitScene = null;
+    this.presentationWebsiteUploads.clear();
+    this.supportsWebsiteNarration = false;
     this.update({
       remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null, presentation: null,
+      presentationWebsite: null,
     });
     this.channel?.close();
     this.channel = null;
@@ -492,8 +511,19 @@ export class SessionController {
       channel.on("rtt", ({ rttMs }) => this.update({ rttMs })),
       channel.on("protocolError", (message) => console.warn("[control]", message)),
       channel.on("welcome", ({ fresh, resumed, event }) => {
+        const [major, minor] = (event.schema_version ?? "").split(".").map(Number);
+        this.supportsWebsiteNarration = major === 1 && minor !== undefined && minor >= 7;
         this.update({ serverConsent: event.payload.consent });
-        if (!fresh && !resumed) this.note("控制通道已重连（部分服务器事件已丢失）");
+        if (!fresh && !resumed) {
+          this.note("控制通道已重连（部分服务器事件已丢失）");
+          const presentation = this.state.presentation;
+          if (presentation?.sourceRequestId) {
+            this.update({
+              presentation: { ...presentation, sourceRequestId: null },
+              presentationWebsite: null,
+            });
+          }
+        }
         if (fresh && !this.consentMatches(event.payload.consent)) this.sendConsent();
         this.syncSkills();
       }),
@@ -512,9 +542,10 @@ export class SessionController {
       ),
       channel.onEvent("fusion.state", (e) => this.update({ fusionSummary: e.payload.summary })),
       channel.onEvent("avatar.motion_state", (e) => this.handleMotionState(e.payload)),
-      channel.onEvent("presentation.state", (e) =>
-        this.update({ presentation: presentationReducer(this.state.presentation, e.payload) }),
-      ),
+      channel.onEvent("presentation.state", (e) => {
+        const presentation = presentationReducer(this.state.presentation, e.payload);
+        this.update({ presentation, presentationWebsite: this.websiteFor(presentation) });
+      }),
       channel.onEvent("presentation.file_request", (e) => void this.handleFileRequest(e)),
       channel.onEvent("control.interrupt_ack", (e) => {
         if (e.payload.cancelled_turns > 0) this.note(`已打断 ${e.payload.cancelled_turns} 个回复`);
@@ -625,11 +656,15 @@ export class SessionController {
         });
       });
     }
-    peer.on("dataChannelOpen", (dataChannelOpen) => this.update({ dataChannelOpen }));
+    peer.on("dataChannelOpen", (dataChannelOpen) => {
+      if (this.peer !== peer) return;
+      this.update({ dataChannelOpen });
+    });
     peer.on("message", (message) => {
       if (this.peer === peer) this.handleOacMessage(message);
     });
     peer.on("state", (avatar) => {
+      if (this.peer !== peer) return;
       this.update({ avatar });
       if (avatar === "failed" || avatar === "disconnected") this.scheduleAvatarReconnect(peer);
       if (avatar === "connected") this.avatarAttempt = 0;
@@ -731,7 +766,43 @@ export class SessionController {
   /** Enabled skill documents (SKILL.md text). Sent now and after every (re)connect of the control channel. */
   setSkills(texts: readonly string[]): void {
     this.skillTexts = [...texts];
+    this.refreshPresentationWebsite();
     this.syncSkills();
+  }
+
+  private websiteFor(presentation: PresentationView | null): PresentationWebsiteStage | null {
+    const upload = presentation?.sourceRequestId ? this.presentationWebsiteUploads.get(presentation.sourceRequestId) : null;
+    if (!upload?.website) return null;
+    // The directive must still be enabled and unchanged from the time this exact upload began.
+    const current = deckWebsite(upload.path, this.skillTexts);
+    if (current?.slide !== upload.website.slide || current.site !== upload.website.site ||
+        current.narrate !== upload.website.narrate) return null;
+    const site = websiteOnStage(presentation, current);
+    if (!site) return null;
+    if (!upload.websiteNarration) return { site };
+    const cue = presentation?.website;
+    return cue?.site === site ? { site, cue } : null;
+  }
+
+  private refreshPresentationWebsite(): void {
+    const { presentation } = this.state;
+    const presentationWebsite = this.websiteFor(presentation);
+    if (presentationWebsite?.site !== this.state.presentationWebsite?.site ||
+        presentationWebsite?.cue !== this.state.presentationWebsite?.cue) {
+      this.update({ presentationWebsite });
+    }
+  }
+
+  presentationWebsiteContent(id: string, sections: PresentationWebsiteSection[]): boolean {
+    const cue = this.websiteFor(this.state.presentation)?.cue;
+    if (cue?.id !== id || cue.section != null) return false;
+    return Boolean(this.channel?.send("presentation.website_content", { website_id: id, sections }, { requireOpen: true }));
+  }
+
+  presentationWebsitePosition(id: string, section: number, status: PresentationWebsitePositionPayload["status"]): void {
+    const cue = this.websiteFor(this.state.presentation)?.cue;
+    if (cue?.id !== id || cue.section !== section) return;
+    this.channel?.send("presentation.website_position", { website_id: id, section, status }, { requireOpen: true });
   }
 
   private syncSkills(): void {
@@ -796,12 +867,30 @@ export class SessionController {
       return;
     }
     if (this.session !== session) return;
-    channel.send("presentation.file_status", { request_id, status: "uploading" });
-    this.note(`正在上传 PPT：${result.name}（${(result.data.byteLength / 1048576).toFixed(1)} MB）`);
     try {
-      await uploadPresentation(settings.baseUrl, upload_url, session.session_token, result.data);
+      const ids = new URL(upload_url, settings.baseUrl).searchParams.getAll("request_id");
+      const bound = ids.length === 1 && ids[0] === request_id;
+      const website = bound ? deckWebsite(path, this.skillTexts) : null;
+      const websiteNarration = Boolean(website?.narrate && this.supportsWebsiteNarration &&
+        files.websiteSections && files.scrollWebsite);
+      channel.send("presentation.file_status", { request_id, status: "uploading" });
+      this.note(`正在上传 PPT：${result.name}（${(result.data.byteLength / 1048576).toFixed(1)} MB）`);
+      const target = presentationUploadUrl(settings.baseUrl, upload_url, websiteNarration ? website?.slide : undefined);
+      await uploadPresentation(settings.baseUrl, target, session.session_token, result.data);
+      if (website && this.session === session) {
+        this.presentationWebsiteUploads.set(request_id, { path, website, websiteNarration });
+        if (this.presentationWebsiteUploads.size > 8) {
+          const oldest = this.presentationWebsiteUploads.keys().next().value;
+          if (oldest !== undefined) this.presentationWebsiteUploads.delete(oldest);
+        }
+      }
     } catch (err) {
       if (this.session === session) refuse("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      if (this.session === session) {
+        // A ready/presenting state may arrive over WebSocket before the HTTP response.
+        this.refreshPresentationWebsite();
+      }
     }
   }
 

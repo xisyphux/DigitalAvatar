@@ -1783,6 +1783,14 @@ button:disabled {
 .slide-controls {
   justify-content: flex-end;
 }
+.slide-website-status {
+  min-width: 0;
+  margin-right: auto;
+  color: var(--label-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .slide-message {
   margin-right: auto;
   color: var(--orange);

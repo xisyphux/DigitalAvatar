@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "1.4"
+SCHEMA_VERSION = "1.7"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
 
@@ -282,6 +282,26 @@ class PresentationFileStatusPayload(_Model):
     message: Annotated[str, Field(max_length=256)] = ""
 
 
+class PresentationWebsiteSection(_Model):
+    title: Annotated[str, Field(min_length=1, max_length=160)]
+    text: Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class PresentationWebsiteContentPayload(_Model):
+    website_id: Identifier = Field(description="Echo of the active presentation.state.website.id.")
+    sections: list[PresentationWebsiteSection] = Field(
+        max_length=3, description="Plain text in DOM order; empty if the page or its content is unavailable.")
+
+
+WebsiteSectionIndex = Annotated[int, Field(strict=True, ge=0, le=2)]
+
+
+class PresentationWebsitePositionPayload(_Model):
+    website_id: Identifier = Field(description="Echo of the active presentation.state.website.id.")
+    section: WebsiteSectionIndex
+    status: Literal["located", "unavailable"]
+
+
 # --------------------------------------------------------------------------- server -> client payloads
 
 
@@ -372,13 +392,24 @@ class SlideSummary(_Model):
     hidden: bool = False
 
 
+class PresentationWebsiteCue(_Model):
+    id: Identifier
+    site: Literal["akool-live-camera"]
+    section: WebsiteSectionIndex | None = Field(
+        default=None, description="Absent or null requests content; a zero-based index cues scrolling.")
+
+
 class PresentationStatePayload(_Model):
     status: PresentationStatus
     deck_id: Identifier | None = None
+    source_request_id: Identifier | None = Field(
+        default=None, description="Upload request that supplied this deck (1.5).")
     title: Annotated[str, Field(max_length=256)] = ""
     file_name: Annotated[str, Field(max_length=256)] = ""
     slide_count: Annotated[int, Field(ge=0, le=MAX_DECK_SLIDES)] = 0
     current_slide: SlideNumber | None = None
+    website: PresentationWebsiteCue | None = Field(
+        default=None, description="Current live website narration cue (1.7).")
     plan: list[SlideNumber] = Field(default_factory=list, max_length=MAX_DECK_SLIDES,
                                     description="Slides the avatar will present, in order.")
     images: SlideImages = SlideImages.PENDING
@@ -490,6 +521,20 @@ class PresentationFileStatusEvent(EventBase):
     payload: PresentationFileStatusPayload
 
 
+class PresentationWebsiteContentEvent(EventBase):
+    """Since 1.7: plain text captured from the current presentation website."""
+
+    type: Literal["presentation.website_content"] = "presentation.website_content"
+    payload: PresentationWebsiteContentPayload
+
+
+class PresentationWebsitePositionEvent(EventBase):
+    """Since 1.7: completion or failure of scrolling to the current website section."""
+
+    type: Literal["presentation.website_position"] = "presentation.website_position"
+    payload: PresentationWebsitePositionPayload
+
+
 class SessionWelcome(EventBase):
     type: Literal["session.welcome"] = "session.welcome"
     payload: WelcomePayload
@@ -575,7 +620,9 @@ ClientEvent = Annotated[
     | SkillSync
     | AvatarPlayback
     | PresentationControl
-    | PresentationFileStatusEvent,
+    | PresentationFileStatusEvent
+    | PresentationWebsiteContentEvent
+    | PresentationWebsitePositionEvent,
     Field(discriminator="type"),
 ]
 
@@ -614,6 +661,8 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         AvatarPlayback,
         PresentationControl,
         PresentationFileStatusEvent,
+        PresentationWebsiteContentEvent,
+        PresentationWebsitePositionEvent,
     )
 )
 SERVER_EVENT_TYPES: frozenset[str] = frozenset(

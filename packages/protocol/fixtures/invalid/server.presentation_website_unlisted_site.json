@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.7",
+  "type": "presentation.state",
+  "event_id": "srv-pres-website-1",
+  "session_id": "sess-example",
+  "seq": 10,
+  "timestamp_ms": 1730000000100,
+  "source": "orchestrator",
+  "payload": {
+    "status": "presenting",
+    "deck_id": "deck-3f2a9c",
+    "current_slide": 4,
+    "website": {
+      "id": "pweb-8e23f4",
+      "site": "https://example.com/",
+      "section": null
+    }
+  }
+}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import Annotated, Any
 
 from da_avatar_adapter import AvatarEngineError, OacSignalingClient, SignalingRequest
 from da_avatar_adapter.signaling import (
@@ -249,7 +249,8 @@ class Api:
 
         @router.put("/v1/sessions/{session_id}/presentation/file", status_code=204)
         async def upload_presentation(session_id: str, request: Request, request_id: str = Query(max_length=64),
-                                      authorization: str | None = Header(default=None)) -> None:
+                                      authorization: str | None = Header(default=None), *,
+                                      website_slide: Annotated[m.SlideNumber | None, Query()] = None) -> None:
             """Answer to a presentation.file_request: the raw .pptx bytes."""
             self._session_claims(authorization, session_id)
             if self.manager.get(session_id) is None:
@@ -260,7 +261,8 @@ class Api:
             if declared and declared.isdigit() and int(declared) > self.settings.presentation_max_bytes:
                 raise HTTPException(status_code=413, detail="PRESENTATION_TOO_LARGE")
             try:
-                await self.presentations.accept_upload(session_id, request_id, request.stream())
+                await self.presentations.accept_upload(
+                    session_id, request_id, request.stream(), website_slide=website_slide)
             except UploadRejected as exc:
                 raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 

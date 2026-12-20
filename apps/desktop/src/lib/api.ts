@@ -228,6 +228,14 @@ export function rebaseUrl(serverUrl: string, baseUrl: string): string {
   return `${new URL(baseUrl).origin}${url.pathname}${url.search}`;
 }
 
+/** Send only the locally authorized website page on the deck PUT. */
+export function presentationUploadUrl(baseUrl: string, uploadUrl: string, websiteSlide?: number): string {
+  const url = new URL(rebaseUrl(uploadUrl, baseUrl));
+  url.searchParams.delete("website_slide");
+  if (websiteSlide !== undefined) url.searchParams.set("website_slide", String(websiteSlide));
+  return url.href;
+}
+
 /** Answers a presentation.file_request with the deck bytes. */
 export async function uploadPresentation(
   baseUrl: string,

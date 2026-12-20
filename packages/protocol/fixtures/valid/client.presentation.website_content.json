@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.7",
+  "type": "presentation.website_content",
+  "event_id": "c-pres-website-1",
+  "session_id": "sess-example",
+  "seq": 3,
+  "timestamp_ms": 1730000000500,
+  "source": "desktop-client",
+  "payload": {
+    "website_id": "pweb-8e23f4",
+    "sections": [
+      {"title": "Live Camera", "text": "Use a digital avatar in meetings."},
+      {"title": "Live Translation", "text": "Translate speech across languages."}
+    ]
+  }
+}

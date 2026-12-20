@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.4",
+  "schema_version": "1.7",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -69,6 +69,8 @@
 | `avatar.playback`（1.2） | `phase`（started/ended/cancelled）、`stream_key` | 客户端转发 OAC DataChannel 的 `client_playback` 信号（每段回复一条流），编排器据此在上一段回复播完后再讲下一页 |
 | `presentation.control`（1.2） | `action`（next/previous/goto/pause/resume/stop）、`slide?`（goto 必填，从 1 开始） | 讲解按钮。除 resume 外客户端会先打断正在播放的回复，编排器随即讲目标页 |
 | `presentation.file_status`（1.2） | `request_id`、`status`（uploading/denied/not_found/too_large/unsupported/error）、`message` | 客户端拒绝或读取失败时回复 `presentation.file_request`；上传成功走 REST |
+| `presentation.website_content`（1.7） | `website_id`、`sections[]`（最多 3 段，每段 `title` 1–160 字符、`text` 1–1000 字符） | 对应当前官网讲解提示 ID，发送按页面顺序提取的纯文本。页面加载失败或无法读取时发送空数组 |
+| `presentation.website_position`（1.7） | `website_id`、`section`（索引 0–2）、`status`（located/unavailable） | 客户端报告当前分段是否滚动定位成功。编排器收到对应的 `located` 后开始该段播报 |
 
 ### 服务端 → 客户端
 
@@ -84,7 +86,7 @@
 | `fusion.state` | 感知融合摘要（UI 展示） |
 | `avatar.motion_state`（1.1） | `motion`、`accepted`、`origin`（`client` 按钮 / `voice` 语音识别）、`reason`、`ref_event_id?`。同一会话两次动作至少间隔 1.5 s |
 | `presentation.file_request`（1.2） | `request_id`、`path`、`max_bytes`、`upload_url`、`timeout_ms`。LLM 调用 `open_presentation` 时发出；客户端只读取用户技能里写明的路径 |
-| `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message`；`budget_ms`（1.4，讲解限时，未限时不发送）、`elapsed_ms`（1.4，已讲时间，只在 presenting 状态计时，客户端在该状态下本地推进倒计时） |
+| `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message`；`budget_ms`（1.4，讲解限时，未限时不发送）、`elapsed_ms`（1.4，已讲时间，只在 presenting 状态计时，客户端在该状态下本地推进倒计时）、`source_request_id`（1.5，当前 PPT 对应的上传请求 ID）、`website?{id, site, section}`（1.7，官网讲解提示） |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
 
@@ -116,7 +118,7 @@
 | `POST /v1/sessions/{id}/avatar/offer` | `Bearer <会话 JWT>` | fastrtc 信令代理（SDP offer / ICE candidate），≤ 256 KiB；`webrtc_id` 必须是 `<id>` 或 `<id>-<1..16 字母数字>` |
 | `GET /healthz` `/readyz` | 无 | 存活 / 就绪 |
 | `GET /metrics` `/metrics.json` | 无（仅建议内网暴露） | Prometheus 文本 / JSON 指标 |
-| `PUT /v1/sessions/{id}/presentation/file?request_id=` | `Bearer <会话 JWT>` | 回应 `presentation.file_request`：请求体为 .pptx 原始字节（默认 ≤ 100 MiB，`DA_PRESENTATION_MAX_BYTES`）。未知或已过期的 `request_id` 返回 404，超限 413，空文件 422 |
+| `PUT /v1/sessions/{id}/presentation/file?request_id=` | `Bearer <会话 JWT>` | 回应 `presentation.file_request`：请求体为 .pptx 原始字节（默认 ≤ 100 MiB，`DA_PRESENTATION_MAX_BYTES`）。可附加一个 `website_slide=N`（1.7）查询参数。未知或已过期的 `request_id` 返回 404，并发上传同一请求返回 409，超限 413，空文件或页码参数无效返回 422 |
 | `GET /v1/sessions/{id}/presentation/{deck_id}/slides/{n}.png` | `Bearer <会话 JWT>` | 渲染好的第 n 页图片（PNG，宽 1600 px）；未渲染或不属于当前讲稿返回 404 |
 | `POST /llm/v1/chat/completions` | `Bearer <DA_INTERNAL_LLM_KEY>` + `X-DA-Session-Id` | 仅供 OAC 桥接处理器调用的 OpenAI 兼容接口 |
 
@@ -164,9 +166,11 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 2. 用户说“讲解一下这份 PPT”（或点「开始讲解」，客户端把同样的话作为文字发给数字人），LLM 调用 `open_presentation(path)`。编排器只接受技能中出现过的 `.pptx` 路径，模型写错目录但文件名唯一时纠正为技能里的路径。
 3. 编排器发 `presentation.file_request`。客户端再次核对路径确实写在已启用的技能里，由 Electron 主进程读取本地文件，`PUT` 到上述接口。上传地址只取路径和查询串，拼在客户端配置的编排器地址后面，文件不会被发到其他主机。
 4. 编排器用 python-pptx 抽取每页文字，用 LibreOffice 和 Poppler 渲染页面图片。图片逐页发布（`ready_slides`），当前页优先。
-5. LLM 调用 `start_presentation(from_slide?, slides?, minutes?)` 后，编排器逐页发 `avatar.trigger`（`reason` 为 `presentation:slide:N`，收尾为 `presentation:closing`）。每页一轮，讲稿由 LLM 根据该页文字现写。只有收到上一段回复的 `avatar.playback` ended，并经过 0.6 s 静默后，才翻到下一页。
+5. LLM 调用 `start_presentation(from_slide?, slides?, minutes?)` 后，编排器逐页发 `avatar.trigger`（`reason` 为 `presentation:slide:N`，收尾为 `presentation:closing`）。普通幻灯片每页一轮，讲稿由 LLM 根据该页文字现写。收到上一段回复的 `avatar.playback` ended，并经过 0.6 s 静默后，再播放下一段或翻页。
 6. 讲解时长（1.4）：用户要求时长时（“请用5分钟介绍”），LLM 调用 `start_presentation(minutes=5, slides=[...])`；模型没填时，编排器用从用户本轮原话中解析出的时长。编排器按剩余时间和剩余页数决定每页字数，并按实际播放时长校准；页数明显放不下时退回一次让模型重选，坚持则均匀抽样。时间用完直接收尾。`presentation.state` 带 `budget_ms` / `elapsed_ms`，提问和暂停不计时。
 7. 讲解中用户说话（非触发轮次）或打断，状态变为 `paused`。LLM 结合当前页回答，用户说“继续”时调用 `control_presentation(resume)`。明确口令（继续、下一页、上一页、跳到第 N 页、结束讲解，带否定词的除外）由编排器直接执行，这一轮不再提供工具；话不超过 16 个字时用固定语句确认。被打断的页会重讲，已完整播完的页不重讲。
+8. 官网展示（1.5）：`presentation.state.source_request_id` 关联提供当前稿件的 `presentation.file_request.request_id`，在续播或复用稿件时保持一致。客户端用它确认本地技能的站点配置对应实际上传的 PPT。网站选择和加载均在桌面端完成，缺少此字段时正常播放 PPT。
+9. 官网讲解（1.7）：桌面端为本地技能绑定的 PPT 附加 `website_slide=N`。到达该页时，编排器发唯一的 `website.id`，当前站点 ID 为 `akool-live-camera`。省略 `section` 或发送 `null` 表示请求网页内容。客户端核对当前稿件和技能，加载受允许列表限制的公开页面，从当前页面提取标题和正文纯文本，再通过 `presentation.website_content` 回送同一 ID。编排器将内容作为资料逐段讲解。每段先发送 `section: 0…2` 指定客户端滚动位置。该索引对应本次采集的数组顺序。客户端通过 `presentation.website_position` 回送同一 ID 和索引，定位成功后编排器触发对应播报。空内容、无法定位、等待超时或旧版客户端省略绑定时使用 PPT 讲稿。过期或重复的事件不改变当前进度。离开该页时关闭网页。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 
