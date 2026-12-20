@@ -3,7 +3,8 @@
  * Tests check them against `schema/protocol.schema.json` so drift is caught in CI.
  */
 
-export const SCHEMA_VERSION = "1.7";
+export const SCHEMA_VERSION = "1.8";
+export const AVATAR_TEXT_STREAM_KEY_RE = /^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$/;
 export const SCHEMA_MAJOR = 1;
 
 /**

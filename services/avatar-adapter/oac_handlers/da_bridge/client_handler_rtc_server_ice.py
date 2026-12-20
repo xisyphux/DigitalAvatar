@@ -35,9 +35,14 @@ import av
 import handlers.client.rtc_client.client_handler_rtc as _upstream_rtc
 from aiortc.codecs import h264
 from av.video.reformatter import ColorRange, Colorspace
+from chat_engine.contexts.handler_context import HandlerContext
+from chat_engine.data_models.chat_data_type import ChatDataType
+from chat_engine.data_models.chat_signal import ChatSignal
+from chat_engine.data_models.chat_signal_type import ChatSignalType
 from loguru import logger
 from pydantic import Field
 
+from da_bridge.playback_correlation import AVATAR_TEXT_STREAM_KEY, REPLY_AUDIO_COMPLETE, scoped_text_stream_key
 from da_bridge.session_portraits import mount_portrait_routes
 
 BITRATE_DOWN_RATIO = 0.7
@@ -173,6 +178,30 @@ class ClientHandlerRtcServerIce(_upstream_rtc.ClientHandlerRtc):
     def server_rtc_configuration(self) -> Dict[str, Any]:
         servers = getattr(self.handler_config, "server_ice_servers", None) or []
         return {"iceServers": [dict(server) for server in servers]}
+
+    def on_signal(self, context: HandlerContext, signal: ChatSignal) -> None:
+        source = signal.related_stream
+        if source is not None and source.data_type == ChatDataType.CLIENT_PLAYBACK:
+            key = None
+            playback = context.stream_manager.find_stream(source)
+            if playback is not None:
+                ancestors = playback.ancestor_streams
+                texts = [item for item in ancestors if item.data_type == ChatDataType.AVATAR_TEXT]
+                key = (scoped_text_stream_key(context.session_id, texts[0].stream_key_str)
+                       if len(texts) == 1 else None)
+                if signal.type == ChatSignalType.STREAM_END:
+                    audios = [item for item in ancestors if item.data_type == ChatDataType.AVATAR_AUDIO]
+                    audio = context.stream_manager.find_stream(audios[0]) if len(audios) == 1 else None
+                    if audio is None or audio.metadata.get(REPLY_AUDIO_COMPLETE) is not True:
+                        key = None
+            existing = signal.signal_data or {}
+            if key is not None or AVATAR_TEXT_STREAM_KEY in existing:
+                data = dict(existing)
+                data.pop(AVATAR_TEXT_STREAM_KEY, None)
+                if key is not None:
+                    data[AVATAR_TEXT_STREAM_KEY] = key
+                signal = signal.model_copy(update={"signal_data": data or None})
+        super().on_signal(context, signal)
 
     def on_setup_app(self, app, ui, parent_block=None):
         if app is not None and getattr(self.handler_config, "session_portraits", False):

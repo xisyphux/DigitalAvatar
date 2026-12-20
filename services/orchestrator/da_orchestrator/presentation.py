@@ -25,7 +25,7 @@ import time
 import unicodedata
 import urllib.parse
 from collections.abc import AsyncIterator, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
@@ -35,7 +35,7 @@ from da_orchestrator.config import Settings
 from da_orchestrator.deck import Deck, DeckError, parse_pptx, render_slides, renderer_available
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.providers import ToolCall
-from da_orchestrator.session import Session, Trigger, new_id
+from da_orchestrator.session import Session, Trigger, Turn, new_id
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,9 @@ PLAYBACK_START_TIMEOUT_S = 5.0
 # ...and a reply counts as finished after this much silence (TTS may open a second stream).
 PLAYBACK_QUIET_S = 0.6
 PLAYBACK_MAX_S = 300.0
+# The avatar can cancel slide playback before ASR delivers the question to the LLM.
+QUESTION_AFTER_BARGE_IN_S = 10.0
+MAX_QUESTION_PLAYBACK_STREAMS = 32
 # Bound a missing local video result so a lost client cannot hold the talk indefinitely.
 VIDEO_MAX_S = 180.0
 # A missing website or old/disconnected client must not prevent ordinary slide narration.
@@ -240,6 +243,8 @@ def _result(ok: bool, **fields: Any) -> str:
 _CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _NEGATION_RE = re.compile(r"(?:不要|不用|别|先不|暂时不|不想|不再)")
 _RESUME_RE = re.compile(r"继续|接着(?:讲|说|往下)|往下讲|讲下去")
+_STAY_PAUSED_RE = re.compile(r"(?:不要|不用|别|先不|暂时不)(?:急着|自动)?(?:继续|接着讲|往下讲|讲下去)"
+                             r"|先暂停(?:一下)?|暂停(?:讲解|演示|PPT)|先停(?:一停|一下)", re.IGNORECASE)
 _GOTO_RE = re.compile(r"(?:跳到|跳转到|翻到|回到|切到|去)\s*第\s*([0-9一二两三四五六七八九十百]+)\s*页")
 _STOP_RE = re.compile(r"结束讲解|停止讲解|不讲了|讲解结束|结束演示")
 
@@ -615,6 +620,16 @@ class _WebsiteVisit:
     position: asyncio.Future[bool] | None = None
 
 
+@dataclass
+class _QuestionPlayback:
+    turn: Turn
+    turn_number: int
+    text_stream_key: str
+    streams: dict[str, m.PlaybackPhase] = field(default_factory=dict)
+    ended_at: float | None = None
+    watcher: asyncio.Task[None] | None = None
+
+
 def _now() -> float:
     return time.monotonic()
 
@@ -659,13 +674,16 @@ class Presenter:
         # Slide whose narration was fully generated and is still being played; if that playback ends
         # normally the slide counts as told even when a question paused the talk meanwhile.
         self._heard_slide: int | None = None
+        self._heard_text_stream_key: str | None = None
         self._last_narration = ""
-        self._playback: set[str] = set()
+        self._playback: dict[str, str | None] = {}
         self._playback_outcome = m.PlaybackPhase.ENDED
         self._pb_started_at = 0.0
         self._pb_ended_at = 0.0
         self._pb_version = 0
         self._pb_cond = asyncio.Condition()
+        self._question: _QuestionPlayback | None = None
+        self._question_resume_until = 0.0
         self._video_id: str | None = None
         self._video_done: asyncio.Event | None = None
         self._website: _WebsiteVisit | None = None
@@ -704,6 +722,7 @@ class Presenter:
                                m.PresentationStatus.LOADING)
 
     def _bump(self) -> int:
+        self._clear_question_resume()
         self._gen += 1
         self._lead_pending = False
         self._narration_token = None
@@ -762,8 +781,11 @@ class Presenter:
             lines.append(f"正在讲第 {slide.number} 页「{slide.title}」。")
         elif self.status == m.PresentationStatus.PAUSED and slide:
             done = "已经讲完" if self.slide_done else "还没讲完"
-            lines.append(f"讲解已暂停在第 {slide.number} 页「{slide.title}」，这一页{done}。"
-                         "用户要求继续时调用 control_presentation(resume)，不要自己讲后面页面的内容。")
+            lines.append(f"讲解已暂停在第 {slide.number} 页「{slide.title}」，这一页{done}。")
+            if self._question is not None:
+                lines.append("请简明回答当前问题。回答音频正常播完后，系统会自动恢复讲解。")
+            else:
+                lines.append("用户要求继续时调用 control_presentation(resume)，不要自己讲后面页面的内容。")
         elif self.status == m.PresentationStatus.FINISHED:
             lines.append("已经全部讲完。")
         else:
@@ -944,7 +966,8 @@ class Presenter:
     # ------------------------------------------------------------------ control (tools and buttons)
 
     async def control(self, action: m.PresentationAction, slide: int | None, *,
-                      via: Literal["voice", "client"]) -> str:
+                      via: Literal["voice", "client", "auto"]) -> str:
+        self._clear_question_resume()
         deck = self.deck
         if action == m.PresentationAction.STOP:
             self._bump()
@@ -978,6 +1001,9 @@ class Presenter:
                 return _result(False, error="已经讲完了；要重讲某页请用 goto。")
             if self.slide_done:
                 if self.cursor + 1 >= len(self.plan):
+                    if via == "auto":
+                        await self._finish()
+                        return _result(True, status=self.status.value)
                     return _result(False, error="已经讲到最后一页了。")
                 self.cursor += 1
         self.slide_done = False
@@ -988,7 +1014,7 @@ class Presenter:
             await self.emit_state()
             return _result(True, slide=target,
                            next_step="你这句回复播完后会自动讲这一页。现在只用一句话简短确认，不要讲页面内容。")
-        if action == m.PresentationAction.RESUME:
+        if action == m.PresentationAction.RESUME and via == "client":
             # The client does not cut a reply that is still playing; narrate once it is over.
             gen = self._bump()
             self.phase = "lead_in"
@@ -1003,17 +1029,35 @@ class Presenter:
         self.phase = "lead_in"
         self._lead_pending = True
 
-    async def _pause(self, message: str) -> None:
+    async def _pause(self, message: str, *, await_question: bool = False) -> None:
         self._bump()
+        if await_question and self.session.presentation_auto_resume:
+            self._question_resume_until = _now() + QUESTION_AFTER_BARGE_IN_S
         self.status, self.phase, self.message = m.PresentationStatus.PAUSED, "idle", message
         await self.emit_state()
 
     # ------------------------------------------------------------------ events
 
-    async def on_user_turn(self) -> None:
+    async def on_user_turn(self, turn: Turn | None = None, avatar_text_stream_key: str | None = None, *,
+                           user_text: str = "") -> None:
         """The user spoke (or typed): a question while presenting pauses the talk."""
-        if self.status == m.PresentationStatus.PRESENTING:
-            await self._pause("讲解已暂停（用户提问）。")
+        presenting = self.status == m.PresentationStatus.PRESENTING
+        from_question = self.status == m.PresentationStatus.PAUSED and (
+            self._question is not None or _now() < self._question_resume_until)
+        can_resume = (self.session.presentation_auto_resume and avatar_text_stream_key
+                      and not _STAY_PAUSED_RE.search(re.sub(r"\s+", "", user_text)))
+        connection = self.session.connection
+        turn_number = self.session.turns_total
+        gen = self._gen + int(presenting)
+        if presenting:
+            await self._pause("讲解已暂停（用户提问）。", await_question=bool(can_resume))
+        else:
+            self._clear_question_resume()
+        if (can_resume and (presenting or from_question) and gen == self._gen
+                and turn is not None and avatar_text_stream_key and self.session.is_turn_current(turn)
+                and turn_number == self.session.turns_total and not self._closed
+                and connection is not None and self.session.connection is connection):
+            self._question = _QuestionPlayback(turn, turn_number, avatar_text_stream_key)
 
     async def note_duration_request(self, text: str) -> str | None:
         """Remembers a talk length said in this turn ("请用5分钟介绍") for start_presentation.
@@ -1031,6 +1075,7 @@ class Presenter:
         rest = self.plan[first:]
         if not rest:
             return None
+        self._clear_question_resume()
         fit = max_slides_for(budget)
         trimmed = len(rest) > fit
         if trimmed:
@@ -1047,6 +1092,11 @@ class Presenter:
         """Runs an unambiguous spoken command and says what to tell the user; None when there was none."""
         if self.deck is None or not self.plan:
             return None
+        if (self.session.presentation_auto_resume and self.status == m.PresentationStatus.PAUSED
+                and _STAY_PAUSED_RE.search(re.sub(r"\s+", "", text))):
+            await self.control(m.PresentationAction.PAUSE, None, via="voice")
+            return SpokenCommand(note="[讲解指令] 保持暂停。有提问则回答，等待用户明确要求继续讲解。",
+                                 reply="好的，讲解先暂停。")
         command = match_spoken_command(text, self.status)
         if command is None:
             return None
@@ -1074,22 +1124,72 @@ class Presenter:
         return SpokenCommand(note=note, reply=replies.get(action))
 
     async def on_interrupt(self) -> None:
+        self._clear_question_resume()
         if self.status == m.PresentationStatus.PRESENTING:
             await self._pause("讲解已暂停。")
 
-    async def on_playback(self, phase: m.PlaybackPhase, stream_key: str) -> None:
+    def on_connection_lost(self) -> None:
+        self._clear_question_resume()
+
+    def _clear_question_resume(self) -> None:
+        question, self._question = self._question, None
+        self._question_resume_until = 0.0
+        if question is not None and question.watcher is not None and question.watcher is not asyncio.current_task():
+            question.watcher.cancel()
+
+    def _is_question_current(self, question: _QuestionPlayback) -> bool:
+        return (self._question is question and self.status == m.PresentationStatus.PAUSED and not self._closed
+                and question.turn_number == self.session.turns_total and self.session.is_turn_current(question.turn))
+
+    def _record_question_playback(self, phase: m.PlaybackPhase, stream_key: str,
+                                  avatar_text_stream_key: str | None) -> None:
+        question = self._question
+        if question is None or not self._is_question_current(question):
+            return
+        previous = question.streams.get(stream_key)
+        if avatar_text_stream_key != question.text_stream_key:
+            # A known stream may end without a voice correlation if synthesis produced no speech.
+            if (previous == m.PlaybackPhase.STARTED and avatar_text_stream_key is None
+                    and phase != m.PlaybackPhase.STARTED):
+                self._clear_question_resume()
+                if phase == m.PlaybackPhase.CANCELLED:
+                    self._question_resume_until = _now() + QUESTION_AFTER_BARGE_IN_S
+            return
+        if phase == m.PlaybackPhase.STARTED and previous is None:
+            if len(question.streams) < MAX_QUESTION_PLAYBACK_STREAMS:
+                question.streams[stream_key] = phase
+            else:
+                self._clear_question_resume()
+        elif phase != m.PlaybackPhase.STARTED and previous == m.PlaybackPhase.STARTED:
+            question.streams[stream_key] = phase
+            if phase == m.PlaybackPhase.CANCELLED:
+                # Speech can interrupt the Q&A before the next question reaches ASR.
+                self._clear_question_resume()
+                self._question_resume_until = _now() + QUESTION_AFTER_BARGE_IN_S
+            else:
+                question.ended_at = _now()
+
+    async def on_playback(self, phase: m.PlaybackPhase, stream_key: str,
+                          avatar_text_stream_key: str | None = None) -> None:
+        self._record_question_playback(phase, stream_key, avatar_text_stream_key)
         if phase == m.PlaybackPhase.STARTED:
             if not self._playback:
                 self._pb_started_at = _now()
-            self._playback.add(stream_key)
+            self._playback.setdefault(stream_key, avatar_text_stream_key)
         else:
-            self._playback.discard(stream_key)
+            started_key = self._playback.pop(stream_key, None)
             self._playback_outcome = phase
             if not self._playback:
                 self._pb_ended_at = _now()
             heard = self._heard_slide
-            if heard is not None and not self._playback:
+            heard_key = self._heard_text_stream_key
+            matched = (heard_key is not None and heard_key == avatar_text_stream_key == started_key
+                       and heard_key not in self._playback.values())
+            legacy = (heard_key is None and not self._playback
+                      and (not self.session.presentation_auto_resume or avatar_text_stream_key is None))
+            if heard is not None and (matched or legacy):
                 self._heard_slide = None
+                self._heard_text_stream_key = None
                 if phase == m.PlaybackPhase.ENDED and self.current_slide == heard:
                     # The mapped slide is complete only after its video segment finishes as well.
                     self.slide_done = self.deck is None or heard not in self.deck.video_slides
@@ -1120,13 +1220,23 @@ class Presenter:
             visit.position.set_result(payload.status == "located")
 
     def on_turn_finished(self, kind: Literal["agent", "narration"], outcome: m.TurnPhase, text: str,
-                         token: str | None = None) -> None:
+                         token: str | None = None, *, turn: Turn | None = None,
+                         avatar_text_stream_key: str | None = None) -> None:
         if self._closed:
             return
         if kind == "agent":
             if self._lead_pending and self.phase == "lead_in":
                 self._lead_pending = False
                 self._spawn(self._after_reply(self._gen, "lead_in"))
+            question = self._question
+            if question is not None and question.turn is turn:
+                if outcome == m.TurnPhase.COMPLETED and text.strip() and self._is_question_current(question):
+                    if question.watcher is None:
+                        question.watcher = self._spawn(self._after_question_reply(question))
+                else:
+                    self._clear_question_resume()
+                    if outcome == m.TurnPhase.CANCELLED or question.turn.cancel_event.is_set():
+                        self._question_resume_until = _now() + QUESTION_AFTER_BARGE_IN_S
             return
         if token is None or token != self._narration_token or self.phase != "narrating":
             return
@@ -1135,10 +1245,41 @@ class Presenter:
             visit = self._website
             if visit is None or visit.index == len(visit.sections) - 1:
                 self._heard_slide = self.current_slide
+                self._heard_text_stream_key = avatar_text_stream_key if self.session.presentation_auto_resume else None
             self._spawn(self._after_reply(self._gen, "narration"))
         elif self.status == m.PresentationStatus.PRESENTING:
             reason = "讲解被打断。" if outcome == m.TurnPhase.CANCELLED else "这一页的讲稿生成失败。"
-            self._spawn(self._pause(reason + "说“继续”或点继续按钮接着讲。"))
+            self._spawn(self._pause_narration(self._gen, reason + "说“继续”或点继续按钮接着讲。",
+                                             await_question=outcome == m.TurnPhase.CANCELLED))
+
+    async def _pause_narration(self, gen: int, message: str, *, await_question: bool) -> None:
+        if gen == self._gen and self.status == m.PresentationStatus.PRESENTING:
+            await self._pause(message, await_question=await_question)
+
+    async def _after_question_reply(self, question: _QuestionPlayback) -> None:
+        start = _now()
+        try:
+            while self._is_question_current(question):
+                now = _now()
+                hard_remaining = start + PLAYBACK_MAX_S - now
+                if hard_remaining <= 0:
+                    return
+                if m.PlaybackPhase.STARTED in question.streams.values():
+                    wait = hard_remaining
+                elif question.ended_at is not None:
+                    wait = min(question.ended_at + PLAYBACK_QUIET_S - now, hard_remaining)
+                    if wait <= 0:
+                        self.service.metrics.inc("presentation_question_auto_resumes_total")
+                        await self.control(m.PresentationAction.RESUME, None, via="auto")
+                        return
+                else:
+                    wait = min(start + PLAYBACK_START_TIMEOUT_S - now, hard_remaining)
+                    if wait <= 0:
+                        return
+                await self._wait_change(self._pb_version, wait)
+        finally:
+            if self._question is question:
+                self._clear_question_resume()
 
     # ------------------------------------------------------------------ narration
 
@@ -1247,6 +1388,7 @@ class Presenter:
 
     async def _narrate(self) -> None:
         gen = self._bump()
+        self._heard_slide = self._heard_text_stream_key = None
         now = _now()
         if self._cycle_ok and self._narrate_at is not None and self._last_play_s is not None:
             # One full slide cycle (trigger → speech → quiet → next trigger) minus its speech.
@@ -1346,7 +1488,7 @@ class Presenter:
             await self._narrate()
             return
         if outcome == m.PlaybackPhase.CANCELLED.value:
-            await self._pause("讲解被打断。说“继续”或点继续按钮接着讲。")
+            await self._pause("讲解被打断。说“继续”或点继续按钮接着讲。", await_question=True)
             return
         visit = self._website
         if outcome == m.PlaybackPhase.ENDED.value and self._last_play_s is not None:
@@ -1491,10 +1633,10 @@ class Presenter:
         self.plan, self.cursor, self.budget_s = [], 0, None
         self._last_narration = ""
 
-    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task[None] | None:
         if self._closed:
             coro.close()
-            return
+            return None
         task = asyncio.create_task(coro)
         self._tasks.add(task)
 
@@ -1504,6 +1646,7 @@ class Presenter:
                 log.error("presenter task failed", exc_info=t.exception(), extra={"session_id": self.session.id})
 
         task.add_done_callback(done)
+        return task
 
     async def close(self) -> None:
         self._closed = True

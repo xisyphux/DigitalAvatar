@@ -106,11 +106,14 @@ def client(app_factory: Callable[..., TestClient]) -> TestClient:
 
 
 def create_session(client: TestClient, camera: bool = False,
-                   history: list[dict[str, str]] | None = None) -> dict[str, Any]:
+                   history: list[dict[str, str]] | None = None, *,
+                   presentation_auto_resume: bool = False) -> dict[str, Any]:
     body: dict[str, Any] = {"client": {"platform": "test", "app_version": "0.0.1"},
                             "consent": {"camera_upload": camera, "microphone": True}}
     if history is not None:
         body["history"] = history
+    if presentation_auto_resume:
+        body["presentation_auto_resume"] = True
     resp = client.post("/v1/sessions", headers={"Authorization": f"Bearer {CLIENT_TOKEN}"}, json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()

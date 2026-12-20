@@ -74,6 +74,19 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 
 技能文档只保存在本机，关闭的技能不会发送。客户端只读取**已启用技能里写明的** `.pptx` 路径，即使服务端或大模型要求其他路径也会拒绝。Electron 主进程只读取绝对路径下的常规 `.pptx` 文件，上限 200 MiB。浏览器版（`npm run dev`）不能读取本地文件。
 
+#### Webex 会议提问与自动续讲
+
+在 Mac 上准备 BlackHole 2ch 和 BlackHole 16ch 两个设备。在「设置 → Webex 会议音频」启用该模式。如未列出设备，先点「授权并刷新音频设备」。开始数字人对话前，分别选择两条音频路径。
+
+| 音频方向 | Webex App → 设置 → 音频 | DigitalAvatar → 设置 → Webex 会议音频 |
+| --- | --- | --- |
+| 参会者提问 | 扬声器选 BlackHole 2ch | Webex 提问输入选 BlackHole 2ch |
+| 数字人回复 | 麦克风选 BlackHole 16ch | 数字人回答输出选 BlackHole 16ch |
+
+共享桌面时关闭 Webex 的「包含电脑声音」，保持 Webex 麦克风开启。数字人口播和有声音轨的 PPT 插播都通过选定的回答输出送回会议。要在 Mac 上监听参会者，可以在「音频 MIDI 设置」中把耳机和 BlackHole 2ch 组成多输出设备，并将它设为 Webex 扬声器。客户端会在会话内锁定这组设备。设备断开时结束或阻止该路由，避免把会议音频意外切回系统默认设备。设备 ID 只保存在本机。
+
+此模式需要支持协议 1.8 的编排器与更新后的 OpenAvatarChat 适配器。语音提问打断 PPT 后，编排器等待这次回答的音频正常结束，再自动续讲。被打断的页从该页重讲，已讲完的页进入下一页。手动暂停、跳页或结束时取消待续讲。答复取消或播放失败时，可以点「继续」手动恢复。
+
 #### AKOOL Live Camera 官网演示
 
 1. 在桌面版导入 [AKOOL 示例技能](examples/present-akool-live-camera/SKILL.md)，或在现有 PPT 技能正文中添加一行 `PPT 网页：4 akool-live-camera 自动讲解`。将示例中空白的「PPT 文件位置」填为自己的本机 .pptx 完整路径。按示例讲解第 3–5 页时，请选用至少五页的演示稿。
@@ -163,7 +176,7 @@ Mac 集成浏览器的三轮预录语音复测与独立 Electron 客户端尚未
   - `connect-src` 允许任意 http(s)/ws(s)，因为编排器地址由用户填写。
 - 协议处理器拒绝路径穿越。
 - 禁止跳转到外部页面和 `window.open`。
-- 权限：只向本应用源授予摄像头/麦克风（macOS 上先走系统 TCC 授权），其余权限与设备访问一律拒绝。
+- 权限：只向本应用源授予摄像头/麦克风（macOS 上先走系统 TCC 授权）。Webex 音频模式的扬声器选择仅允许受信任的主框架。设备授权本身不开始采集。
 - **令牌**：默认只保存在内存。勾选“记住令牌”后：
   - 用 Electron `safeStorage` 加密（macOS 钥匙串 / Windows DPAPI），写入 `userData` 下权限为 0600 的文件。
   - 系统钥匙串不可用时（例如 Linux 没有 secret service）**不落盘**，界面会给出提示。

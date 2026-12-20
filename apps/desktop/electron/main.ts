@@ -85,15 +85,15 @@ async function ensureOsMediaAccess(mediaTypes: readonly string[]): Promise<boole
 function configureSession(): void {
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    if (!isPermissionAllowed(permission, details.requestingUrl, trustedOrigins)) {
+    if (!isPermissionAllowed(permission, details.requestingUrl, trustedOrigins, details.isMainFrame)) {
       callback(false);
       return;
     }
     const mediaTypes = "mediaTypes" in details ? (details.mediaTypes ?? []) : [];
     ensureOsMediaAccess(mediaTypes).then(callback, () => callback(false));
   });
-  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
-    isPermissionAllowed(permission, requestingOrigin, trustedOrigins),
+  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
+    isPermissionAllowed(permission, requestingOrigin, trustedOrigins, details.isMainFrame),
   );
   ses.setDevicePermissionHandler(() => false);
   if (devOrigin) {
@@ -143,6 +143,10 @@ function registerIpc(vault: TokenVault, skills: SkillFiles): void {
     return owner && !owner.isDestroyed() && owner.webContents === event.sender &&
       event.senderFrame === event.sender.mainFrame ? owner : null;
   };
+  ipcMain.handle(IPC_CHANNELS.audioAuthorizeDevices, (event) => {
+    trusted(event);
+    return event.senderFrame === event.sender.mainFrame ? ensureOsMediaAccess(["audio"]) : false;
+  });
   ipcMain.handle(IPC_CHANNELS.tokenLoad, (event) => {
     trusted(event);
     return vault.load();

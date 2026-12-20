@@ -80,11 +80,14 @@ interface Props {
   actionClipAvailable?: boolean;
   motionCue?: PortraitMotionCue | null;
   onLayerUnavailable?(): void;
+  audioOutputDeviceId?: string | null;
+  onAudioOutputError?(message: string): void;
   onVideoElement(el: HTMLVideoElement | null): void;
 }
 
 export function AlbumPhotoStage({
   photo, stream, overlay, renderer, actionClip, actionClipAvailable, motionCue = null, onLayerUnavailable, onVideoElement,
+  audioOutputDeviceId, onAudioOutputError,
 }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -161,7 +164,8 @@ export function AlbumPhotoStage({
           width: `${100 / source.width}%`,
           height: `${100 / source.height}%`,
         } : undefined}>
-          <MediaView stream={stream} className="avatar" onVideoElement={handleVideo} />
+          <MediaView stream={stream} className="avatar" onVideoElement={handleVideo}
+            audioOutputDeviceId={audioOutputDeviceId} onAudioOutputError={onAudioOutputError} />
         </div>
       </div>
       {renderer === "painting_layers" && bounds && faceOverlay?.layers && image.current && video && readyStream === stream && (

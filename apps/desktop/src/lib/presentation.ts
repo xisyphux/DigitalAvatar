@@ -1,10 +1,12 @@
-import type {
-  PlaybackPhase,
-  PresentationStatePayload,
-  PresentationStatus,
-  PresentationWebsiteCue,
-  SlideImages,
-  SlideSummary,
+import {
+  AVATAR_TEXT_STREAM_KEY_RE,
+  type PlaybackPayload,
+  type PlaybackPhase,
+  type PresentationStatePayload,
+  type PresentationStatus,
+  type PresentationWebsiteCue,
+  type SlideImages,
+  type SlideSummary,
 } from "@da/protocol";
 import type { PresentationWebsiteSite } from "../../electron/api.js";
 import type { OacMessage } from "./oacChannel.js";
@@ -126,11 +128,20 @@ const PLAYBACK_PHASES: Record<string, PlaybackPhase> = {
 };
 
 /** OAC reports each avatar reply's playback as a `client_playback` stream; the presenter paces slides on it. */
-export function playbackEvent(message: OacMessage): { phase: PlaybackPhase; stream_key: string } | null {
+export function playbackEvent(message: OacMessage, correlateAnswer = false): PlaybackPayload | null {
   if (message.kind !== "chat_signal" || !message.streamKey) return null;
   if (message.payload.stream_type !== "client_playback") return null;
   const phase = PLAYBACK_PHASES[message.signalType];
-  return phase ? { phase, stream_key: message.streamKey.slice(0, 128) } : null;
+  if (!phase) return null;
+  const playback: PlaybackPayload = { phase, stream_key: message.streamKey.slice(0, 128) };
+  const signal = message.payload.signal_data;
+  if (correlateAnswer && signal && typeof signal === "object" && "avatar_text_stream_key" in signal) {
+    const key = signal.avatar_text_stream_key;
+    if (typeof key === "string" && key.length <= 128 && AVATAR_TEXT_STREAM_KEY_RE.test(key)) {
+      playback.avatar_text_stream_key = key;
+    }
+  }
+  return playback;
 }
 
 export const PRESENTATION_STATUS_TEXT: Record<PresentationStatus, string> = {

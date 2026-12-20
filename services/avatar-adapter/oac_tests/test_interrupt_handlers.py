@@ -11,6 +11,7 @@ from chat_engine.data_models.chat_signal_type import ChatSignalType
 from chat_engine.data_models.runtime_data.data_bundle import DataBundleDefinition, DataBundleEntry
 from da_bridge import avatar_handler_liteavatar_interruptible as av
 from da_bridge import tts_handler_edgetts_interruptible as tts
+from da_bridge.playback_correlation import REPLY_AUDIO_COMPLETE
 
 
 def _text(key: str, text: str, end: bool = False, last: bool = False) -> SimpleNamespace:
@@ -39,8 +40,30 @@ def tts_env(monkeypatch):
     handler.voice = "zh-CN-XiaoxiaoNeural"
     context = handler.create_context(SimpleNamespace(session_info=SimpleNamespace(session_id="s1")))
     submitted: list[tuple[int, bool]] = []  # (samples, finish_stream); fake audio has 10 samples per char
-    context.submit_data = lambda bundle, finish_stream=False: submitted.append(
-        (bundle.get_main_data().shape[-1], finish_stream))
+    reply_ends: list[tuple[str, bool]] = []
+
+    class Streamer:
+        current_stream = None
+
+        def new_stream(self, sources):
+            self.current_stream = SimpleNamespace(source_streams=dict(enumerate(sources)))
+            return self.current_stream
+
+        def find_stream(self, identity):
+            return identity
+
+        def finish_current(self):
+            self.current_stream = None
+
+        def stream_data(self, bundle, *, missing_stream_callback, finish_stream, stream_meta):
+            stream = self.current_stream or missing_stream_callback(bundle)
+            submitted.append((bundle.get_main_data().shape[-1], finish_stream))
+            if finish_stream:
+                reply_ends.append((stream.source_streams[0].stream_key_str, stream_meta[REPLY_AUDIO_COMPLETE]))
+                self.finish_current()
+
+    streamer = Streamer()
+    context.data_submitter = SimpleNamespace(get_streamer=lambda _type: streamer)
     spoken: list[str] = []
     completed: list[str] = []
     hooks: dict[str, object] = {}
@@ -62,7 +85,7 @@ def tts_env(monkeypatch):
         assert context.da_pipeline.wait_idle(2.0)
 
     yield SimpleNamespace(handler=handler, context=context, submitted=submitted, spoken=spoken,
-                          completed=completed, hooks=hooks, outputs=outputs, idle=idle)
+                          completed=completed, hooks=hooks, outputs=outputs, idle=idle, reply_ends=reply_ends)
     handler.destroy_context(context)
 
 
@@ -74,6 +97,25 @@ def test_tts_finishes_reply_on_last_data_flag(tts_env) -> None:
     tts_env.idle()
     assert sorted(tts_env.spoken) == sorted(["你好。", "今天天气不错"])
     assert tts_env.submitted == [(30, False), (60, False), (240, True)]
+    assert tts_env.reply_ends == [("text_1", True)]
+
+
+def test_tts_completion_is_bound_to_the_queued_reply_and_excludes_failed_or_filler_audio(tts_env) -> None:
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+
+    def fail():
+        raise RuntimeError("TTS failed")
+
+    tts_env.hooks["失败。"] = fail
+    h.handle(ctx, _text("text_1", "第一句。失败。", last=True), out)
+    filler = _text("text_2", "嗯，")
+    filler.data.get_meta = lambda name, default=None: True if name == tts.FILLER_META else default
+    h.handle(ctx, filler, out)
+    h.handle(ctx, _text("text_2", "", last=True), out)
+    h.handle(ctx, _text("text_3", "新问题的回答。", last=True), out)
+    tts_env.idle()
+
+    assert tts_env.reply_ends == [("text_1", False), ("text_2", False), ("text_3", True)]
 
 
 @pytest.mark.parametrize("split_on_commas", [True, False])

@@ -103,7 +103,7 @@ def resumed_history(history: Sequence[m.HistoryMessage], max_chars: int) -> list
 class Session:
     def __init__(self, session_id: str, settings: Settings, metrics: Metrics,
                  consent: m.ConsentPayload, client: m.ClientInfo,
-                 history: Sequence[m.HistoryMessage] = ()) -> None:
+                 history: Sequence[m.HistoryMessage] = (), *, presentation_auto_resume: bool = False) -> None:
         self.id = session_id
         self.settings = settings
         self.metrics = metrics
@@ -157,6 +157,7 @@ class Session:
 
         # skills / PPT presenter (da_orchestrator.presentation.Presenter, created on first use)
         self.skills: list[m.SkillDocument] = []
+        self.presentation_auto_resume = presentation_auto_resume
         self.presenter: Any = None
 
         # turns
@@ -290,6 +291,8 @@ class Session:
         previous, self.connection = self.connection, connection
         self.touch()
         if previous is not None and previous.connection_id != connection.connection_id:
+            if self.presentation_auto_resume and self.presenter is not None:
+                self.presenter.on_connection_lost()
             with contextlib.suppress(Exception):
                 closing = m.SessionClosing(
                     event_id=new_id("srv"), session_id=self.id, seq=max(1, self.server_seq),
@@ -302,6 +305,8 @@ class Session:
     def detach(self, connection_id: str) -> None:
         if self.connection is not None and self.connection.connection_id == connection_id:
             self.connection = None
+            if self.presentation_auto_resume and self.presenter is not None:
+                self.presenter.on_connection_lost()
             self.touch()
 
     # ------------------------------------------------------------------ vision
@@ -468,11 +473,12 @@ class SessionManager:
         return list(self._sessions.values())
 
     async def create(self, client: m.ClientInfo, consent: m.ConsentPayload,
-                     history: Sequence[m.HistoryMessage] = ()) -> Session:
+                     history: Sequence[m.HistoryMessage] = (), *, presentation_auto_resume: bool = False) -> Session:
         async with self._lock:
             if len(self._sessions) >= self.settings.max_sessions:
                 raise SessionLimitError(f"session limit {self.settings.max_sessions} reached")
-            session = Session(new_id("s"), self.settings, self.metrics, consent, client, history)
+            session = Session(new_id("s"), self.settings, self.metrics, consent, client, history,
+                              presentation_auto_resume=presentation_auto_resume)
             self._sessions[session.id] = session
             self.metrics.set_gauge("sessions_active", len(self._sessions))
             log.info("session created", extra={"session_id": session.id, "platform": client.platform,

@@ -37,7 +37,7 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, Optional, Set, Tuple, cast
+from typing import Callable, Dict, NamedTuple, Optional, Set, Tuple, cast
 
 import edge_tts
 import handlers.tts.edgetts.tts_handler_edgetts as _upstream_tts
@@ -49,12 +49,14 @@ from chat_engine.data_models.chat_data.chat_data_model import ChatData
 from chat_engine.data_models.chat_data_type import ChatDataType
 from chat_engine.data_models.chat_signal import ChatSignal, SignalFilterRule
 from chat_engine.data_models.chat_signal_type import ChatSignalType
+from chat_engine.data_models.chat_stream import ChatStreamIdentity
 from chat_engine.data_models.runtime_data.data_bundle import DataBundle
 from loguru import logger
 from pydantic import Field
 
 from da_bridge.edge_tts_pool import EdgeTTSPool
 from da_bridge.llm_handler_orchestrator_bridge import FILLER_META
+from da_bridge.playback_correlation import REPLY_AUDIO_COMPLETE
 from da_bridge.session_portraits import VoicePreviewBusy
 from da_bridge.session_voices import SESSION_VOICES, VoiceChoice
 
@@ -156,20 +158,27 @@ class _DropState:
             return key is not None and key in self.dropped
 
 
-# (text stream key, sentence or None for "end of reply", its audio)
-_Item = Tuple[Optional[str], Optional[str], Optional[_AudioChunks]]
+class _Item(NamedTuple):
+    source: Optional[ChatStreamIdentity]
+    text: Optional[str]
+    chunks: Optional[_AudioChunks]  # None ends the reply.
+    filler: bool
 
 
 class _SpeechPipeline:
     """Synthesizes sentences concurrently and submits their audio strictly in order, piece by piece."""
 
     def __init__(self, state: _DropState, synthesize: Callable[[str, Callable[[np.ndarray], None], bool], None],
-                 submit: Callable[[np.ndarray, bool], None], workers: int = _SYNTH_WORKERS) -> None:
+                 submit: Callable[[Optional[ChatStreamIdentity], np.ndarray, bool, bool], None],
+                 workers: int = _SYNTH_WORKERS) -> None:
         """``synthesize(text, emit, opening)``; ``opening`` marks the first piece of each reply."""
         self._state = state
         self._synthesize = synthesize
         self._last_key: object = object()
         self._submit = submit
+        self._reply_key: object = object()
+        self._reply_has_audio = False
+        self._reply_failed = False
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="da-tts-synth")
         self._queue: "queue.Queue[Optional[_Item]]" = queue.Queue()
         self._idle = threading.Condition()
@@ -178,16 +187,17 @@ class _SpeechPipeline:
         self._thread = threading.Thread(target=self._run, name="da-tts-emit", daemon=True)
         self._thread.start()
 
-    def speak(self, key: Optional[str], text: str) -> None:
+    def speak(self, source: Optional[ChatStreamIdentity], text: str, *, filler: bool = False) -> None:
         if self._closed:
             return
+        key = source.stream_key_str if source is not None else None
         chunks = _AudioChunks()
         opening, self._last_key = key != self._last_key, key
         self._pool.submit(self._synth, key, text, chunks, opening)
-        self._put((key, text, chunks))
+        self._put(_Item(source, text, chunks, filler))
 
-    def finish(self, key: Optional[str]) -> None:
-        self._put((key, None, None))
+    def finish(self, source: Optional[ChatStreamIdentity]) -> None:
+        self._put(_Item(source, None, None, False))
 
     def wait_idle(self, timeout: float) -> bool:
         with self._idle:
@@ -238,23 +248,32 @@ class _SpeechPipeline:
             try:
                 self._emit(*item)
             except Exception as exc:  # keep the emitter alive; one bad packet must not mute the session
+                self._reply_failed |= not item.filler
                 logger.opt(exception=exc).error("DigitalAvatar TTS: failed to submit audio")
             finally:
                 with self._idle:
                     self._pending -= 1
                     self._idle.notify_all()
 
-    def _emit(self, key: Optional[str], text: Optional[str], chunks: Optional[_AudioChunks]) -> None:
+    def _emit(self, source: Optional[ChatStreamIdentity], text: Optional[str], chunks: Optional[_AudioChunks],
+              filler: bool) -> None:
         state = self._state
+        key = source.stream_key_str if source is not None else None
+        if key != self._reply_key:
+            self._reply_key = key
+            self._reply_has_audio = False
+            self._reply_failed = False
         if chunks is None:
             if self._closed or state.is_dropped(key):
                 return
             # Always close the audio stream, even if every sentence failed: downstream end-of-speech
             # handling (LiteAvatar -> CLIENT_PLAYBACK end -> VAD re-enable) depends on it.
-            self._submit(_END_OF_SPEECH, True)
+            self._submit(source, _END_OF_SPEECH, True, self._reply_has_audio and not self._reply_failed)
             state.audio_key = None
+            self._reply_key = object()
             logger.info("speech end")
             return
+        sentence_has_audio = False
         while True:
             # A cancelled network request must not hold the ordered emitter (and the next reply) hostage.
             if self._closed or state.is_dropped(key):
@@ -265,6 +284,7 @@ class _SpeechPipeline:
             except queue.Empty:
                 continue
             if isinstance(piece, _Done):
+                self._reply_failed |= not filler and (piece.error is not None or not sentence_has_audio)
                 if piece.error is not None:
                     logger.warning(f"DigitalAvatar TTS: synthesis of a {len(text or '')}-char sentence failed: "
                                    f"{type(piece.error).__name__}: {piece.error}")
@@ -272,7 +292,10 @@ class _SpeechPipeline:
             if self._closed or state.is_dropped(key):
                 continue
             state.audio_key = key
-            self._submit(piece, False)
+            self._submit(source, piece, False, False)
+            if not filler and not sentence_has_audio:
+                sentence_has_audio = bool(np.any(piece))
+                self._reply_has_audio |= sentence_has_audio
 
 
 class TTSInterruptibleConfig(_upstream_tts.TTSConfig):
@@ -353,7 +376,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         context.da_pipeline = _SpeechPipeline(
             context.da_drop,
             synthesize=lambda text, emit, opening: self._speak(text, emit, voice, hedge=opening),
-            submit=lambda audio, finish: self._submit_audio(context, audio, finish),
+            submit=lambda source, audio, finish, complete: self._submit_audio(context, source, audio, finish, complete),
         )
         context.da_pooled = self.da_pool is not None
         if self.da_pool is not None:
@@ -471,10 +494,24 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         return librosa.load(io.BytesIO(data), sr=None)[0][np.newaxis, ...]
 
     @staticmethod
-    def _submit_audio(context: HandlerContext, audio: np.ndarray, finish: bool) -> None:
+    def _submit_audio(context: HandlerContext, source: Optional[ChatStreamIdentity], audio: np.ndarray,
+                      finish: bool, complete: bool) -> None:
         output = DataBundle(context.da_definition)
         output.set_main_data(audio)
-        context.submit_data(output, finish_stream=finish)
+        streamer = context.data_submitter.get_streamer(ChatDataType.AVATAR_AUDIO)
+        active = streamer.current_stream
+        sources = [source] if source is not None else []
+        if active is not None and list(active.source_streams.values()) != sources:
+            streamer.finish_current()
+
+        def open_source(_bundle: DataBundle):
+            # The TTS emitter runs on its own thread. The input remembered by the upstream
+            # submitter may already refer to a later reply, so use the queued text identity.
+            identity = streamer.new_stream(sources=sources)
+            return streamer.find_stream(identity)
+
+        streamer.stream_data(output, missing_stream_callback=open_source, finish_stream=finish,
+                             stream_meta={REPLY_AUDIO_COMPLETE: complete} if finish else None)
 
     def handle(self, context: HandlerContext, inputs: ChatData,
                output_definitions: Dict[ChatDataType, HandlerDataInfo]):
@@ -484,7 +521,8 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         context.da_definition = output_definitions.get(ChatDataType.AVATAR_AUDIO).definition
         state: _DropState = context.da_drop
         pipeline: _SpeechPipeline = context.da_pipeline
-        key = inputs.stream_id.stream_key_str if inputs.stream_id is not None else None
+        source = inputs.stream_id
+        key = source.stream_key_str if source is not None else None
         if state.is_dropped(key):
             return
         if key != state.current_text_key:
@@ -496,7 +534,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             # Spoken ahead of the reply as its own piece; the reply's opening clause is still split normally.
             if text and text.strip():
                 self._fillers.add(text)
-                pipeline.speak(key, text)
+                pipeline.speak(source, text, filler=True)
             return
         if text is not None:
             context.input_text += self.filter_text(re.sub(r"<\|.*?\|>", "", text))
@@ -508,7 +546,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                 context.da_first_clause_key = key
                 opening, context.input_text = context.input_text[:end], context.input_text[end:]
                 if opening.strip():
-                    pipeline.speak(key, opening)
+                    pipeline.speak(source, opening)
         sentences = self.speech_split.split(context.input_text)
         if text_end:
             logger.info("last sentence" + sentences[-1])
@@ -517,6 +555,6 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             context.input_text = sentences.pop()  # incomplete tail, wait for more text
         for sentence in sentences:
             if sentence.strip():
-                pipeline.speak(key, sentence)
+                pipeline.speak(source, sentence)
         if text_end:
-            pipeline.finish(key)
+            pipeline.finish(source)

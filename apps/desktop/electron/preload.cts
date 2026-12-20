@@ -8,6 +8,7 @@ const api: DesktopApi = {
   platform: process.platform,
   systemVersion: process.getSystemVersion(),
   versions: { electron: process.versions.electron, chrome: process.versions.chrome },
+  authorizeAudioDevices: () => electron.ipcRenderer.invoke("da:audio:authorize-devices") as Promise<boolean>,
   token: {
     load: () => electron.ipcRenderer.invoke("da:token:load") as Promise<string | null>,
     save: (token: string) => electron.ipcRenderer.invoke("da:token:save", token) as Promise<TokenSaveResult>,

@@ -16,6 +16,8 @@ from chat_engine.data_models.chat_stream import ChatStreamIdentity
 from handlers.vad.silerovad import vad_handler_silero as _upstream_vad
 from loguru import logger
 
+from da_bridge.playback_correlation import WEBEX_DUPLEX_STATE
+
 _EMPTY_ASR_EVENT = "asr_empty_result"
 _UPSTREAM_ROOT = os.path.dirname(os.path.abspath(_upstream_vad.__file__))
 _QUIET_MARGIN_DB = 10.0
@@ -23,6 +25,10 @@ _QUIET_LOG_INTERVAL_S = 1.0
 _MIC_LOG_INTERVAL_S = 5.0
 _STALL_DUMP_S = float(os.environ.get("DA_VAD_STALL_DUMP_S") or 0)
 _stall_file = None
+
+
+def _webex_duplex(context: _upstream_vad.HumanAudioVADContext) -> bool:
+    return getattr(getattr(context, "shared_states", None), WEBEX_DUPLEX_STATE, False) is True
 
 
 def _arm_stall_dump() -> None:
@@ -75,10 +81,22 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
 
     def create_context(self, session_context: SessionContext, handler_config=None) -> HandlerContext:
         context = cast(_upstream_vad.HumanAudioVADContext, super().create_context(session_context, handler_config))
-        context.da_active_playback_streams: set[str] = set()
+        context.da_active_playback_streams: dict[str, ChatStreamIdentity] = {}
         context.da_quiet_logged_at = 0.0
         context.da_mic = _MicStats(time.monotonic())
+        start = context._update_status_on_pre_start
         resume = context._update_status_on_post_end
+
+        def update_status_on_pre_start(clip: np.ndarray, timestamp: Optional[int] = None):
+            audio, extra = start(clip, timestamp)
+            if extra.get("human_speech_start") and _webex_duplex(context):
+                # Send the same interrupt handled by OAC's normal stream-cancellation path. This transition
+                # only fires once, after VAD confirms a new utterance and before its HUMAN_AUDIO stream opens.
+                for stream in tuple(context.da_active_playback_streams.values()):
+                    context.emit_signal(ChatSignal(type=ChatSignalType.INTERRUPT,
+                                                   source_type=ChatSignalSourceType.HANDLER, related_stream=stream,
+                                                   signal_data={"reason": "webex_speech_start"}))
+            return audio, extra
 
         def update_status_on_post_end(clip: np.ndarray, timestamp: Optional[int] = None):
             audio, extra = resume(clip, timestamp)
@@ -88,13 +106,18 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
                 context.silence_length = 0
             return audio, extra
 
+        context._update_status_on_pre_start = update_status_on_pre_start
         context._update_status_on_post_end = update_status_on_post_end
         return context
 
     def handle(self, context: HandlerContext, inputs: ChatData, output_definitions) -> None:
         if inputs.type == ChatDataType.MIC_AUDIO:
             _arm_stall_dump()
-            self._count_mic(cast(_upstream_vad.HumanAudioVADContext, context), inputs)
+            vad_context = cast(_upstream_vad.HumanAudioVADContext, context)
+            if _webex_duplex(vad_context):
+                # Upstream also closes the input gate at the end of every utterance.
+                vad_context.input_enabled = True
+            self._count_mic(vad_context, inputs)
         super().handle(context, inputs, output_definitions)
 
     def destroy_context(self, context: HandlerContext) -> None:
@@ -157,13 +180,16 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
         stream = signal.related_stream
 
         if stream is not None and stream.data_type == ChatDataType.CLIENT_PLAYBACK:
-            active_streams: set[str] = vad_context.da_active_playback_streams
+            active_streams: dict[str, ChatStreamIdentity] = vad_context.da_active_playback_streams
             stream_key = stream.stream_key_str
             if stream_key is not None:
                 if signal.type == ChatSignalType.STREAM_BEGIN:
-                    active_streams.add(stream_key)
+                    active_streams[stream_key] = stream
                 elif signal.type in (ChatSignalType.STREAM_END, ChatSignalType.STREAM_CANCEL):
-                    active_streams.discard(stream_key)
+                    active_streams.pop(stream_key, None)
+            if _webex_duplex(vad_context):
+                vad_context.input_enabled = True
+                return  # Skip the upstream playback-driven input gate for an isolated Webex route.
 
         if (
             signal.type == ChatSignalType.ENVIRONMENT_EVENT

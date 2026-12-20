@@ -34,6 +34,7 @@ import {
 } from "./portraitCrop.js";
 import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
 import { playbackEvent, presentationReducer, websiteOnStage, websitePreviewOnStage, type PresentationView } from "./presentation.js";
+import { validateWebexAudioDevices, type WebexAudioDevices } from "./audioRouting.js";
 import type { Settings } from "./settings.js";
 import {
   deckVideos, deckWebsite, deckWebsitePreviews, isAllowedDeckPath, parseSkill, skillForSync,
@@ -93,6 +94,7 @@ export interface SessionState {
   rttMs: number | null;
   fusionSummary: string | null;
   remoteStream: MediaStream | null;
+  audioOutputDeviceId: string | null;
   /** Undefined until the current peer provides scene metadata. Null means no face was located. */
   portraitOverlay: PortraitOverlay | WholePortraitOverlay | null | undefined;
   /** The renderer explicitly acknowledged by the current peer. */
@@ -136,6 +138,7 @@ const INITIAL_STATE: SessionState = {
   rttMs: null,
   fusionSummary: null,
   remoteStream: null,
+  audioOutputDeviceId: null,
   portraitOverlay: undefined,
   portraitRenderer: undefined,
   portraitMotion: null,
@@ -264,9 +267,15 @@ export class SessionController {
     const generation = ++this.generation;
     this.settings = settings;
     const { consent, camera } = this.state;
+    const route = settings.webexAudio;
     // Every call starts with an empty transcript; earlier turns live in the saved conversation.
-    this.update({ ...INITIAL_STATE, consent, camera, phase: "starting" });
+    this.update({ ...INITIAL_STATE, consent, camera, phase: "starting", audioOutputDeviceId: route?.outputDeviceId ?? null });
     try {
+      if (route) {
+        validateWebexAudioDevices(await navigator.mediaDevices.enumerateDevices(), route);
+        if (generation !== this.generation) return;
+        this.watchWebexAudioDevices(route, generation);
+      }
       const wholeScene = portraitRenderer === "whole_scene";
       const prepared = portrait ? await prepareSessionPortrait(portrait, wholeScene ? undefined : portraitCrop) : undefined;
       if (generation !== this.generation) return;
@@ -280,6 +289,7 @@ export class SessionController {
         appVersion: this.options.appVersion,
         consent: this.state.consent,
         history,
+        ...(route ? { presentationAutoResume: true as const } : {}),
       });
       if (generation !== this.generation) {
         void deleteSession(settings.baseUrl, session.session_id, session.session_token).catch(() => undefined);
@@ -348,7 +358,7 @@ export class SessionController {
     this.finishedVideos.clear();
     this.update({
       remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null, presentation: null,
-      presentationWebsite: null, presentationVideo: null,
+      presentationWebsite: null, presentationVideo: null, audioOutputDeviceId: null,
     });
     this.channel?.close();
     this.channel = null;
@@ -453,32 +463,65 @@ export class SessionController {
     this.update({ cameraStream: null, perception: PERCEPTION_OFF });
   }
 
+  /** Never switch a live meeting to a default device if the selected route disappears. */
+  async audioRoutingFailed(message: string): Promise<void> {
+    if (!this.settings?.webexAudio || (this.state.phase !== "starting" && this.state.phase !== "running")) return;
+    const generation = ++this.generation;
+    this.update({ phase: "ending" });
+    await this.teardown();
+    if (generation === this.generation) this.update({ phase: "error", error: message });
+  }
+
+  private watchWebexAudioDevices(route: WebexAudioDevices, generation: number): void {
+    const devices = navigator.mediaDevices;
+    let listening = true;
+    const check = () => {
+      void devices.enumerateDevices().then((list) => validateWebexAudioDevices(list, route)).catch(() => {
+        if (listening && generation === this.generation) {
+          void this.audioRoutingFailed("Webex 音频设备已断开。请检查设备后重新开始会话。");
+        }
+      });
+    };
+    devices.addEventListener("devicechange", check);
+    this.unsubscribers.push(() => {
+      listening = false;
+      devices.removeEventListener("devicechange", check);
+    });
+  }
+
   private enableMicrophone(): Promise<void> {
     if (!this.state.consent.microphone) return Promise.resolve();
     if (this.micRequest) return this.micRequest;
     // Register the attempt before requesting capture so toggling off can invalidate it.
     const request: Promise<void> = Promise.resolve().then(async () => {
       if (this.micRequest !== request) return;
+      const input = this.settings?.webexAudio?.inputDeviceId;
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          audio: input ? {
+            deviceId: { exact: input }, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+          } : { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           video: false,
         });
         const current = this.micRequest === request;
-        const track = current ? stream.getAudioTracks().find((audio) => audio.readyState === "live") ?? null : null;
+        const track = current ? stream.getAudioTracks().find((audio) => audio.readyState === "live" &&
+          (!input || audio.getSettings().deviceId === input)) ?? null : null;
         for (const other of stream.getTracks()) {
           if (other !== track) other.stop();
         }
         if (!current) return;
+        if (input && !track) throw new Error("所选会议音频输入没有提供有效音轨。");
         this.micTrack = track;
         track?.addEventListener("ended", () => {
           if (this.micTrack !== track) return;
           this.micTrack = null;
           this.update({ microphoneLive: false });
+          if (input) void this.audioRoutingFailed("Webex 提问输入已断开。请检查设备后重新开始会话。");
         }, { once: true });
         this.update({ microphoneLive: track !== null });
       } catch (err) {
         if (this.micRequest === request) {
+          if (input) throw new Error("无法打开所选的 Webex 提问输入。请检查设备和麦克风权限。");
           this.note(`无法打开麦克风：${err instanceof Error ? err.message : String(err)}`);
         }
       }
@@ -535,6 +578,9 @@ export class SessionController {
       channel.on("welcome", ({ fresh, resumed, event }) => {
         const [major, minor] = (event.schema_version ?? "").split(".").map(Number);
         this.supportsWebsiteNarration = major === 1 && minor !== undefined && minor >= 7;
+        if (fresh && this.settings?.webexAudio && (major !== 1 || minor === undefined || minor < 8)) {
+          this.note("当前服务器未支持 Webex 问答后的自动续讲。");
+        }
         this.update({ serverConsent: event.payload.consent });
         if (!fresh && !resumed) {
           this.note("控制通道已重连（部分服务器事件已丢失）");
@@ -601,7 +647,14 @@ export class SessionController {
     const generation = this.generation;
     if (this.state.phase === "running") this.sendConsent();
     if (microphoneChanged) {
-      if (consent.microphone) await this.enableMicrophone();
+      if (consent.microphone) {
+        try {
+          await this.enableMicrophone();
+        } catch (err) {
+          if (generation === this.generation) await this.audioRoutingFailed((err as Error).message);
+          return;
+        }
+      }
       if (generation !== this.generation) return;
       await this.peer?.replaceAudioTrack(this.audioTrackForAvatar());
     }
@@ -739,7 +792,7 @@ export class SessionController {
   private handleOacMessage(message: OacMessage): void {
     if (message.kind === "error") this.note(`数字人错误：${message.message}`);
     this.transcript({ type: "oac", message, atMs: Date.now() });
-    const playback = playbackEvent(message);
+    const playback = playbackEvent(message, Boolean(this.settings?.webexAudio));
     if (playback) this.channel?.send("avatar.playback", playback, { requireOpen: true });
     if (this.state.portraitRenderer !== "painting_layers") return;
     if (message.kind === "avatar_text" && message.streamKey) {

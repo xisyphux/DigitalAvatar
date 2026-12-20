@@ -1,17 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DesktopPresentationApi } from "../../electron/api.js";
+import { selectAudioOutput } from "../lib/audioRouting.js";
 import type { PresentationVideoCue, PresentationVideoStatus } from "../lib/sessionController.js";
 
 interface Props {
   cue: PresentationVideoCue;
   openVideo: DesktopPresentationApi["openVideo"] | undefined;
   closeVideo: DesktopPresentationApi["closeVideo"] | undefined;
+  audioOutputDeviceId?: string | null;
   onStatus(id: string, status: PresentationVideoStatus): void;
 }
 
 const START_TIMEOUT_MS = 12_000;
 
-export function PresentationClip({ cue, openVideo, closeVideo, onStatus }: Props) {
+export function PresentationClip({ cue, openVideo, closeVideo, audioOutputDeviceId, onStatus }: Props) {
   const [url, setUrl] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [awaitingGesture, setAwaitingGesture] = useState(false);
@@ -81,12 +83,20 @@ export function PresentationClip({ cue, openVideo, closeVideo, onStatus }: Props
 
   useEffect(() => {
     const lifecycle = events.current;
-    if (!url || !element.current) return;
-    void element.current.play().catch((error: unknown) => {
+    const video = element.current;
+    if (!url || !video) return;
+    let cancelled = false;
+    const play = async () => {
+      if (audio && audioOutputDeviceId) await selectAudioOutput(video, audioOutputDeviceId);
+      if (!cancelled && events.current === lifecycle) await video.play();
+    };
+    void play().catch((error: unknown) => {
+      if (cancelled) return;
       if (audio && error instanceof DOMException && error.name === "NotAllowedError") lifecycle?.awaitGesture();
       else lifecycle?.finish("error");
     });
-  }, [url, audio]);
+    return () => { cancelled = true; };
+  }, [url, audio, audioOutputDeviceId]);
 
   if (!url) return null;
   return (

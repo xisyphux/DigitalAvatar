@@ -4,8 +4,47 @@ from types import SimpleNamespace
 from typing import Any
 
 from aiortc.rtcicetransport import RTCIceGatherer
+from chat_engine.data_models.chat_data_type import ChatDataType
+from chat_engine.data_models.chat_signal import ChatSignal
+from chat_engine.data_models.chat_signal_type import ChatSignalSourceType, ChatSignalType
+from chat_engine.data_models.chat_stream import ChatStreamIdentity
 from da_bridge import client_handler_rtc_server_ice as rtc
+from da_bridge.playback_correlation import AVATAR_TEXT_STREAM_KEY, REPLY_AUDIO_COMPLETE
 from fastrtc import Stream
+
+
+def test_playback_signal_carries_the_exact_complete_answer_stream(monkeypatch) -> None:
+    text = ChatStreamIdentity(ChatDataType.AVATAR_TEXT, 4, 17)
+    audio = ChatStreamIdentity(ChatDataType.AVATAR_AUDIO, 5, 22)
+    playback = ChatStreamIdentity(ChatDataType.CLIENT_PLAYBACK, 6, 23)
+    audio_stream = SimpleNamespace(metadata={REPLY_AUDIO_COMPLETE: False})
+    playback_stream = SimpleNamespace(ancestor_streams=[audio, text])
+    streams = {audio.key: audio_stream, playback.key: playback_stream}
+    context = SimpleNamespace(session_id="peer-reconnected", stream_manager=SimpleNamespace(
+        find_stream=lambda stream: streams.get(stream.key)))
+    messages = []
+    handler = rtc.ClientHandlerRtcServerIce()
+    monkeypatch.setattr(handler, "_send_message_to_chat_channel", lambda _, msg: messages.append(msg))
+    begin = ChatSignal(type=ChatSignalType.STREAM_BEGIN, source_type=ChatSignalSourceType.HANDLER,
+                       related_stream=playback, signal_data={"keep": 1})
+    end = ChatSignal(type=ChatSignalType.STREAM_END, source_type=ChatSignalSourceType.HANDLER,
+                     related_stream=playback)
+
+    handler.on_signal(context, begin)
+    handler.on_signal(context, end.model_copy(update={"signal_data": {
+        AVATAR_TEXT_STREAM_KEY: "peer-reconnected:stream_4_999",
+    }}))  # silence/filler-only/synthesis failure cannot qualify, even with an incoming correlation field
+    audio_stream.metadata[REPLY_AUDIO_COMPLETE] = True
+    handler.on_signal(context, end)
+    playback_stream.ancestor_streams.append(ChatStreamIdentity(ChatDataType.AVATAR_TEXT, 7, 4))
+    handler.on_signal(context, end)  # ambiguous ancestry cannot qualify
+
+    key = "peer-reconnected:stream_4_17"
+    assert [message.payload.signal_data for message in messages] == [
+        {"keep": 1, AVATAR_TEXT_STREAM_KEY: key}, None, {AVATAR_TEXT_STREAM_KEY: key}, None,
+    ]
+    assert all(message.payload.stream_key == "stream_6_23" for message in messages)
+    assert begin.signal_data == {"keep": 1}
 
 
 def test_server_ice_servers_reach_the_server_side_peer(monkeypatch) -> None:

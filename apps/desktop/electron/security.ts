@@ -85,15 +85,14 @@ export function devServerOrigin(value: string | undefined): string | null {
   }
 }
 
-/** Only camera/microphone access is ever granted, and only to the app's own pages. */
-const GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(["media"]);
-
 export function isPermissionAllowed(
   permission: string,
   requestingUrl: string | undefined | null,
   trustedOrigins: readonly string[],
+  isMainFrame = false,
 ): boolean {
-  return GRANTABLE_PERMISSIONS.has(permission) && isTrustedUrl(requestingUrl, trustedOrigins);
+  return (permission === "media" || (permission === "speaker-selection" && isMainFrame)) &&
+    isTrustedUrl(requestingUrl, trustedOrigins);
 }
 
 /**

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import threading
@@ -191,8 +192,11 @@ def fast_playback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(presentation, "PLAYBACK_START_TIMEOUT_S", 0.3)
 
 
-def chat(client: TestClient, session_id: str, text: str) -> str:
-    resp = client.post("/llm/v1/chat/completions", headers={**LLM_HEADERS, "X-DA-Session-Id": session_id},
+def chat(client: TestClient, session_id: str, text: str, *, playback_key: str | None = None) -> str:
+    headers = {**LLM_HEADERS, "X-DA-Session-Id": session_id}
+    if playback_key is not None:
+        headers["X-DA-Avatar-Text-Stream"] = playback_key
+    resp = client.post("/llm/v1/chat/completions", headers=headers,
                        json={"model": "x", "messages": [{"role": "system", "content": "你是数字人"},
                                                         {"role": "user", "content": text}]})
     assert resp.status_code == 200, resp.text
@@ -218,6 +222,13 @@ def in_thread(fn: Callable[[], str]) -> tuple[threading.Thread, dict[str, str]]:
 def played(ws: Any, f: EventFactory, key: str) -> None:
     ws.send_json(f.make("avatar.playback", {"phase": "started", "stream_key": key}))
     ws.send_json(f.make("avatar.playback", {"phase": "ended", "stream_key": key}))
+
+
+def report_playback(ws: Any, f: EventFactory, phase: str, stream: str, text_key: str | None) -> None:
+    payload = {"phase": phase, "stream_key": stream}
+    if text_key is not None:
+        payload["avatar_text_stream_key"] = text_key
+    ws.send_json(f.make("avatar.playback", payload))
 
 
 class Talk:
@@ -574,6 +585,169 @@ def test_slide_heard_in_full_is_not_repeated_after_a_typed_question(
         recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
         trigger, _ = talk.narrate_next("resume-reply")
         assert trigger["reason"] == "presentation:slide:3"
+
+
+@pytest.mark.parametrize(("narration_end", "expected_slide"), [("ended", 3), ("cancelled", 1)])
+def test_webex_question_auto_resumes_only_after_matching_answer_audio(
+    narration_end: str, expected_slide: int, app_factory: Callable[..., TestClient],
+    tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client, presentation_auto_resume=True)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        played(ws, talk.f, "lead")
+        slide_key = f"{talk.sid}:stream_1_1"
+        answer_key = f"{talk.sid}:stream_1_2"
+        trigger = recv(ws, "avatar.trigger")
+        chat(client, talk.sid, trigger["token"], playback_key=slide_key)
+        report_playback(ws, talk.f, "started", "slide", slide_key)
+        if narration_end == "cancelled":
+            # OAC can stop the slide before ASR has submitted the actual question.
+            report_playback(ws, talk.f, "cancelled", "slide", slide_key)
+            recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        chat(client, talk.sid, "这页的市场规模是多少？", playback_key=answer_key)
+        if narration_end == "ended":
+            paused = recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+            assert paused["current_slide"] == 1
+            report_playback(ws, talk.f, "ended", "slide", slide_key)
+
+        # Neither a stale reply nor an ended message without its STARTED counts.
+        report_playback(ws, talk.f, "started", "old-answer", f"{talk.sid}:stream_1_0")
+        report_playback(ws, talk.f, "ended", "old-answer", f"{talk.sid}:stream_1_0")
+        report_playback(ws, talk.f, "ended", "answer", answer_key)
+        report_playback(ws, talk.f, "started", "answer", answer_key)
+        time.sleep(0.08)
+        presenter = client.app.state.manager.get(talk.sid).presenter
+        assert presenter.status.value == "paused"
+
+        report_playback(ws, talk.f, "ended", "answer", answer_key)
+        report_playback(ws, talk.f, "ended", "answer", answer_key)  # duplicate delivery
+        resumed = recv(ws, "presentation.state", lambda p: p.get("current_slide") == expected_slide
+                       and p["status"] == "presenting")
+        assert resumed["current_slide"] == expected_slide
+        assert recv(ws, "avatar.trigger")["reason"] == f"presentation:slide:{expected_slide}"
+
+
+@pytest.mark.parametrize("failure", ["opt-out", "invalid-key", "manual-pause", "spoken-hold",
+                                    "disconnect", "cancelled", "legacy-end"])
+def test_webex_question_stays_paused_without_valid_completed_playback(
+    failure: str, app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client, presentation_auto_resume=(failure != "opt-out"))
+    ws_url = f"/v1/ws?token={s['session_token']}"
+    with client.websocket_connect(ws_url) as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")
+        answer_key = f"{talk.sid}:stream_1_2"
+        http_key = "another-session:stream_1_2" if failure == "invalid-key" else answer_key
+        question = "先不要继续，我想问这个市场有多大？" if failure == "spoken-hold" else "这个市场有多大？"
+        chat(client, talk.sid, question, playback_key=http_key)
+        recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        report_playback(ws, talk.f, "started", "answer", http_key)
+        if failure == "manual-pause":
+            ws.send_json(talk.f.make("presentation.control", {"action": "pause"}))
+            recv(ws, "presentation.state", lambda p: p["message"] == "讲解已暂停。")
+        if failure != "disconnect":
+            report_playback(ws, talk.f, "cancelled" if failure == "cancelled" else "ended", "answer",
+                            (None if failure == "legacy-end" else http_key))
+            time.sleep(0.11)
+            assert client.app.state.manager.get(talk.sid).presenter.status.value == "paused"
+    if failure == "disconnect":
+        with client.websocket_connect(ws_url) as ws:
+            ws.send_json(talk.f.hello())
+            recv(ws, "session.welcome")
+            report_playback(ws, talk.f, "ended", "answer", answer_key)
+            time.sleep(0.11)
+            assert client.app.state.manager.get(talk.sid).presenter.status.value == "paused"
+
+
+def test_webex_followup_replaces_preceding_answer_at_playback(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client, presentation_auto_resume=True)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")
+        first_key = f"{talk.sid}:stream_1_2"
+        second_key = f"{talk.sid}:stream_1_3"
+        chat(client, talk.sid, "这页的市场有多大？", playback_key=first_key)
+        recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        report_playback(ws, talk.f, "started", "answer1", first_key)
+        chat(client, talk.sid, "主要客户是什么类型？", playback_key=second_key)
+        report_playback(ws, talk.f, "ended", "answer1", first_key)
+        time.sleep(0.08)
+        assert client.app.state.manager.get(talk.sid).presenter.status.value == "paused"
+        report_playback(ws, talk.f, "started", "answer2", second_key)
+        report_playback(ws, talk.f, "ended", "answer2", second_key)
+        assert recv(ws, "avatar.trigger")["reason"] == "presentation:slide:1"
+
+
+class _HoldAnswerLLM(MockLLM):
+    def __init__(self) -> None:
+        super().__init__(0)
+        self.release = threading.Event()
+
+    async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+        text = str(messages[-1].get("content", "")) if messages else ""
+        if text == "这项服务如何计价？":
+            yield "可以按会话计费。"
+            await asyncio.to_thread(self.release.wait, 3)
+            return
+        async for item in super().stream_chat_tools(messages, tools=tools, max_tokens=max_tokens,
+                                                    tool_choice=tool_choice):
+            yield item
+
+
+def test_webex_answer_ending_before_the_llm_does_not_resume_early(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    llm = _HoldAnswerLLM()
+    client = app_factory(llm=llm, presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client, presentation_auto_resume=True)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")
+        answer_key = f"{talk.sid}:stream_1_2"
+        thread, reply = in_thread(lambda: chat(client, talk.sid, "这项服务如何计价？", playback_key=answer_key))
+        try:
+            recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+            report_playback(ws, talk.f, "started", "answer", answer_key)
+            report_playback(ws, talk.f, "ended", "answer", answer_key)
+            time.sleep(0.08)
+            assert thread.is_alive()
+            assert client.app.state.manager.get(talk.sid).presenter.status.value == "paused"
+        finally:
+            llm.release.set()
+            thread.join(timeout=5)
+        assert reply["text"] == "可以按会话计费。"
+        assert recv(ws, "avatar.trigger")["reason"] == "presentation:slide:1"
+
+
+def test_webex_question_does_not_resume_after_missing_playback_timeout(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client, presentation_auto_resume=True)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck())
+        talk.narrate_next("lead")
+        answer_key = f"{talk.sid}:stream_1_2"
+        chat(client, talk.sid, "现在市场规模是多少？", playback_key=answer_key)
+        recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        time.sleep(presentation.PLAYBACK_START_TIMEOUT_S + 0.08)
+        report_playback(ws, talk.f, "started", "late-answer", answer_key)
+        report_playback(ws, talk.f, "ended", "late-answer", answer_key)
+        time.sleep(0.08)
+        assert client.app.state.manager.get(talk.sid).presenter.status.value == "paused"
 
 
 async def test_render_slides_maps_pages_and_reports_priority_first(tmp_path: Path) -> None:

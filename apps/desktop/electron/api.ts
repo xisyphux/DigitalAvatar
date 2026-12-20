@@ -6,6 +6,7 @@
  */
 
 export const IPC_CHANNELS = {
+  audioAuthorizeDevices: "da:audio:authorize-devices",
   tokenLoad: "da:token:load",
   tokenSave: "da:token:save",
   tokenClear: "da:token:clear",
@@ -98,6 +99,8 @@ export interface DesktopApi {
   /** OS version (`process.getSystemVersion()`), e.g. `26.1` on macOS Tahoe. */
   readonly systemVersion: string;
   readonly versions: { readonly electron: string; readonly chrome: string };
+  /** Requests macOS microphone permission to reveal device names without opening an audio stream. */
+  authorizeAudioDevices(): Promise<boolean>;
   readonly token: DesktopTokenApi;
   readonly presentation: DesktopPresentationApi;
   readonly skills: DesktopSkillsApi;

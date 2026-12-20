@@ -18,7 +18,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "1.7"
+SCHEMA_VERSION = "1.8"
+AVATAR_TEXT_STREAM_KEY_PATTERN = r"^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
 
@@ -269,6 +270,10 @@ class PlaybackPayload(_Model):
     phase: PlaybackPhase
     stream_key: Annotated[str, Field(min_length=1, max_length=128)] = Field(
         description="OAC client_playback stream key from the avatar DataChannel ChatSignal.")
+    avatar_text_stream_key: str | None = Field(
+        default=None, max_length=128, pattern=AVATAR_TEXT_STREAM_KEY_PATTERN,
+        description="Since 1.8: OAC session ID and the avatar_text ancestor of this playback, joined by a colon.",
+    )
 
 
 class PresentationControlPayload(_Model):
@@ -718,6 +723,10 @@ class HistoryMessage(_Model):
 class CreateSessionRequest(_Model):
     client: ClientInfo
     consent: ConsentPayload = ConsentPayload(camera_upload=False, microphone=True)
+    presentation_auto_resume: bool = Field(
+        default=False, strict=True,
+        description="Since 1.8: resume PPT narration after an interrupting question's answer finishes playing.",
+    )
     history: list[HistoryMessage] = Field(
         default_factory=list, max_length=MAX_HISTORY_MESSAGES,
         description="Since 1.3: earlier turns of a conversation saved on the client, oldest first. The orchestrator "

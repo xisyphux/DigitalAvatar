@@ -45,6 +45,8 @@ from da_orchestrator.session import Session, SessionManager, Turn
 log = logging.getLogger(__name__)
 
 SESSION_HEADER = "X-DA-Session-Id"
+WEBEX_DUPLEX_HEADER = "X-DA-Webex-Duplex"
+AVATAR_TEXT_STREAM_HEADER = "X-DA-Avatar-Text-Stream"
 FALLBACK_REPLY = "抱歉，我这边出了点问题，请再说一次。"
 # OAC's openai_compatible handler checks for cancellation only when a stream chunk arrives. Without
 # heartbeats a superseded request (e.g. VAD split an utterance at a comma) blocks that handler until the
@@ -69,6 +71,7 @@ class PreparedTurn:
     fixed_reply: str | None = None
     # A narration under a time budget is ended at the first sentence end past this many spoken characters.
     max_chars: int | None = None
+    avatar_text_stream_key: str | None = None
 
 
 def message_text(message: dict[str, Any]) -> str:
@@ -120,7 +123,7 @@ class LLMProxy:
     # ------------------------------------------------------------------ preparation
 
     async def prepare(self, session: Session | None, turn: Turn | None,
-                      messages: list[dict[str, Any]]) -> PreparedTurn:
+                      messages: list[dict[str, Any]], *, avatar_text_stream_key: str | None = None) -> PreparedTurn:
         system = [msg for msg in messages if msg.get("role") == "system"]
         rest = [msg for msg in messages if msg.get("role") != "system"]
         if session is not None and session.prior_history:
@@ -151,7 +154,8 @@ class LLMProxy:
                     return PreparedTurn(messages=[], used_vision=False, suppressed=True)
                 self.metrics.inc("presentation_narrations_total")
                 return PreparedTurn(messages=narration.messages, used_vision=False, kind="narration",
-                                    presenter=presenter, token=narration.token, max_chars=narration.max_chars)
+                                    presenter=presenter, token=narration.token, max_chars=narration.max_chars,
+                                    avatar_text_stream_key=avatar_text_stream_key)
             self.metrics.inc("triggers_consumed_total", reason=trigger.reason)
             rest[-1] = _replace_text(rest[-1], f"[触发事件] {trigger.instruction}")
             user_text = ""
@@ -160,7 +164,7 @@ class LLMProxy:
         command = None
         duration_note = None
         if presenter is not None and user_text:
-            await presenter.on_user_turn()
+            await presenter.on_user_turn(turn, avatar_text_stream_key, user_text=user_text)
             duration_note = await presenter.note_duration_request(user_text)
             command = await presenter.apply_spoken_command(user_text)
 
@@ -191,7 +195,8 @@ class LLMProxy:
             bare = command is not None and len(re.sub(r"\s+", "", user_text)) <= BARE_COMMAND_CHARS
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, kind="agent",
                                 tools=None if command is not None else TOOLS, presenter=presenter,
-                                fixed_reply=command.reply if bare and command is not None else None)
+                                fixed_reply=command.reply if bare and command is not None else None,
+                                avatar_text_stream_key=avatar_text_stream_key)
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
 
     def _presenter_for(self, session: Session | None) -> Presenter | None:
@@ -277,6 +282,9 @@ class LLMProxy:
                     await queue.put(delta)
             except ProviderError as exc:
                 await queue.put(exc)
+            except Exception as exc:
+                log.warning("LLM response processing failed", extra={"error_type": type(exc).__name__})
+                await queue.put(ProviderError("LLM response processing failed"))
             finally:
                 await queue.put(_END)
 
@@ -329,7 +337,8 @@ class LLMProxy:
                 await producer
             self.metrics.inc("turns_total", outcome=outcome.value)
             if prepared.presenter is not None and prepared.kind != "chat":
-                prepared.presenter.on_turn_finished(prepared.kind, outcome, "".join(spoken), prepared.token)
+                prepared.presenter.on_turn_finished(prepared.kind, outcome, "".join(spoken), prepared.token,
+                                                     turn=turn, avatar_text_stream_key=prepared.avatar_text_stream_key)
             if session is not None and turn is not None:
                 session.end_turn(turn)
                 with contextlib.suppress(Exception):
@@ -353,6 +362,7 @@ class LLMProxy:
             request: Request,
             authorization: str | None = Header(default=None),
             x_da_session_id: str | None = Header(default=None, alias=SESSION_HEADER),
+            x_da_avatar_text_stream: str | None = Header(default=None, alias=AVATAR_TEXT_STREAM_HEADER),
         ) -> StreamingResponse | JSONResponse:
             self._check_auth(authorization)
             try:
@@ -375,25 +385,33 @@ class LLMProxy:
                 await session.emit(m.AssistantTurn, m.TurnPayload(
                     turn_id=turn.turn_id, phase=m.TurnPhase.STARTED, elapsed_ms=0,
                 ))
+            # Playback from another OAC peer must not be mistaken for this answer after reconnect.
+            text_stream_key = x_da_avatar_text_stream
+            if (session is None or x_da_session_id is None or not text_stream_key or len(text_stream_key) > 128
+                    or not text_stream_key.startswith(x_da_session_id + ":")
+                    or not re.fullmatch(m.AVATAR_TEXT_STREAM_KEY_PATTERN, text_stream_key)):
+                text_stream_key = None
             try:
-                prepared = await self.prepare(session, turn, messages)
+                prepared = await self.prepare(session, turn, messages, avatar_text_stream_key=text_stream_key)
             except BaseException:
                 if session is not None and turn is not None:
                     session.end_turn(turn)
                 raise
             deltas = self.generate(session, turn, prepared)
             completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+            # Webex sessions supply an isolated receive track, which can stay open while avatar audio plays.
+            duplex_headers = {WEBEX_DUPLEX_HEADER: "1"} if session and session.presentation_auto_resume else {}
             if stream:
                 return StreamingResponse(
                     _sse(deltas, completion_id, model), media_type="text/event-stream",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **duplex_headers},
                 )
             text = "".join([d async for d in deltas])
             return JSONResponse({
                 "id": completion_id, "object": "chat.completion", "created": int(time.time()), "model": model,
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
                              "finish_reason": "stop"}],
-            })
+            }, headers=duplex_headers)
 
         return router
 

@@ -195,6 +195,8 @@ export interface SkillSyncPayload {
 export interface PlaybackPayload {
   phase: PlaybackPhase;
   stream_key: string;
+  /** Since 1.8. OAC session ID and the ancestor avatar_text stream key, joined by a colon. */
+  avatar_text_stream_key?: string | null;
 }
 
 /** Since 1.2. Presenter buttons. `slide` (1-based) is required for `goto`. */
@@ -504,6 +506,8 @@ export interface HistoryMessage {
 }
 
 export interface CreateSessionRequest {
+  /** Since 1.8. Resume PPT narration once an interrupting question's answer plays out. */
+  presentation_auto_resume?: boolean;
   client: ClientInfo;
   consent?: ConsentPayload;
   /**

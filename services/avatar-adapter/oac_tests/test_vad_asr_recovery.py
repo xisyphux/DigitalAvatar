@@ -13,6 +13,7 @@ from chat_engine.data_models.chat_signal import ChatSignal, SignalFilterRule
 from chat_engine.data_models.chat_signal_type import ChatSignalSourceType, ChatSignalType
 from chat_engine.data_models.chat_stream import ChatStreamIdentity
 from da_bridge import asr_handler_sensevoice_empty_signal as adapted_asr
+from da_bridge.playback_correlation import WEBEX_DUPLEX_STATE
 from da_bridge.vad_handler_silero_asr_recovery import HandlerAudioVADASRRecovery
 from engine_utils.import_utils import import_class
 from handlers.vad.silerovad.vad_handler_silero import SpeakingStatus
@@ -34,7 +35,7 @@ def _vad_context(stream: ChatStreamIdentity) -> SimpleNamespace:
         input_enabled=False,
         speaking_status=SpeakingStatus.END,
         current_stream_id=stream,
-        da_active_playback_streams=set(),
+        da_active_playback_streams={},
     )
 
 
@@ -204,11 +205,12 @@ def test_voice_like_clips_near_the_volume_gate_are_logged_once_per_second(monkey
     ]
 
 
-def _real_vad_context():
+def _real_vad_context(*, webex_duplex: bool = False):
     from handlers.vad.silerovad.vad_handler_silero import SileroVADConfigModel
 
     handler = HandlerAudioVADASRRecovery()
-    session = SimpleNamespace(session_info=SimpleNamespace(session_id="s1"), shared_states=None)
+    session = SimpleNamespace(session_info=SimpleNamespace(session_id="s1"),
+                              shared_states=SimpleNamespace(**{WEBEX_DUPLEX_STATE: webex_duplex}))
     return handler, handler.create_context(session, SileroVADConfigModel(end_delay=9600))
 
 
@@ -226,6 +228,46 @@ def test_energy_detected_reconnection_resumes_the_turn_instead_of_ending_it_agai
     _, extra = context.update_status(0.1, clip, timestamp=5000)
     assert not extra.get("human_speech_end")  # upstream alone ended the resumed turn on this very clip
     assert context.speaking_status == SpeakingStatus.START
+
+
+@pytest.mark.parametrize("webex_duplex", [True, False])
+def test_only_webex_vad_keeps_listening_and_interrupts_once_at_confirmed_speech_start(webex_duplex) -> None:
+    handler, context = _real_vad_context(webex_duplex=webex_duplex)
+    playback = ChatStreamIdentity(data_type=ChatDataType.CLIENT_PLAYBACK, builder_id=3, stream_id=4)
+    handler.on_signal(context, ChatSignal(type=ChatSignalType.STREAM_BEGIN, related_stream=playback))
+    assert context.input_enabled == webex_duplex
+
+    signals = []
+    context.emit_signal = signals.append
+    context.speaking_status = SpeakingStatus.PRE_START
+    context.speech_length = context.config.start_delay
+    clip = np.zeros(context.clip_size, np.float32)
+    context.audio_history.append((clip, 0))
+    _, extra = context.update_status(0.95, clip, timestamp=0)
+    assert extra.get("human_speech_start")
+    context.update_status(0.95, clip, timestamp=context.clip_size)
+    assert [signal.type for signal in signals] == ([ChatSignalType.INTERRUPT] if webex_duplex else [])
+    assert [signal.related_stream for signal in signals] == ([playback] if webex_duplex else [])
+
+
+def test_webex_vad_reopens_the_gate_after_upstream_ended_the_previous_utterance(monkeypatch) -> None:
+    from handlers.vad.silerovad import vad_handler_silero as upstream
+
+    listened: list[bool] = []
+
+    def consume(_handler, context, _audio, _outputs):
+        listened.append(context.input_enabled)
+        context.input_enabled = False  # upstream self-disables after the end of a human reply
+
+    monkeypatch.setattr(upstream.HandlerAudioVAD, "handle", consume)
+    handler, context = _real_vad_context(webex_duplex=True)
+    _, ordinary = _real_vad_context(webex_duplex=False)
+    sample = SimpleNamespace(type=ChatDataType.MIC_AUDIO, data=SimpleNamespace(get_main_data=lambda: None))
+    context.input_enabled = ordinary.input_enabled = False
+    handler.handle(context, sample, {})
+    handler.handle(context, sample, {})
+    handler.handle(ordinary, sample, {})
+    assert listened == [True, True, False]
 
 
 def test_mic_input_is_summarised_every_five_seconds(monkeypatch) -> None:

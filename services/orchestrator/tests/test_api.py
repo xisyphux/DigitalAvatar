@@ -43,6 +43,31 @@ def test_create_session_response_shape(client: TestClient) -> None:
     assert CLIENT_TOKEN not in str(data)
 
 
+def test_presentation_auto_resume_is_an_explicit_session_opt_in(client: TestClient) -> None:
+    default_session = create_session(client)
+    manager = client.app.state.manager
+    assert manager.get(default_session["session_id"]).presentation_auto_resume is False
+
+    body = {"client": {"platform": "mac", "app_version": "1"}, "presentation_auto_resume": True}
+    result = client.post("/v1/sessions", headers=auth(CLIENT_TOKEN), json=body)
+    assert result.status_code == 201
+    assert manager.get(result.json()["session_id"]).presentation_auto_resume is True
+    malformed = {**body, "presentation_auto_resume": "true"}
+    assert client.post("/v1/sessions", headers=auth(CLIENT_TOKEN), json=malformed).status_code == 422
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_llm_enables_duplex_only_for_webex_session(client: TestClient, stream: bool) -> None:
+    default = create_session(client)
+    webex = create_session(client, presentation_auto_resume=True)
+    body = {"messages": [{"role": "user", "content": "会议提问"}], "stream": stream}
+    for session, expected in [(default, None), (webex, "1")]:
+        headers = {**auth(INTERNAL_KEY), "X-DA-Session-Id": session["session_id"]}
+        result = client.post("/llm/v1/chat/completions", headers=headers, json=body)
+        assert result.status_code == 200
+        assert result.headers.get("X-DA-Webex-Duplex") == expected
+
+
 def test_session_limit_enforced(client: TestClient) -> None:
     create_session(client)
     create_session(client)

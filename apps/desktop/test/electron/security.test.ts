@@ -62,6 +62,14 @@ describe("origins and permissions", () => {
     }
   });
 
+  it("grants output selection only to the main frame of a trusted app or dev origin", () => {
+    const origins = [APP_ORIGIN, "http://127.0.0.1:1420"];
+    expect(isPermissionAllowed("speaker-selection", APP_ORIGIN, origins, true)).toBe(true);
+    expect(isPermissionAllowed("speaker-selection", "http://127.0.0.1:1420", origins, true)).toBe(true);
+    expect(isPermissionAllowed("speaker-selection", APP_ORIGIN, origins, false)).toBe(false);
+    expect(isPermissionAllowed("speaker-selection", "https://example.com", origins, true)).toBe(false);
+  });
+
   it("accepts only loopback http dev servers", () => {
     expect(devServerOrigin("http://127.0.0.1:1420/")).toBe("http://127.0.0.1:1420");
     expect(devServerOrigin("http://localhost:1420")).toBe("http://localhost:1420");

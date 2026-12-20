@@ -16,9 +16,9 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function microphone() {
+function microphone(deviceId?: string) {
   const stop = vi.fn();
-  const track = Object.assign(new EventTarget(), { readyState: "live", stop });
+  const track = Object.assign(new EventTarget(), { readyState: "live", stop, getSettings: () => ({ deviceId }) });
   const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
   return { stream, stop };
 }
@@ -39,6 +39,81 @@ function stubCreateSession(response: () => Promise<Response>) {
 const refused = () => Response.json({ detail: "fixture" }, { status: 503 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("Webex audio route", () => {
+  const meeting = { ...settings, webexAudio: { inputDeviceId: "receive", outputDeviceId: "send" } };
+  const input = { kind: "audioinput", deviceId: "receive", label: "BlackHole 2ch", groupId: "rx" };
+  const output = { kind: "audiooutput", deviceId: "send", label: "BlackHole 16ch", groupId: "tx" };
+
+  function devices(getUserMedia: () => Promise<MediaStream>, available: typeof input[] = [input, output]) {
+    const mediaDevices = Object.assign(new EventTarget(), {
+      getUserMedia: vi.fn(getUserMedia), enumerateDevices: vi.fn(async () => available),
+    });
+    vi.stubGlobal("navigator", { userAgent: "test", mediaDevices });
+    return mediaDevices;
+  }
+
+  it("opens only the selected digital input and sends the opt-in flag without any device IDs", async () => {
+    const session = controller();
+    const mic = microphone("receive");
+    const available = devices(async () => mic.stream);
+    const request = deferred<Response>();
+    const fetch = stubCreateSession(() => request.promise);
+    const startup = session.start(meeting);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    expect(available.getUserMedia).toHaveBeenCalledExactlyOnceWith({
+      audio: { deviceId: { exact: "receive" }, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      video: false,
+    });
+    expect(session.getSnapshot().audioOutputDeviceId).toBe("send");
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      client: { platform: "web-unknown", app_version: "test" },
+      consent: { camera_upload: false, microphone: true },
+      presentation_auto_resume: true,
+    });
+    request.resolve(refused());
+    await startup;
+    expect(mic.stop).toHaveBeenCalledOnce();
+  });
+
+  it("fails before opening a microphone when both endpoints belong to the same device", async () => {
+    const session = controller();
+    const available = devices(async () => microphone("receive").stream, [input, { ...output, groupId: input.groupId }]);
+    const fetch = stubCreateSession(async () => refused());
+    await session.start(meeting);
+    expect(session.getSnapshot()).toMatchObject({ phase: "error", error: expect.stringContaining("不同的音频设备") });
+    expect(available.getUserMedia).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("stops an input track if the runtime substitutes any other endpoint", async () => {
+    const session = controller();
+    const mic = microphone("physical-mic");
+    devices(async () => mic.stream);
+    const fetch = stubCreateSession(async () => refused());
+    await session.start(meeting);
+    expect(session.getSnapshot()).toMatchObject({ phase: "error", microphoneLive: false });
+    expect(mic.stop).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("closes the audio path when the selected output is unplugged", async () => {
+    const session = controller();
+    const mic = microphone("receive");
+    const available = devices(async () => mic.stream);
+    const request = deferred<Response>();
+    const fetch = stubCreateSession(() => request.promise);
+    const startup = session.start(meeting);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    available.enumerateDevices.mockResolvedValueOnce([input]);
+    available.dispatchEvent(new Event("devicechange"));
+    await vi.waitFor(() => expect(session.getSnapshot().phase).toBe("error"));
+    request.resolve(refused());
+    await startup;
+    expect(mic.stop).toHaveBeenCalledOnce();
+    expect(session.getSnapshot().audioOutputDeviceId).toBeNull();
+  });
+});
 
 describe("microphone consent during startup", () => {
   it("discards a late capture after mute and sends the current consent to the server", async () => {

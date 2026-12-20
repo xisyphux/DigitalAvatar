@@ -5,6 +5,7 @@ import type { SessionState } from "../lib/sessionController.js";
 import type { Settings, TokenStore } from "../lib/settings.js";
 import { diagnosticsRows } from "../lib/status.js";
 import { Group, Row, Sheet, Toggle } from "./Sheet.js";
+import { WebexAudioSettings } from "./WebexAudioSettings.js";
 
 interface Props {
   state: SessionState;
@@ -89,6 +90,9 @@ export function SettingsSheet({
         />
       </Group>
       {formError && <p className="form-error">{formError}</p>}
+
+      {desktop && <WebexAudioSettings desktop={desktop} value={settings.webexAudio} disabled={locked}
+        onChange={(webexAudio) => onSettings({ webexAudio })} />}
 
       <Group
         title="隐私"

@@ -62,7 +62,7 @@ class ControlChannel:
                 return
             await session.attach(connection)
             await self._on_hello(session, hello)
-            await self._receive_loop(websocket, session)
+            await self._receive_loop(websocket, session, connection)
         except WebSocketDisconnect:
             pass
         except Exception:
@@ -111,13 +111,15 @@ class ControlChannel:
             self.metrics.inc("ws_replayed_events_total", len(replay))
         self.metrics.inc("ws_connections_total", resumed=str(replay is not None).lower())
 
-    async def _receive_loop(self, websocket: WebSocket, session: Session) -> None:
+    async def _receive_loop(self, websocket: WebSocket, session: Session, connection: Connection) -> None:
         idle_timeout = 3 * self.settings.heartbeat_interval_ms / 1000
         while not session.closed:
             try:
                 raw = await asyncio.wait_for(websocket.receive_text(), idle_timeout)
             except TimeoutError:
                 await websocket.close(code=4408, reason="heartbeat timeout")
+                return
+            if session.connection is not connection:
                 return
             session.touch()
             await self.process_raw(session, raw)
@@ -310,7 +312,9 @@ class ControlChannel:
 
     async def _on_avatar_playback(self, session: Session, event: m.AvatarPlayback) -> None:
         if session.presenter is not None:
-            await session.presenter.on_playback(event.payload.phase, event.payload.stream_key)
+            await session.presenter.on_playback(
+                event.payload.phase, event.payload.stream_key, event.payload.avatar_text_stream_key,
+            )
 
     async def _on_presentation_control(self, session: Session, event: m.PresentationControl) -> None:
         if self.presentations is None or not self.settings.presentation_enabled:

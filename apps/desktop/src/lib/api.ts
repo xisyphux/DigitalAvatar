@@ -55,13 +55,15 @@ async function failure(res: Response, what: string): Promise<ApiError> {
 export async function createSession(
   baseUrl: string,
   clientToken: string,
-  request: { platform: string; appVersion: string; consent: ConsentPayload; history?: readonly HistoryMessage[] },
+  request: { platform: string; appVersion: string; consent: ConsentPayload; history?: readonly HistoryMessage[];
+    presentationAutoResume?: true },
   fetchImpl: FetchLike = fetch,
 ): Promise<CreateSessionResponse> {
   const body: CreateSessionRequest = {
     client: { platform: request.platform, app_version: request.appVersion },
     consent: request.consent,
     ...(request.history?.length ? { history: [...request.history] } : {}),
+    ...(request.presentationAutoResume ? { presentation_auto_resume: true } : {}),
   };
   const res = await fetchImpl(`${baseUrl}/v1/sessions`, {
     method: "POST",

@@ -191,4 +191,25 @@ describe("playbackEvent", () => {
   it("ignores other streams", () => {
     expect(playbackEvent(signal("stream_end", "avatar_audio"))).toBeNull();
   });
+
+  it.each(["stream_begin", "stream_end", "stream_cancel"])("correlates %s only in the opted-in session", (type) => {
+    const message = parseOacMessage(JSON.stringify({
+      header: { name: "ChatSignal" },
+      payload: { type, stream_type: "client_playback", stream_key: "stream_1_0",
+        signal_data: { avatar_text_stream_key: "s_example-r1:stream_3_2" } },
+    }));
+    expect(playbackEvent(message, true)?.avatar_text_stream_key).toBe("s_example-r1:stream_3_2");
+    expect(playbackEvent(message)).not.toHaveProperty("avatar_text_stream_key");
+  });
+
+  it.each(["stream_3_2", "s_example:stream_3_2 other", 12, "s_example:stream_3_2\n"])(
+    "drops malformed answer provenance %s", (key) => {
+      const message = parseOacMessage(JSON.stringify({
+        header: { name: "ChatSignal" },
+        payload: { type: "stream_end", stream_type: "client_playback", stream_key: "stream_1_0",
+          signal_data: { avatar_text_stream_key: key } },
+      }));
+      expect(playbackEvent(message, true)).toEqual({ phase: "ended", stream_key: "stream_1_0" });
+    },
+  );
 });

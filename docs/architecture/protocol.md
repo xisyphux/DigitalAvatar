@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.7",
+  "schema_version": "1.8",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -66,7 +66,7 @@
 | `control.interrupt` | `reason`（`user_button`/`barge_in`/`gesture`） | 取消进行中的 LLM 轮次，回 `control.interrupt_ack` |
 | `avatar.motion`（1.1） | `motion`（`avatar_motions` 中的 id，`^[a-z][a-z0-9_]{0,31}$`） | 转给 OAC 播放预设动作，回 `avatar.motion_state` |
 | `skill.sync`（1.2） | `skills[]`（≤ 8）：`name`（`^[a-z0-9][a-z0-9-]{0,63}$`）、`description`（≤ 1024）、`body`（≤ 16000 字） | 替换本会话的全部技能；有技能且 LLM 支持工具调用时，普通轮次带上技能和讲解工具。客户端每次收到 `session.welcome` 都重发 |
-| `avatar.playback`（1.2） | `phase`（started/ended/cancelled）、`stream_key` | 客户端转发 OAC DataChannel 的 `client_playback` 信号（每段回复一条流），编排器据此在上一段回复播完后再讲下一页 |
+| `avatar.playback`（1.2） | `phase`（started/ended/cancelled）、`stream_key`、`avatar_text_stream_key?`（1.8） | 客户端转发 OAC DataChannel 的 `client_playback` 信号。启用自动续讲的会话用可选来源标识将实际播报绑定到对应的回答 |
 | `presentation.control`（1.2） | `action`（next/previous/goto/pause/resume/stop）、`slide?`（goto 必填，从 1 开始） | 讲解按钮。除 resume 外客户端会先打断正在播放的回复，编排器随即讲目标页 |
 | `presentation.file_status`（1.2） | `request_id`、`status`（uploading/denied/not_found/too_large/unsupported/error）、`message` | 客户端拒绝或读取失败时回复 `presentation.file_request`；上传成功走 REST |
 | `presentation.video_status`（1.7） | `video_id`、`status`（ended/error） | 本地视频已播完或无法播放，用同一会话当前的 `video_id` 结束该片段 |
@@ -111,7 +111,7 @@
 
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话。请求体 `client`、`consent`，以及可选的 `history`（1.3，见下文“继续已保存的对话”）。超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
+| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话。请求体 `client`、`consent`，以及可选的 `history`（1.3）和 `presentation_auto_resume`（1.8，默认 `false`）。超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
 | `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。桌面相册默认显式请求 `layout=whole_scene`。省略参数时沿用 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。可选 `voice`、`rate`、`pitch` 指定本次会话的播报声音（见下文）。返回 204，照片随会话关闭或过期释放 |
@@ -174,6 +174,7 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 9. 官网讲解（1.7）：桌面端为本地技能绑定的 PPT 附加 `website_slide=N`。到达该页时，编排器发唯一的 `website.id`，当前站点 ID 为 `akool-live-camera`。省略 `section` 或发送 `null` 表示请求网页内容。客户端核对当前稿件和技能，加载受允许列表限制的公开页面，从当前页面提取标题和正文纯文本，再通过 `presentation.website_content` 回送同一 ID。编排器将内容作为资料逐段讲解。每段先发送 `section: 0…2` 指定客户端滚动位置。该索引对应本次采集的数组顺序。客户端通过 `presentation.website_position` 回送同一 ID 和索引，定位成功后编排器触发对应播报。空内容、无法定位、等待超时或旧版客户端省略绑定时使用 PPT 讲稿。过期或重复的事件不改变当前进度。离开该页时关闭网页。
 10. 本地视频（1.7）：桌面端从已启用的技能读取指定页的本地 MP4 配置。只有页码通过同一次经鉴权的 PPT 上传请求传输，如 `&video_slides=4&video_slides=7`。视频文件及路径留在桌面端，视频指令从发送给模型的技能正文移除。页码为 1–300 的整数，最多 300 个参数，重复页码合并，超出实际页数的项忽略。旧客户端省略参数时按普通 PPT 讲解。
 11. 映射页的讲解语音播完后，编排器保持 `status=presenting` 并发唯一的 `video_id`。客户端播放本地视频，再发送对应的 `presentation.video_status`。播放完毕、失败或等待超时后继续下一页或收尾。等待最多 180 秒，并受本次讲解剩余时间约束，视频播放计入限时。暂停、打断、跳页和结束会取消当前片段，过期或重复的完成事件不改变讲解进度。暂停时未结束的视频页在继续后从讲解和视频开头重播。
+12. 问答后自动续讲（1.8）：Webex 音频模式以 `presentation_auto_resume=true` 创建会话。编排器通过内部 LLM 响应的 `X-DA-Webex-Duplex: 1` 让 OAC 仅在该会话启用双工语音检测，允许远端参会者在播报时提问。OAC 在内部鉴权请求的 `X-DA-Avatar-Text-Stream` 和播放信号 `signal_data.avatar_text_stream_key` 上提供同一个带 OAC 会话前缀的文本流标识。只有实际播放了该回答并正常结束的信号才能自动续讲。旧客户端和缺少来源标识的适配器仍可手动继续。
 
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 

@@ -105,7 +105,9 @@ class Api:
                 self.metrics.inc("auth_failures_total", kind="client")
                 raise HTTPException(status_code=401, detail=exc.code) from exc
             try:
-                session = await self.manager.create(body.client, body.consent, body.history)
+                session = await self.manager.create(
+                    body.client, body.consent, body.history, presentation_auto_resume=body.presentation_auto_resume,
+                )
             except SessionLimitError as exc:
                 self.metrics.inc("sessions_rejected_total", reason="limit")
                 raise HTTPException(status_code=429, detail="SESSION_LIMIT") from exc

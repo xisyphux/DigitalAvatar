@@ -17,6 +17,7 @@ import {
   localTokenStore,
   normalizeBaseUrl,
   saveSettings,
+  saveWebexAudio,
   vaultTokenStore,
   type Settings,
 } from "../lib/settings.js";
@@ -153,6 +154,7 @@ export function App() {
   const now = useNow(state.startedAtMs !== null);
   const [avatarVideo, setAvatarVideo] = useState<HTMLVideoElement | null>(null);
   const avatarStats = useCallback(() => controller.avatarStats(), [controller]);
+  const onAudioOutputError = useCallback((message: string) => void controller.audioRoutingFailed(message), [controller]);
   const fallbackPaintingLayers = useCallback(() => controller.fallbackPaintingLayers(), [controller]);
 
   // Restores a remembered token once at launch.
@@ -240,6 +242,10 @@ export function App() {
   const updateSettings = (patch: Partial<Settings>) => {
     setSettings((s) => ({ ...s, ...patch }));
     setFormError(null);
+    if ("webexAudio" in patch) {
+      try { saveWebexAudio(store, patch.webexAudio); }
+      catch { setFormError("无法保存 Webex 音频设置。"); }
+    }
     if (patch.rememberToken === false) {
       setTokenNote(null);
       void tokens.clear().catch((err: unknown) => setTokenNote(`清除令牌失败：${message(err)}`));
@@ -479,6 +485,7 @@ export function App() {
               websiteApi={desktop?.presentation} onWebsiteContent={onWebsiteContent} video={state.presentationVideo}
               onWebsitePosition={onWebsitePosition}
               openVideo={desktop?.presentation.openVideo} closeVideo={desktop?.presentation.closeVideo}
+              audioOutputDeviceId={state.audioOutputDeviceId}
               onVideoStatus={onPresentationVideoStatus} onControl={(action, slide) => {
               if (action === "stop") setHiddenDeck(presentation.deckId);
               controller.presentationControl(action, slide);
@@ -491,9 +498,11 @@ export function App() {
               actionClipAvailable={state.avatar === "connected" && state.control === "open" && !state.latency.current}
               motionCue={state.portraitMotion}
               onLayerUnavailable={fallbackPaintingLayers}
+              audioOutputDeviceId={state.audioOutputDeviceId} onAudioOutputError={onAudioOutputError}
               overlay={locked ? state.portraitOverlay : undefined} onVideoElement={setAvatarVideo} />
           ) : (
-            <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo} />
+            <MediaView stream={state.remoteStream} className="avatar" onVideoElement={setAvatarVideo}
+              audioOutputDeviceId={state.audioOutputDeviceId} onAudioOutputError={onAudioOutputError} />
           )}
           {locked && state.portraitRenderer === "whole_scene" && (
             <AvatarMotionPanel motions={state.avatarMotions} state={state.avatarMotionState}

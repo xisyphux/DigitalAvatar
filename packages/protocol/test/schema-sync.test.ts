@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generateValidatorSource, OUTPUT_PATH } from "../scripts/gen-validators.mjs";
 import {
+  AVATAR_TEXT_STREAM_KEY_RE,
   CLIENT_EVENT_TYPES,
   CLOSE_REASONS,
   ERROR_CODES,
@@ -75,6 +76,13 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     expect(MAX_HISTORY_MESSAGE_CHARS).toBe(defs.HistoryMessage!.properties.text!.maxLength);
   });
 
+  it("matches the avatar text correlation key pattern", () => {
+    const playback = schema.$defs.PlaybackPayload as {
+      properties: { avatar_text_stream_key: { anyOf: { pattern?: string }[] } };
+    };
+    expect(playback.properties.avatar_text_stream_key.anyOf[0]?.pattern).toBe(AVATAR_TEXT_STREAM_KEY_RE.source);
+  });
+
   it("checked-in generated validators are up to date (run `npm run gen:validators`)", () => {
     expect(readFileSync(OUTPUT_PATH, "utf8")).toBe(generateValidatorSource());
   });
@@ -83,6 +91,7 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
 describe("helpers", () => {
   it("accepts any 1.x schema version and rejects other majors", () => {
     expect(isSupportedSchemaVersion("1.7")).toBe(true);
+    expect(isSupportedSchemaVersion("1.8")).toBe(true);
     expect(isSupportedSchemaVersion("2.0")).toBe(false);
     expect(isSupportedSchemaVersion("v1")).toBe(false);
   });
