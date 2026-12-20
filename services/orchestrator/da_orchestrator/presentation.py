@@ -46,6 +46,8 @@ PLAYBACK_START_TIMEOUT_S = 5.0
 # ...and a reply counts as finished after this much silence (TTS may open a second stream).
 PLAYBACK_QUIET_S = 0.6
 PLAYBACK_MAX_S = 300.0
+# Bound a missing local video result so a lost client cannot hold the talk indefinitely.
+VIDEO_MAX_S = 180.0
 # A missing website or old/disconnected client must not prevent ordinary slide narration.
 WEBSITE_CONTENT_TIMEOUT_S = 13.0
 WEBSITE_POSITION_TIMEOUT_S = 3.0
@@ -492,7 +494,7 @@ class _FileRequest:
     session_id: str
     path: str
     target: Path
-    future: asyncio.Future[tuple[Path, int | None]]
+    future: asyncio.Future[tuple[Path, frozenset[int], int | None]]
     uploading: bool = False
 
 
@@ -532,10 +534,10 @@ class PresentationService:
         base = self.settings.public_base_url.rstrip("/")
         return f"{base}/v1/sessions/{session_id}/presentation/{deck_id}/slides/{{n}}.png"
 
-    async def request_file(self, session: Session, path: str) -> tuple[str, Path, int | None]:
+    async def request_file(self, session: Session, path: str) -> tuple[str, Path, frozenset[int], int | None]:
         """Ask the client for the deck and wait for the upload (or its refusal)."""
         request_id = new_id("pfr")
-        future: asyncio.Future[tuple[Path, int | None]] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[tuple[Path, frozenset[int], int | None]] = asyncio.get_running_loop().create_future()
         target = self.session_dir(session.id) / f"{request_id}.pptx"
         self._requests[request_id] = _FileRequest(request_id, session.id, path, target, future)
         timeout_s = self.settings.presentation_file_timeout_s
@@ -544,16 +546,16 @@ class PresentationService:
                 request_id=request_id, path=path[:1024], max_bytes=self.settings.presentation_max_bytes,
                 upload_url=self.upload_url(session.id, request_id), timeout_ms=int(timeout_s * 1000),
             ))
-            upload, website_slide = await asyncio.wait_for(future, timeout_s)
-            return request_id, upload, website_slide
+            upload, video_slides, website_slide = await asyncio.wait_for(future, timeout_s)
+            return request_id, upload, video_slides, website_slide
         except BaseException:
             target.unlink(missing_ok=True)
             raise
         finally:
             self._requests.pop(request_id, None)
 
-    async def accept_upload(self, session_id: str, request_id: str, chunks: AsyncIterator[bytes], *,
-                            website_slide: int | None = None) -> int:
+    async def accept_upload(self, session_id: str, request_id: str, chunks: AsyncIterator[bytes],
+                            video_slides: frozenset[int] = frozenset(), website_slide: int | None = None) -> int:
         request = self._requests.get(request_id)
         if request is None or request.session_id != session_id or request.future.done():
             raise UploadRejected(404, "PRESENTATION_REQUEST_NOT_FOUND")
@@ -579,7 +581,7 @@ class PresentationService:
             raise
         finally:
             request.uploading = False
-        request.future.set_result((request.target, website_slide))
+        request.future.set_result((request.target, video_slides, website_slide))
         self.metrics.inc("presentation_uploads_total")
         return size
 
@@ -621,7 +623,8 @@ class Presenter:
     """Per-session deck, slide plan and pacing state machine.
 
     ``status`` is what the user sees; ``phase`` is what the presenter is waiting for while presenting:
-    ``lead_in`` (a tool-driven confirmation), ``website`` (awaiting page content or position) or ``narrating``.
+    ``lead_in`` (a tool-driven confirmation), ``website`` (awaiting page content or position),
+    ``narrating`` or ``video``.
     Every transition bumps ``_gen`` so stale watchers and late events become no-ops.
     """
 
@@ -647,7 +650,7 @@ class Presenter:
         self.plan: list[int] = []
         self.cursor = 0
         self.slide_done = False
-        self.phase: Literal["idle", "lead_in", "website", "narrating"] = "idle"
+        self.phase: Literal["idle", "lead_in", "website", "narrating", "video"] = "idle"
         self.message = ""
         self._gen = 0
         self._lead_pending = False
@@ -663,6 +666,8 @@ class Presenter:
         self._pb_ended_at = 0.0
         self._pb_version = 0
         self._pb_cond = asyncio.Condition()
+        self._video_id: str | None = None
+        self._video_done: asyncio.Event | None = None
         self._website: _WebsiteVisit | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
         self._render_task: asyncio.Task[None] | None = None
@@ -702,6 +707,9 @@ class Presenter:
         self._gen += 1
         self._lead_pending = False
         self._narration_token = None
+        if self._video_done is not None:
+            self._video_done.set()
+        self._video_id = self._video_done = None
         if self._website is not None:
             self._website.content.cancel()
             if self._website.position is not None:
@@ -726,6 +734,7 @@ class Presenter:
             file_name=deck.file_name[:256] if deck else "",
             slide_count=min(deck.slide_count, m.MAX_DECK_SLIDES) if deck else 0,
             current_slide=self.current_slide,
+            video_id=self._video_id,
             website=website,
             plan=self.plan[:m.MAX_DECK_SLIDES],
             images=self.images,
@@ -815,7 +824,7 @@ class Presenter:
         await self.emit_state()
         started = time.perf_counter()
         try:
-            request_id, upload, website_slide = await self.service.request_file(self.session, path)
+            request_id, upload, video_slides, website_slide = await self.service.request_file(self.session, path)
         except FileRequestError as exc:
             return await self._open_failed(_file_error_text(exc))
         except TimeoutError:
@@ -834,6 +843,7 @@ class Presenter:
         upload.replace(source)
         deck.source_path, deck.workdir = path, workdir
         deck.source_request_id = request_id
+        deck.video_slides = frozenset(n for n in video_slides if n <= deck.slide_count)
         if website_slide is not None and website_slide <= deck.slide_count:
             deck.website_slide = website_slide
         self.deck = deck
@@ -1081,10 +1091,18 @@ class Presenter:
             if heard is not None and not self._playback:
                 self._heard_slide = None
                 if phase == m.PlaybackPhase.ENDED and self.current_slide == heard:
-                    self.slide_done = True
+                    # The mapped slide is complete only after its video segment finishes as well.
+                    self.slide_done = self.deck is None or heard not in self.deck.video_slides
         self._pb_version += 1
         async with self._pb_cond:
             self._pb_cond.notify_all()
+
+    def on_video_status(self, payload: m.PresentationVideoStatusPayload) -> None:
+        done = self._video_done
+        if payload.video_id != self._video_id or done is None or done.is_set():
+            return
+        done.set()
+        self.service.metrics.inc("presentation_video_ends_total", status=payload.status)
 
     def on_website_content(self, payload: m.PresentationWebsiteContentPayload) -> None:
         visit = self._website
@@ -1342,6 +1360,11 @@ class Presenter:
             await self._locate_website(gen, visit, number)
             return
         self._website = None
+        if (outcome == m.PlaybackPhase.ENDED.value and self.deck is not None
+                and self.current_slide in self.deck.video_slides):
+            await self._play_video()
+            if gen != self._gen or self.status != m.PresentationStatus.PRESENTING:
+                return
         self.slide_done = True
         if self.cursor + 1 < len(self.plan):
             if self._time_is_up():
@@ -1354,6 +1377,26 @@ class Presenter:
             await self._narrate()
         else:
             await self._finish()
+
+    async def _play_video(self) -> None:
+        timeout = VIDEO_MAX_S
+        if self.budget_s is not None:
+            timeout = min(timeout, self.budget_s - self.talk_elapsed_s() - CLOSING_RESERVE_S)
+        if timeout <= 0:
+            return
+        self.phase = "video"
+        done = self._video_done = asyncio.Event()
+        self._video_id = new_id("pvid")
+        loop = asyncio.get_running_loop()
+        try:
+            async with asyncio.timeout_at(loop.time() + timeout):
+                await self.emit_state()
+                await done.wait()
+        except TimeoutError:
+            self.service.metrics.inc("presentation_video_ends_total", status="timeout")
+        finally:
+            if self._video_done is done:
+                self._video_id = self._video_done = None
 
     async def _wait_reply_played(self, gen: int, start_timeout: float) -> str:
         """Wait until the reply that was just generated has been heard; returns ended/cancelled/none/stale.

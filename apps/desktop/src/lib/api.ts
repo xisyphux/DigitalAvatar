@@ -228,10 +228,13 @@ export function rebaseUrl(serverUrl: string, baseUrl: string): string {
   return `${new URL(baseUrl).origin}${url.pathname}${url.search}`;
 }
 
-/** Send only the locally authorized website page on the deck PUT. */
-export function presentationUploadUrl(baseUrl: string, uploadUrl: string, websiteSlide?: number): string {
+/** Send only locally configured media page numbers on the deck PUT. */
+export function presentationUploadUrl(baseUrl: string, uploadUrl: string, videoSlides: readonly number[],
+                                      websiteSlide?: number): string {
   const url = new URL(rebaseUrl(uploadUrl, baseUrl));
+  url.searchParams.delete("video_slides");
   url.searchParams.delete("website_slide");
+  for (const slide of videoSlides) url.searchParams.append("video_slides", String(slide));
   if (websiteSlide !== undefined) url.searchParams.set("website_slide", String(websiteSlide));
   return url.href;
 }

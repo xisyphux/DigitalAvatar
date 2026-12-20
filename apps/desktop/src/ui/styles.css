@@ -1758,6 +1758,18 @@ button:disabled {
   object-fit: contain;
   display: block;
 }
+.presentation-clip {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0b0b0c;
+  visibility: hidden;
+}
+.presentation-clip.visible {
+  visibility: visible;
+}
 .slide-placeholder,
 .slide-note {
   display: inline-flex;

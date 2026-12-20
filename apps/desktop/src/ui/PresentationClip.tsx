@@ -1,0 +1,83 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { DesktopPresentationApi } from "../../electron/api.js";
+import type { PresentationVideoCue, PresentationVideoStatus } from "../lib/sessionController.js";
+
+interface Props {
+  cue: PresentationVideoCue;
+  openVideo: DesktopPresentationApi["openVideo"] | undefined;
+  closeVideo: DesktopPresentationApi["closeVideo"] | undefined;
+  onStatus(id: string, status: PresentationVideoStatus): void;
+}
+
+const START_TIMEOUT_MS = 12_000;
+
+export function PresentationClip({ cue, openVideo, closeVideo, onStatus }: Props) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const element = useRef<HTMLVideoElement | null>(null);
+  const events = useRef<{ finish(status: PresentationVideoStatus): void; playing(): void } | null>(null);
+  const { id, path } = cue;
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    let finished = false;
+    let lease: string | null = null;
+    setUrl(null);
+    setPlaying(false);
+    const release = (value: string) => void closeVideo?.(value).catch(() => undefined);
+    const releaseLease = () => {
+      if (!lease) return;
+      release(lease);
+      lease = null;
+    };
+    const finish = (status: PresentationVideoStatus) => {
+      if (cancelled || finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      setUrl(null);
+      releaseLease();
+      onStatus(id, status);
+    };
+    const timeout = setTimeout(() => finish("error"), START_TIMEOUT_MS);
+    events.current = {
+      finish,
+      playing: () => {
+        clearTimeout(timeout);
+        setPlaying(true);
+      },
+    };
+    // Give a cancelled render (including React's dev StrictMode probe) a chance to tear down before opening a file.
+    void Promise.resolve().then(async () => {
+      if (cancelled) return;
+      if (!path || !openVideo || !closeVideo) {
+        finish("error");
+        return;
+      }
+      const value = await openVideo(path);
+      if (cancelled || finished) {
+        release(value);
+        return;
+      }
+      lease = value;
+      setUrl(value);
+    }).catch(() => finish("error"));
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+      events.current = null;
+      releaseLease();
+    };
+  }, [id, path, openVideo, closeVideo, onStatus]);
+
+  useEffect(() => {
+    const lifecycle = events.current;
+    if (url && element.current) void element.current.play().catch(() => lifecycle?.finish("error"));
+  }, [url]);
+
+  if (!url) return null;
+  return (
+    <video className={`presentation-clip${playing ? " visible" : ""}`} ref={element} src={url}
+      aria-label="本地演示视频" data-video-id={id} muted playsInline onPlaying={() => events.current?.playing()}
+      onEnded={() => events.current?.finish("ended")} onError={() => events.current?.finish("error")} />
+  );
+}

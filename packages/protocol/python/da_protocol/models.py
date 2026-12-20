@@ -282,6 +282,11 @@ class PresentationFileStatusPayload(_Model):
     message: Annotated[str, Field(max_length=256)] = ""
 
 
+class PresentationVideoStatusPayload(_Model):
+    video_id: Identifier = Field(description="Echo of the active presentation.state.video_id.")
+    status: Literal["ended", "error"]
+
+
 class PresentationWebsiteSection(_Model):
     title: Annotated[str, Field(min_length=1, max_length=160)]
     text: Annotated[str, Field(min_length=1, max_length=1000)]
@@ -408,6 +413,8 @@ class PresentationStatePayload(_Model):
     file_name: Annotated[str, Field(max_length=256)] = ""
     slide_count: Annotated[int, Field(ge=0, le=MAX_DECK_SLIDES)] = 0
     current_slide: SlideNumber | None = None
+    video_id: Identifier | None = Field(
+        default=None, description="Local slide video segment currently playing after narration (1.7).")
     website: PresentationWebsiteCue | None = Field(
         default=None, description="Current live website narration cue (1.7).")
     plan: list[SlideNumber] = Field(default_factory=list, max_length=MAX_DECK_SLIDES,
@@ -521,6 +528,13 @@ class PresentationFileStatusEvent(EventBase):
     payload: PresentationFileStatusPayload
 
 
+class PresentationVideoStatusEvent(EventBase):
+    """Since 1.7: end or failure of a local presentation video segment."""
+
+    type: Literal["presentation.video_status"] = "presentation.video_status"
+    payload: PresentationVideoStatusPayload
+
+
 class PresentationWebsiteContentEvent(EventBase):
     """Since 1.7: plain text captured from the current presentation website."""
 
@@ -621,6 +635,7 @@ ClientEvent = Annotated[
     | AvatarPlayback
     | PresentationControl
     | PresentationFileStatusEvent
+    | PresentationVideoStatusEvent
     | PresentationWebsiteContentEvent
     | PresentationWebsitePositionEvent,
     Field(discriminator="type"),
@@ -661,6 +676,7 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         AvatarPlayback,
         PresentationControl,
         PresentationFileStatusEvent,
+        PresentationVideoStatusEvent,
         PresentationWebsiteContentEvent,
         PresentationWebsitePositionEvent,
     )

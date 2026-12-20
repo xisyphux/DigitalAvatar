@@ -55,6 +55,7 @@ class Deck:
     slides: list[Slide]
     source_path: str = ""
     source_request_id: str | None = None
+    video_slides: frozenset[int] = frozenset()
     website_slide: int | None = None
     workdir: Path | None = None
     images: dict[int, Path] = field(default_factory=dict)

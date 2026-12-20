@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_SKILL_TEXT, deckPaths, deckWebsite, isAllowedDeckPath, parseSkill, withDeckPath,
+  DEFAULT_SKILL_TEXT, deckPaths, deckVideos, deckWebsite, isAllowedDeckPath, parseSkill, skillForSync, withDeckPath,
 } from "../src/lib/skills.js";
 
 const MAC = "/Users/haxi/Downloads/MoodonCompany/docs/长护险内控稽核监管系统采购汇报1026_v2.5.pptx";
@@ -89,5 +89,53 @@ describe("deckWebsite", () => {
   ])("treats %s as inert", (directive) => {
     const path = "/first/demo.pptx";
     expect(deckWebsite(path, [skill(path, directive)])).toBeNull();
+  });
+});
+
+describe("deckVideos", () => {
+  const deck = "/first/demo.pptx";
+  const directive = "PPT 视频：16 ~/Project/example clips/主持会议.mp4";
+  const skill = (body: string, path = deck) => `${withDeckPath(DEFAULT_SKILL_TEXT, path)}\n${body}\n`;
+
+  it("matches an exact authorized deck and allows separate clips on distinct pages", () => {
+    const texts = [skill(`${directive}\nPPT 视频: 17 C:\\Project\\clip name.MP4`), skill("PPT 视频：7 /elsewhere.mp4", "/other/demo.pptx")];
+    expect(deckVideos(deck, texts)).toEqual([
+      { slide: 16, path: "~/Project/example clips/主持会议.mp4" },
+      { slide: 17, path: "C:\\Project\\clip name.MP4" },
+    ]);
+    expect(deckVideos("/different/demo.pptx", texts)).toEqual([]);
+    expect(deckVideos(deck, [])).toEqual([]);
+  });
+
+  it("fails closed when a skill names multiple decks or the same slide is declared twice", () => {
+    expect(deckVideos(deck, [skill(directive), skill("PPT 视频：16 /alternate.mp4")])).toEqual([]);
+    expect(deckVideos(deck, [withDeckPath(skill(directive), "/second/demo.pptx")])).toEqual([]);
+  });
+
+  it.each([
+    "PPT 视频：17 https://example.com/private.mp4",
+    "PPT 视频：0 /private.mp4",
+    "PPT 视频：301 /private.mp4",
+    "PPT 视频：17 \\\\server\\share\\video.mp4",
+    "PPT 视频：17 relative.mp4",
+  ])("rejects %s without authorizing the rest of that deck", (bad) => {
+    expect(deckVideos(deck, [skill(`${directive}\n${bad}`)])).toEqual([]);
+  });
+
+  it("ignores fenced and commented declarations and strips them all from the sent skill", () => {
+    const examples = `\`\`\`md\nPPT 视频：17 /fenced.mp4\n\`\`\`\n<!-- PPT 视频：18 /comment.mp4 -->`;
+    const document = skill(`${directive}\n${examples}\n继续讲解。`);
+    expect(deckVideos(deck, [document])).toEqual([{ slide: 16, path: "~/Project/example clips/主持会议.mp4" }]);
+    const parsed = parseSkill(document);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(skillForSync(parsed.skill).body).toContain(`PPT 文件位置：${deck}`);
+    expect(skillForSync(parsed.skill).body).toContain("继续讲解。");
+    expect(skillForSync(parsed.skill).body).not.toMatch(/\.mp4/);
+  });
+
+  it("cannot use a deck path mentioned only in a comment or a code fence", () => {
+    for (const body of [`<!-- ${deck} -->`, `~~~md\n${deck}\n~~~`]) {
+      expect(deckVideos(deck, [`${DEFAULT_SKILL_TEXT}\n${body}\n${directive}\n`])).toEqual([]);
+    }
   });
 });

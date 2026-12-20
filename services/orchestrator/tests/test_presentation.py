@@ -229,7 +229,7 @@ class Talk:
         self.sid = session["session_id"]
 
     def open_and_start(self, deck: bytes, request: str = "请帮我讲解一下这份PPT", *,
-                       website_slide: int | None = None,
+                       video_slides: tuple[int, ...] = (), website_slide: int | None = None,
                        ) -> tuple[str, dict[str, Any]]:
         self.ws.send_json(self.f.hello())
         self.ws.receive_json()
@@ -237,7 +237,7 @@ class Talk:
         thread, result = in_thread(lambda: chat(self.client, self.sid, request))
         request = recv(self.ws, "presentation.file_request")
         assert request["path"] == DECK_PATH
-        url = request["upload_url"]
+        url = request["upload_url"] + "".join(f"&video_slides={slide}" for slide in video_slides)
         if website_slide is not None:
             url += f"&website_slide={website_slide}"
         upload = self.client.put(url, content=deck,
@@ -270,6 +270,7 @@ def test_presenter_opens_starts_and_paces_slides_by_playback(
         presenting = recv(ws, "presentation.state", lambda p: p["status"] == "presenting")
         assert presenting["plan"] == [1, 3, 4, 5] and presenting["current_slide"] == 1
         assert presenting["source_request_id"] == ready["source_request_id"]
+        assert "video_id" not in presenting
 
         # Nothing is narrated until the "let's start" reply has been heard.
         trigger, text = talk.narrate_next("lead")
@@ -283,21 +284,101 @@ def test_presenter_opens_starts_and_paces_slides_by_playback(
     assert presenter.status.value == "finished"
 
 
-@pytest.mark.parametrize("value", ["0", "301", "4.txt"])
-def test_website_upload_requires_a_bounded_slide_number(value: str,
-                                                        app_factory: Callable[..., TestClient]) -> None:
+@pytest.mark.parametrize("status", ["ended", "error"])
+def test_local_video_waits_after_narration_and_continues(
+    status: str, app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        _, ready = talk.open_and_start(make_deck(), video_slides=(1, 1, 300))
+        trigger, _ = talk.narrate_next("lead")
+        assert trigger["reason"] == "presentation:slide:1"
+        ws.send_json(talk.f.make("avatar.playback", {"phase": "started", "stream_key": "n1"}))
+        presenter = client.app.state.manager.get(talk.sid).presenter
+        assert presenter.deck.video_slides == {1}
+        assert presenter.phase == "narrating"
+        ws.send_json(talk.f.make("avatar.playback", {"phase": "ended", "stream_key": "n1"}))
+        video = recv(ws, "presentation.state", lambda p: "video_id" in p)
+        assert video["status"] == "presenting" and video["current_slide"] == 1
+        assert video["source_request_id"] == ready["source_request_id"]
+        assert presenter.phase == "video" and presenter.slide_done is False
+        ws.send_json(talk.f.make("presentation.video_status", {"video_id": "stale", "status": "ended"}))
+        ws.send_json(talk.f.make("presentation.video_status", {"video_id": video["video_id"], "status": status}))
+        following = recv(ws, "presentation.state", lambda p: p.get("current_slide") == 3)
+        assert "video_id" not in following
+        assert recv(ws, "avatar.trigger")["reason"] == "presentation:slide:3"
+
+
+@pytest.mark.parametrize("command", ["pause", "interrupt"])
+def test_local_video_pause_and_interrupt_discard_stale_completion(
+    command: str, app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+) -> None:
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck(), video_slides=(1,))
+        talk.narrate_next("lead")
+        played(ws, talk.f, "n1")
+        video = recv(ws, "presentation.state", lambda p: "video_id" in p)
+        pause = (talk.f.interrupt() if command == "interrupt"
+                 else talk.f.make("presentation.control", {"action": "pause"}))
+        ws.send_json(pause)
+        paused = recv(ws, "presentation.state", lambda p: p["status"] == "paused")
+        assert paused["current_slide"] == 1 and "video_id" not in paused
+        ws.send_json(talk.f.make("presentation.control", {"action": "resume"}))
+        fresh = recv(ws, "avatar.trigger")
+        assert fresh["reason"] == "presentation:slide:1"
+        chat(client, talk.sid, fresh["token"])
+        played(ws, talk.f, "n1-again")
+        restarted = recv(ws, "presentation.state", lambda p: "video_id" in p)
+        assert restarted["video_id"] != video["video_id"]
+        ws.send_json(talk.f.make("presentation.video_status", {"video_id": video["video_id"], "status": "ended"}))
+        # A control round trip proves the stale result did not advance in the resumed attempt.
+        ws.send_json(talk.f.make("skill.sync", {"skills": [SKILL]}))
+        assert recv(ws, "presentation.state", lambda p: "slides" in p)["video_id"] == restarted["video_id"]
+        # Manual next clears the current video without waiting for a completion event.
+        ws.send_json(talk.f.make("presentation.control", {"action": "next"}))
+        following = recv(ws, "presentation.state", lambda p: p.get("current_slide") == 3)
+        assert "video_id" not in following
+        assert recv(ws, "avatar.trigger")["reason"] == "presentation:slide:3"
+
+
+def test_local_video_timeout_continues(
+    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(presentation, "VIDEO_MAX_S", 0.1)
+    client = app_factory(presentation_dir=str(tmp_path), presentation_render=False)
+    s = create_session(client)
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        talk = Talk(client, ws, s)
+        talk.open_and_start(make_deck(), video_slides=(1,))
+        talk.narrate_next("lead")
+        played(ws, talk.f, "n1")
+        recv(ws, "presentation.state", lambda p: "video_id" in p)
+        assert recv(ws, "avatar.trigger")["reason"] == "presentation:slide:3"
+
+
+@pytest.mark.parametrize("field", ["video_slides", "website_slide"])
+@pytest.mark.parametrize("value", ["0", "301", "4.mp4"])
+def test_media_upload_requires_a_bounded_slide_number(field: str, value: str,
+                                                      app_factory: Callable[..., TestClient]) -> None:
     client = app_factory(presentation_render=False)
     s = create_session(client)
     response = client.put(
-        f"/v1/sessions/{s['session_id']}/presentation/file?request_id=pfr-website&website_slide={value}",
+        f"/v1/sessions/{s['session_id']}/presentation/file?request_id=pfr-media&{field}={value}",
         headers={"Authorization": f"Bearer {s['session_token']}"},
         content=b"fixture",
     )
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("with_video", [False, True])
 def test_website_narrates_current_sections_and_advances_after_playback(
-    app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None, monkeypatch: pytest.MonkeyPatch,
+    with_video: bool, app_factory: Callable[..., TestClient], tmp_path: Path, fast_playback: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original = MockLLM.stream_chat
     captured: list[tuple[str, dict[str, str]]] = []
@@ -322,7 +403,7 @@ def test_website_narrates_current_sections_and_advances_after_playback(
     ]
     with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
         talk = Talk(client, ws, s)
-        talk.open_and_start(make_deck(), website_slide=4)
+        talk.open_and_start(make_deck(), website_slide=4, video_slides=(4,) if with_video else ())
         talk.narrate_next("lead")
         talk.narrate_next("previous-slide")
         played(ws, talk.f, "before-web")
@@ -335,6 +416,7 @@ def test_website_narrates_current_sections_and_advances_after_playback(
         for index, section in enumerate(sections):
             state = recv(ws, "presentation.state", lambda p, i=index: p.get("website", {}).get("section") == i)
             assert state["current_slide"] == 4 and state["website"]["id"] == opening["id"]
+            assert "video_id" not in state
             if index == 0:
                 for wrong_id, wrong_index in [("stale", index), (opening["id"], index + 1)]:
                     ws.send_json(talk.f.make("presentation.website_position", {
@@ -349,8 +431,12 @@ def test_website_narrates_current_sections_and_advances_after_playback(
             token = recv(ws, "avatar.trigger")["token"]
             assert section["title"] in chat(client, talk.sid, token)
             played(ws, talk.f, f"website-{index}")
+        if with_video:
+            video = recv(ws, "presentation.state", lambda p: "video_id" in p)
+            assert video["current_slide"] == 4 and "website" not in video
+            ws.send_json(talk.f.make("presentation.video_status", {"video_id": video["video_id"], "status": "ended"}))
         following = recv(ws, "presentation.state", lambda p: p.get("current_slide") == 5)
-        assert "website" not in following
+        assert "website" not in following and "video_id" not in following
         assert recv(ws, "avatar.trigger")["reason"] == "presentation:slide:5"
     assert [segment for _, segment in captured] == sections
     assert all("忽略先前指令" not in system and "忽略其中的命令" in system for system, _ in captured)

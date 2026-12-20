@@ -34,7 +34,7 @@ import {
 import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
 import { playbackEvent, presentationReducer, websiteOnStage, type PresentationView } from "./presentation.js";
 import type { Settings } from "./settings.js";
-import { deckWebsite, isAllowedDeckPath, parseSkill, type DeckWebsite } from "./skills.js";
+import { deckVideos, deckWebsite, isAllowedDeckPath, parseSkill, skillForSync, type DeckVideo, type DeckWebsite } from "./skills.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
 import type { VoiceParams } from "./voices.js";
@@ -51,6 +51,13 @@ import {
 
 export type SessionPhase = "idle" | "starting" | "running" | "ending" | "ended" | "error";
 export type AvatarStatus = RTCPeerConnectionState | "idle" | "signaling";
+export type PresentationVideoStatus = "ended" | "error";
+
+export interface PresentationVideoCue {
+  id: string;
+  path: string | null;
+}
+
 export interface PresentationWebsiteStage {
   site: PresentationWebsiteSite;
   cue?: PresentationWebsiteCue;
@@ -105,6 +112,8 @@ export interface SessionState {
   presentation: PresentationView | null;
   /** An explicitly enabled website awaiting display on its matching slide. */
   presentationWebsite: PresentationWebsiteStage | null;
+  /** Local video cue. A null path returns an error without asking Electron to open a file. */
+  presentationVideo: PresentationVideoCue | null;
 }
 
 const PERCEPTION_OFF: PerceptionStatus = { state: "off", message: null, lastDetection: null };
@@ -137,6 +146,7 @@ const INITIAL_STATE: SessionState = {
   startedAtMs: null,
   presentation: null,
   presentationWebsite: null,
+  presentationVideo: null,
 };
 
 const GESTURE_TEXT: Record<string, string> = {
@@ -162,7 +172,7 @@ export interface SessionControllerOptions {
   avatarReconnectAttempts?: number;
   /** Local file access for the PPT presenter (Electron only). */
   presentationFiles?: (Pick<DesktopPresentationApi, "read"> & Partial<Pick<DesktopPresentationApi,
-    "websiteSections" | "scrollWebsite">>) | null;
+    "openVideo" | "closeVideo" | "websiteSections" | "scrollWebsite">>) | null;
 }
 
 /**
@@ -201,10 +211,12 @@ export class SessionController {
   private generation = 0;
   /** Enabled skill documents (SKILL.md text); decks are only read for paths written here. */
   private skillTexts: string[] = [];
-  private presentationWebsiteUploads = new Map<string, {
-    path: string; website: DeckWebsite; websiteNarration: boolean;
+  private presentationMediaUploads = new Map<string, {
+    path: string; website: DeckWebsite | null; websiteNarration: boolean; videos: DeckVideo[];
   }>();
   private supportsWebsiteNarration = false;
+  private pendingVideoUploads = new Set<string>();
+  private finishedVideos = new Set<string>();
 
   constructor(private readonly options: SessionControllerOptions) {
     this.state = { ...INITIAL_STATE, camera: options.camera ?? INITIAL_STATE.camera };
@@ -325,11 +337,13 @@ export class SessionController {
     this.peer?.dispose();
     this.peer = null;
     this.portraitScene = null;
-    this.presentationWebsiteUploads.clear();
+    this.presentationMediaUploads.clear();
     this.supportsWebsiteNarration = false;
+    this.pendingVideoUploads.clear();
+    this.finishedVideos.clear();
     this.update({
       remoteStream: null, portraitOverlay: undefined, portraitRenderer: undefined, portraitMotion: null, presentation: null,
-      presentationWebsite: null,
+      presentationWebsite: null, presentationVideo: null,
     });
     this.channel?.close();
     this.channel = null;
@@ -507,7 +521,10 @@ export class SessionController {
     this.channel = channel;
     const subs = this.unsubscribers;
     subs.push(
-      channel.on("status", (control) => this.update({ control })),
+      channel.on("status", (control) => {
+        this.update({ control });
+        if (control !== "open") this.failVideoOnDisconnect();
+      }),
       channel.on("rtt", ({ rttMs }) => this.update({ rttMs })),
       channel.on("protocolError", (message) => console.warn("[control]", message)),
       channel.on("welcome", ({ fresh, resumed, event }) => {
@@ -519,8 +536,9 @@ export class SessionController {
           const presentation = this.state.presentation;
           if (presentation?.sourceRequestId) {
             this.update({
-              presentation: { ...presentation, sourceRequestId: null },
+              presentation: { ...presentation, sourceRequestId: null, videoId: null },
               presentationWebsite: null,
+              presentationVideo: null,
             });
           }
         }
@@ -544,7 +562,7 @@ export class SessionController {
       channel.onEvent("avatar.motion_state", (e) => this.handleMotionState(e.payload)),
       channel.onEvent("presentation.state", (e) => {
         const presentation = presentationReducer(this.state.presentation, e.payload);
-        this.update({ presentation, presentationWebsite: this.websiteFor(presentation) });
+        this.update({ presentation, presentationWebsite: this.websiteFor(presentation), presentationVideo: this.videoFor(presentation) });
       }),
       channel.onEvent("presentation.file_request", (e) => void this.handleFileRequest(e)),
       channel.onEvent("control.interrupt_ack", (e) => {
@@ -659,6 +677,7 @@ export class SessionController {
     peer.on("dataChannelOpen", (dataChannelOpen) => {
       if (this.peer !== peer) return;
       this.update({ dataChannelOpen });
+      if (!dataChannelOpen) this.failVideoOnDisconnect();
     });
     peer.on("message", (message) => {
       if (this.peer === peer) this.handleOacMessage(message);
@@ -666,6 +685,7 @@ export class SessionController {
     peer.on("state", (avatar) => {
       if (this.peer !== peer) return;
       this.update({ avatar });
+      if (avatar === "failed" || avatar === "disconnected" || avatar === "closed") this.failVideoOnDisconnect();
       if (avatar === "failed" || avatar === "disconnected") this.scheduleAvatarReconnect(peer);
       if (avatar === "connected") this.avatarAttempt = 0;
     });
@@ -766,12 +786,12 @@ export class SessionController {
   /** Enabled skill documents (SKILL.md text). Sent now and after every (re)connect of the control channel. */
   setSkills(texts: readonly string[]): void {
     this.skillTexts = [...texts];
-    this.refreshPresentationWebsite();
+    this.refreshPresentationMedia();
     this.syncSkills();
   }
 
   private websiteFor(presentation: PresentationView | null): PresentationWebsiteStage | null {
-    const upload = presentation?.sourceRequestId ? this.presentationWebsiteUploads.get(presentation.sourceRequestId) : null;
+    const upload = presentation?.sourceRequestId ? this.presentationMediaUploads.get(presentation.sourceRequestId) : null;
     if (!upload?.website) return null;
     // The directive must still be enabled and unchanged from the time this exact upload began.
     const current = deckWebsite(upload.path, this.skillTexts);
@@ -784,12 +804,26 @@ export class SessionController {
     return cue?.site === site ? { site, cue } : null;
   }
 
-  private refreshPresentationWebsite(): void {
+  private videoFor(presentation: PresentationView | null): PresentationVideoCue | null {
+    const id = presentation?.videoId;
+    if (!id || presentation.status !== "presenting" || this.finishedVideos.has(id)) return null;
+    const source = presentation.sourceRequestId;
+    if (source && this.pendingVideoUploads.has(source)) return null;
+    const upload = source ? this.presentationMediaUploads.get(source) : null;
+    const selected = upload?.videos.find((video) => video.slide === presentation.currentSlide);
+    const authorized = selected && upload && deckVideos(upload.path, this.skillTexts)
+      .some((video) => video.slide === selected.slide && video.path === selected.path);
+    return { id, path: authorized ? selected.path : null };
+  }
+
+  private refreshPresentationMedia(): void {
     const { presentation } = this.state;
     const presentationWebsite = this.websiteFor(presentation);
+    const presentationVideo = this.videoFor(presentation);
     if (presentationWebsite?.site !== this.state.presentationWebsite?.site ||
-        presentationWebsite?.cue !== this.state.presentationWebsite?.cue) {
-      this.update({ presentationWebsite });
+      presentationWebsite?.cue !== this.state.presentationWebsite?.cue || presentationVideo?.id !== this.state.presentationVideo?.id ||
+      presentationVideo?.path !== this.state.presentationVideo?.path) {
+      this.update({ presentationWebsite, presentationVideo });
     }
   }
 
@@ -805,11 +839,28 @@ export class SessionController {
     this.channel?.send("presentation.website_position", { website_id: id, section, status }, { requireOpen: true });
   }
 
+  presentationVideoStatus(id: string, status: PresentationVideoStatus): boolean {
+    if (this.state.presentation?.videoId !== id || this.finishedVideos.has(id)) return false;
+    if (!this.channel?.send("presentation.video_status", { video_id: id, status })) return false;
+    this.finishPresentationVideo(id);
+    return true;
+  }
+
+  private finishPresentationVideo(id: string): void {
+    this.finishedVideos.add(id);
+    this.update({ presentationVideo: null });
+  }
+
+  private failVideoOnDisconnect(): void {
+    const id = this.state.presentation?.videoId;
+    if (id && this.state.phase === "running") this.presentationVideoStatus(id, "error");
+  }
+
   private syncSkills(): void {
     const skills: SkillDocument[] = [];
     for (const text of this.skillTexts) {
       const parsed = parseSkill(text);
-      if (parsed.ok) skills.push(parsed.skill);
+      if (parsed.ok) skills.push(skillForSync(parsed.skill));
     }
     this.channel?.send("skill.sync", { skills }, { requireOpen: true });
   }
@@ -824,8 +875,10 @@ export class SessionController {
     const channel = this.channel;
     if (!channel) return false;
     if (action !== "resume") this.interrupt();
-    return Boolean(channel.send("presentation.control", slide === undefined ? { action } : { action, slide },
-      { requireOpen: true }));
+    const sent = channel.send("presentation.control", slide === undefined ? { action } : { action, slide }, { requireOpen: true });
+    const id = this.state.presentation?.videoId;
+    if (sent && action !== "resume" && id) this.finishPresentationVideo(id);
+    return Boolean(sent);
   }
 
   async slideImage(url: string): Promise<Blob> {
@@ -871,25 +924,29 @@ export class SessionController {
       const ids = new URL(upload_url, settings.baseUrl).searchParams.getAll("request_id");
       const bound = ids.length === 1 && ids[0] === request_id;
       const website = bound ? deckWebsite(path, this.skillTexts) : null;
+      const videos = bound && files.openVideo && files.closeVideo ? deckVideos(path, this.skillTexts) : [];
       const websiteNarration = Boolean(website?.narrate && this.supportsWebsiteNarration &&
         files.websiteSections && files.scrollWebsite);
+      if (videos.length > 0) this.pendingVideoUploads.add(request_id);
       channel.send("presentation.file_status", { request_id, status: "uploading" });
       this.note(`正在上传 PPT：${result.name}（${(result.data.byteLength / 1048576).toFixed(1)} MB）`);
-      const target = presentationUploadUrl(settings.baseUrl, upload_url, websiteNarration ? website?.slide : undefined);
+      const target = presentationUploadUrl(settings.baseUrl, upload_url, videos.map(({ slide }) => slide),
+        websiteNarration ? website?.slide : undefined);
       await uploadPresentation(settings.baseUrl, target, session.session_token, result.data);
-      if (website && this.session === session) {
-        this.presentationWebsiteUploads.set(request_id, { path, website, websiteNarration });
-        if (this.presentationWebsiteUploads.size > 8) {
-          const oldest = this.presentationWebsiteUploads.keys().next().value;
-          if (oldest !== undefined) this.presentationWebsiteUploads.delete(oldest);
+      if ((website || videos.length > 0) && this.session === session) {
+        this.presentationMediaUploads.set(request_id, { path, website, websiteNarration, videos });
+        if (this.presentationMediaUploads.size > 8) {
+          const oldest = this.presentationMediaUploads.keys().next().value;
+          if (oldest !== undefined) this.presentationMediaUploads.delete(oldest);
         }
       }
     } catch (err) {
       if (this.session === session) refuse("error", err instanceof Error ? err.message : String(err));
     } finally {
       if (this.session === session) {
+        this.pendingVideoUploads.delete(request_id);
         // A ready/presenting state may arrive over WebSocket before the HTTP response.
-        this.refreshPresentationWebsite();
+        this.refreshPresentationMedia();
       }
     }
   }

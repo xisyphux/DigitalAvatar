@@ -13,6 +13,8 @@ export const IPC_CHANNELS = {
   presentationShowWebsite: "da:presentation:show-website",
   presentationWebsiteSections: "da:presentation:website-sections",
   presentationScrollWebsite: "da:presentation:scroll-website",
+  presentationOpenVideo: "da:presentation:open-video",
+  presentationCloseVideo: "da:presentation:close-video",
   skillsList: "da:skills:list",
   skillsSave: "da:skills:save",
   skillsRemove: "da:skills:remove",
@@ -61,6 +63,9 @@ export interface DesktopPresentationApi {
   websiteSections(site: PresentationWebsiteSite): Promise<PresentationWebsiteSection[]>;
   /** Scrolls to the section at the same index in the captured outline. */
   scrollWebsite(site: PresentationWebsiteSite, index: number): Promise<boolean>;
+  /** Opens a local MP4 declared in an enabled skill. Returns a temporary app URL with range support. */
+  openVideo(path: string): Promise<string>;
+  closeVideo(url: string): Promise<void>;
 }
 
 /** One skill folder `<skills>/<name>/SKILL.md`. */

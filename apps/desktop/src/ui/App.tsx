@@ -421,6 +421,9 @@ export function App() {
     && !errorText && !portraitPreferenceFailed && !fullscreenError && !conversations.error
     ? state.presentationWebsite : null;
   const loadSlideImage = useCallback((url: string) => controller.slideImage(url), [controller]);
+  const onPresentationVideoStatus = useCallback((id: string, status: "ended" | "error") => {
+    controller.presentationVideoStatus(id, status);
+  }, [controller]);
   const onWebsiteContent = useCallback<Parameters<typeof SlideStage>[0]["onWebsiteContent"]>(
     (id, sections) => controller.presentationWebsiteContent(id, sections), [controller]);
   const onWebsitePosition = useCallback<Parameters<typeof SlideStage>[0]["onWebsitePosition"]>(
@@ -475,8 +478,10 @@ export function App() {
         <main className="stage">
           {onStage && presentation && (
             <SlideStage view={presentation} loadImage={loadSlideImage} website={website}
-              websiteApi={desktop?.presentation} onWebsiteContent={onWebsiteContent}
-              onWebsitePosition={onWebsitePosition} onControl={(action, slide) => {
+              websiteApi={desktop?.presentation} onWebsiteContent={onWebsiteContent} video={state.presentationVideo}
+              onWebsitePosition={onWebsitePosition}
+              openVideo={desktop?.presentation.openVideo} closeVideo={desktop?.presentation.closeVideo}
+              onVideoStatus={onPresentationVideoStatus} onControl={(action, slide) => {
               if (action === "stop") setHiddenDeck(presentation.deckId);
               controller.presentationControl(action, slide);
             }} />

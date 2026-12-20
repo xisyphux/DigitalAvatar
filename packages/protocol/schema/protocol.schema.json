@@ -505,6 +505,7 @@
           "perception.presence": "#/$defs/PerceptionPresence",
           "presentation.control": "#/$defs/PresentationControl",
           "presentation.file_status": "#/$defs/PresentationFileStatusEvent",
+          "presentation.video_status": "#/$defs/PresentationVideoStatusEvent",
           "presentation.website_content": "#/$defs/PresentationWebsiteContentEvent",
           "presentation.website_position": "#/$defs/PresentationWebsitePositionEvent",
           "session.ack": "#/$defs/SessionAck",
@@ -557,6 +558,9 @@
         },
         {
           "$ref": "#/$defs/PresentationFileStatusEvent"
+        },
+        {
+          "$ref": "#/$defs/PresentationVideoStatusEvent"
         },
         {
           "$ref": "#/$defs/PresentationWebsiteContentEvent"
@@ -2407,6 +2411,22 @@
           "default": null,
           "title": "Current Slide"
         },
+        "video_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_\\-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Local slide video segment currently playing after narration (1.7).",
+          "title": "Video Id"
+        },
         "website": {
           "anyOf": [
             {
@@ -2515,6 +2535,106 @@
       ],
       "title": "PresentationStatus",
       "type": "string"
+    },
+    "PresentationVideoStatusEvent": {
+      "description": "Since 1.7: end or failure of a local presentation video segment.",
+      "properties": {
+        "schema_version": {
+          "default": "1.7",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "presentation.video_status",
+          "default": "presentation.video_status",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/PresentationVideoStatusPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "PresentationVideoStatusEvent",
+      "type": "object"
+    },
+    "PresentationVideoStatusPayload": {
+      "properties": {
+        "video_id": {
+          "description": "Echo of the active presentation.state.video_id.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Video Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ended",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "video_id",
+        "status"
+      ],
+      "title": "PresentationVideoStatusPayload",
+      "type": "object"
     },
     "PresentationWebsiteContentEvent": {
       "description": "Since 1.7: plain text captured from the current presentation website.",

@@ -82,6 +82,19 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 
 复用时可导入 [网页自动浏览 Skill 模板](examples/browse-website/SKILL.md)，填入本机 PPT 完整路径和 `PPT 网页：<页码> <站点 ID> 自动讲解`。页码从 1 开始。当前登记的站点 ID 为 `akool-live-camera`。桌面端从独立浏览视图读取官网中的公开产品段落，向编排器发送少量纯文本。网页自动讲解需要支持协议 1.7 的桌面客户端和编排器。简式指令 `PPT 网页：4 akool-live-camera` 只展示网页，讲稿来自幻灯片正文和备注。远端观众可通过会议客户端共享讲解窗口观看。
 
+#### PPT 本地 MP4 插播
+
+在一个已启用的技能正文里填入本机 PPT 路径，再为每个需要插播的页码添加一行视频路径。例如：
+
+```text
+PPT 文件位置：~/Documents/汇报.pptx
+PPT 视频：2 ~/Documents/功能演示.mp4
+```
+
+页码从 1 开始，视频使用绝对路径或 `~/`。一个技能只绑定一份 PPT，同一页只绑定一个视频。桌面端会在该页讲解结束后静音播放视频，播放结束或失败后继续翻页。在同一页同时配置官网和视频时，讲解期间展示官网，讲完后插播视频。暂停、翻页或结束讲解会停止当前视频。
+
+该功能需要支持本地视频插播的桌面客户端与编排器。建议使用 H.264 编码的 MP4，文件大小上限为 512 MiB，每段视频的播放等待上限为 180 秒，在限时讲解中也受剩余时间约束。视频文件及路径保存在本机。编排器只接收对应页码和播放状态。
+
 ### 性能 HUD
 
 在设置中打开 HUD，会话进行时才会显示和采样。
@@ -224,5 +237,6 @@ git clone git@github.com:xisyphux/DigitalAvatar.git && cd DigitalAvatar
 - PPT 讲解的端到端脚本见 [`e2e/ppt-presenter`](e2e/ppt-presenter/run.sh)，需要已构建的应用、Xvfb 和运行中的服务栈，结果见 [PPT 讲解实测](../../docs/benchmarks/ppt-presenter.md)。设 `DA_E2E_REQUEST="请用5分钟介绍这个PPT" DA_E2E_SCENARIO=timed` 时改为发送这句话，并让讲解跑完，用于测量时长控制。
 - 用同一脚本设置 `DA_E2E_SCENARIO=webpage` 可验收 AKOOL 官网自动出现、暂停时还原 PPT、继续时重开官网及自动进入下一页。设置 `DA_E2E_SCENARIO=webpage-fallback` 会模拟官网 DNS 失败并验证讲解仍然翻页。运行时将本机 PPT 路径作为第二个参数传入，演示稿至少包含五页。
 - 设置 `DA_E2E_SCENARIO=webpage-through` 会通过客户端导入 AKOOL 示例 Skill，验收第 3–5 页无人工干预地讲完，并检查各官网段落的滚动和播报、关闭官网以及第 5 页续讲。
+- 设置 `DA_E2E_SCENARIO=video-through` 会将两段自备本地 MP4 绑定到第 1、2 页，检查自然播放结束后继续讲解第 3 页。通过 `DA_E2E_VIDEO_FIRST`、`DA_E2E_VIDEO_SECOND` 提供两个视频文件，本机 PPT 路径仍作为脚本第二个参数传入，演示稿至少包含三页。
 - `SessionController` 与 React 组件没有单元测试，靠端到端脚本覆盖；纯逻辑模块（`src/lib`、`electron/` 中的安全与令牌逻辑）有单元测试。
 - 原 Tauri 外壳已删除，如需对比可从提交 `57a0ff5` 恢复。

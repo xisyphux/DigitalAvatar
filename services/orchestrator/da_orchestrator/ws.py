@@ -330,6 +330,10 @@ class ControlChannel:
         log.info("presentation file status", extra={"session_id": session.id,
                                                     "status": event.payload.status.value})
 
+    async def _on_presentation_video_status(self, session: Session, event: m.PresentationVideoStatusEvent) -> None:
+        if session.presenter is not None:
+            session.presenter.on_video_status(event.payload)
+
     async def _on_presentation_website_content(self, session: Session,
                                                event: m.PresentationWebsiteContentEvent) -> None:
         if session.presenter is not None:

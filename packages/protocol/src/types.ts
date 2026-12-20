@@ -210,6 +210,12 @@ export interface PresentationFileStatusPayload {
   message?: string;
 }
 
+/** Since 1.7. End or failure of the active local slide video. */
+export interface PresentationVideoStatusPayload {
+  video_id: string;
+  status: "ended" | "error";
+}
+
 export interface PresentationWebsiteSection {
   title: string;
   text: string;
@@ -318,6 +324,8 @@ export interface PresentationStatePayload {
   file_name?: string;
   slide_count?: number;
   current_slide?: number | null;
+  /** Local slide video segment currently playing after narration (1.7). */
+  video_id?: string | null;
   /** Current live website narration cue (1.7). */
   website?: PresentationWebsiteCue | null;
   /** Slides the avatar will present, in order. */
@@ -382,6 +390,7 @@ export type SkillSync = Event<"skill.sync", SkillSyncPayload>;
 export type AvatarPlayback = Event<"avatar.playback", PlaybackPayload>;
 export type PresentationControl = Event<"presentation.control", PresentationControlPayload>;
 export type PresentationFileStatusEvent = Event<"presentation.file_status", PresentationFileStatusPayload>;
+export type PresentationVideoStatusEvent = Event<"presentation.video_status", PresentationVideoStatusPayload>;
 export type PresentationWebsiteContentEvent = Event<"presentation.website_content", PresentationWebsiteContentPayload>;
 export type PresentationWebsitePositionEvent = Event<"presentation.website_position", PresentationWebsitePositionPayload>;
 
@@ -414,6 +423,7 @@ export type ClientEvent =
   | AvatarPlayback
   | PresentationControl
   | PresentationFileStatusEvent
+  | PresentationVideoStatusEvent
   | PresentationWebsiteContentEvent
   | PresentationWebsitePositionEvent;
 
@@ -448,6 +458,7 @@ export const CLIENT_EVENT_TYPES = [
   "avatar.playback",
   "presentation.control",
   "presentation.file_status",
+  "presentation.video_status",
   "presentation.website_content",
   "presentation.website_position",
 ] as const satisfies readonly ClientEvent["type"][];

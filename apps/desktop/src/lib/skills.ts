@@ -1,5 +1,6 @@
 import type { SkillDocument } from "@da/protocol";
 import type { PresentationWebsiteSite } from "../../electron/api.js";
+import { presentationVideoDirectives } from "../../electron/presentationVideoPolicy.js";
 
 /** Agent Skills naming rule (agentskills.io): lowercase letters, digits and hyphens. */
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -123,6 +124,38 @@ export function deckWebsite(path: string, skillTexts: readonly string[]): DeckWe
     }
   }
   return website;
+}
+
+export interface DeckVideo {
+  slide: number;
+  path: string;
+}
+
+/** Returns local videos from unambiguous, explicit directives for this exact authorized deck. */
+export function deckVideos(path: string, skillTexts: readonly string[]): DeckVideo[] {
+  const target = path.normalize("NFC");
+  const clips = new Map<number, string>();
+  for (const text of skillTexts) {
+    const parsed = parseSkill(text);
+    if (!parsed.ok || !parsed.paths.includes(target)) continue;
+    const body = parsed.skill.body ?? "";
+    const lines = [...activeSkillLines(body)];
+    const declarationCount = lines.filter((line) => line.startsWith("PPT 视频")).length;
+    if (declarationCount === 0) continue;
+    const videos = presentationVideoDirectives(body);
+    if (videos.length !== declarationCount || parsed.paths.length !== 1 || !deckPaths(lines.join("\n")).includes(target)) return [];
+    for (const { slide, path: file } of videos) {
+      if (clips.has(slide)) return [];
+      clips.set(slide, file);
+    }
+  }
+  return [...clips].sort(([a], [b]) => a - b).map(([slide, path]) => ({ slide, path }));
+}
+
+/** Keep local video paths on the desktop, even when examples are shown in code blocks or comments. */
+export function skillForSync(skill: SkillDocument): SkillDocument {
+  const body = skill.body?.split(/\r?\n/).filter((line) => !/PPT 视频[ \t]*[：:]/.test(line)).join("\n");
+  return { ...skill, body };
 }
 
 /** Appends a "PPT 文件位置" line for a picked file, or fills an empty one. */

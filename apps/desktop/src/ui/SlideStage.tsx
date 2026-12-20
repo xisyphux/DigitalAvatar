@@ -10,8 +10,9 @@ import {
   type PresentationView,
 } from "../lib/presentation.js";
 import { formatElapsed } from "../lib/status.js";
-import type { PresentationWebsiteStage } from "../lib/sessionController.js";
+import type { PresentationVideoCue, PresentationVideoStatus, PresentationWebsiteStage } from "../lib/sessionController.js";
 import { useNow } from "./hooks.js";
+import { PresentationClip } from "./PresentationClip.js";
 import { useWebsiteStage } from "./useWebsiteStage.js";
 
 interface Props {
@@ -22,6 +23,10 @@ interface Props {
   websiteApi: Pick<DesktopPresentationApi, "showWebsite" | "websiteSections" | "scrollWebsite"> | undefined;
   onWebsiteContent(id: string, sections: PresentationWebsiteSection[]): boolean;
   onWebsitePosition(id: string, section: number, status: PresentationWebsitePositionPayload["status"]): void;
+  video: PresentationVideoCue | null;
+  openVideo: DesktopPresentationApi["openVideo"] | undefined;
+  closeVideo: DesktopPresentationApi["closeVideo"] | undefined;
+  onVideoStatus(id: string, status: PresentationVideoStatus): void;
 }
 
 const WEBSITE_STATUS = {
@@ -92,7 +97,7 @@ function useSlideImages(view: PresentationView, slide: number | null, loadImage:
 }
 
 export function SlideStage({ view, loadImage, onControl, website, websiteApi, onWebsiteContent,
-  onWebsitePosition }: Props) {
+  onWebsitePosition, video, openVideo, closeVideo, onVideoStatus }: Props) {
   const slide = displayedSlide(view);
   const image = useSlideImages(view, slide, loadImage);
   const summary = slide !== null ? view.slides.find((s) => s.number === slide) : undefined;
@@ -127,6 +132,7 @@ export function SlideStage({ view, loadImage, onControl, website, websiteApi, on
             {waitingForImages && <span className="slide-note"><LoaderCircle className="spin" size={14} /> 正在生成页面图片…</span>}
           </div>
         )}
+        {video && <PresentationClip key={video.id} cue={video} openVideo={openVideo} closeVideo={closeVideo} onStatus={onVideoStatus} />}
       </div>
 
       <footer className="slide-controls">

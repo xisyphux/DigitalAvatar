@@ -554,6 +554,8 @@ export class ControlChannel {
         return INTERRUPT_TTL_MS;
       case "presentation.file_status":
         return 30_000;
+      case "presentation.video_status":
+        return 60_000;
       case "presentation.website_content":
         return 13_000;
       case "presentation.website_position":

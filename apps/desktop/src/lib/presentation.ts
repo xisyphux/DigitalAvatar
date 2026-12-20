@@ -14,6 +14,8 @@ export interface PresentationView {
   status: PresentationStatus;
   deckId: string | null;
   sourceRequestId: string | null;
+  /** The server is currently waiting for a local clip after this slide's narration. */
+  videoId: string | null;
   website?: PresentationWebsiteCue;
   title: string;
   fileName: string;
@@ -46,6 +48,7 @@ export function presentationReducer(
     status: p.status,
     deckId,
     sourceRequestId: p.source_request_id ?? null,
+    videoId: p.video_id ?? null,
     ...(p.website ? { website: p.website } : {}),
     title: p.title ?? "",
     fileName: p.file_name ?? "",
@@ -102,7 +105,7 @@ export function websiteOnStage(
   view: PresentationView | null,
   website: DeckWebsite | null,
 ): PresentationWebsiteSite | null {
-  if (!view?.deckId || view.status !== "presenting" || !website) return null;
+  if (!view?.deckId || view.status !== "presenting" || view.videoId || !website) return null;
   return view.currentSlide === website.slide && website.slide <= view.slideCount ? website.site : null;
 }
 

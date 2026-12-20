@@ -7,6 +7,8 @@
 #      DA_E2E_SCENARIO=webpage: narrate slides 3–5 while checking the live AKOOL page on slide 4.
 #      DA_E2E_SCENARIO=webpage-fallback: repeat with a simulated DNS failure for main.akool.com.
 #      DA_E2E_SCENARIO=webpage-through: verify native AKOOL scrolling during narration and return to slide 5.
+#      DA_E2E_SCENARIO=video-through: bind DA_E2E_VIDEO_FIRST and DA_E2E_VIDEO_SECOND to slides 1 and 2.
+#      Use local MP4s and a deck with at least three slides for this scenario.
 set -euo pipefail
 out="${1:?output dir}"; deck="$(realpath -e -- "${2:?deck .pptx}")"; secs="${3:-480}"
 mkdir -p -m 700 -- "$out"; out="$(realpath -e -- "$out")"

@@ -108,7 +108,7 @@ export function contentSecurityPolicy(dev: boolean): string {
     `script-src ${script.join(" ")}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
-    "media-src 'self' blob: mediastream:",
+    `media-src 'self' blob: mediastream:${dev ? ` ${APP_ORIGIN}` : ""}`,
     "font-src 'self' data:",
     "connect-src 'self' http: https: ws: wss: blob: data:",
     "worker-src 'self' blob:",

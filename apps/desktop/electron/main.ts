@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { IPC_CHANNELS } from "./api.js";
 import { readPresentationFile } from "./presentationFile.js";
+import { PRESENTATION_VIDEO_ROUTE, PresentationVideoFiles } from "./presentationVideo.js";
 import { createPresentationWebsite } from "./presentationWebsite.js";
 import { createSkillFiles, type SkillFiles } from "./skillFiles.js";
 import {
@@ -41,6 +42,7 @@ const trustedOrigins: readonly string[] = [devOrigin ?? APP_ORIGIN];
 const startUrl = devOrigin ? `${devOrigin}/` : `${APP_ORIGIN}/index.html`;
 const csp = contentSecurityPolicy(devOrigin !== null);
 const presentationWebsites = new WeakMap<BrowserWindow, ReturnType<typeof createPresentationWebsite>>();
+const presentationVideos = new PresentationVideoFiles();
 
 protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true } },
@@ -48,6 +50,7 @@ protocol.registerSchemesAsPrivileged([
 
 async function serveAppFile(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
+  if (URL.parse(request.url)?.pathname.startsWith(PRESENTATION_VIDEO_ROUTE)) return presentationVideos.serve(request);
   const file = resolveAppPath(request.url, RENDERER_ROOT);
   if (!file) return new Response("Not found", { status: 404 });
   try {
@@ -171,6 +174,15 @@ function registerIpc(vault: TokenVault, skills: SkillFiles): void {
     const owner = presentationOwner(event);
     return owner ? (presentationWebsites.get(owner)?.scrollWebsite(site, index) ?? false) : false;
   });
+  ipcMain.handle(IPC_CHANNELS.presentationOpenVideo, (event, file: unknown) => {
+    const owner = presentationOwner(event);
+    if (!owner) throw new Error("无权打开本地演示视频。");
+    return presentationVideos.open(owner.id, file, skills.list);
+  });
+  ipcMain.handle(IPC_CHANNELS.presentationCloseVideo, (event, url: unknown) => {
+    const owner = presentationOwner(event);
+    if (owner) presentationVideos.close(owner.id, url);
+  });
   ipcMain.handle(IPC_CHANNELS.skillsList, async (event) => {
     trusted(event);
     return { location: skills.root, skills: await skills.list() };
@@ -247,6 +259,13 @@ function createWindow(): BrowserWindow {
   win.webContents.on("will-navigate", blockForeign);
   win.webContents.on("will-redirect", blockForeign);
   presentationWebsites.set(win, createPresentationWebsite(win));
+  const ownerId = win.id;
+  const closePresentationVideo = () => presentationVideos.closeOwner(ownerId);
+  win.once("closed", closePresentationVideo);
+  win.webContents.on("render-process-gone", closePresentationVideo);
+  win.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) closePresentationVideo();
+  });
   if (devOrigin && process.env.DA_DESKTOP_DEVTOOLS === "1") win.webContents.openDevTools({ mode: "detach" });
   void win.loadURL(startUrl);
   return win;

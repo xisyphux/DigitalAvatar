@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.7",
+  "type": "presentation.video_status",
+  "event_id": "c-pres-video-1",
+  "session_id": "sess-example",
+  "seq": 3,
+  "timestamp_ms": 1730000000500,
+  "source": "desktop-client",
+  "payload": {
+    "video_id": "pvid-8e23f4",
+    "status": "ended"
+  }
+}

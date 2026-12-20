@@ -11,7 +11,7 @@
 - **视觉理解**：客户端经用户授权按需上传压缩视频帧，云端多模态 VLM 识别物体与场景。
 - **动作识别**：客户端通过 MediaPipe 处理人体/手部/面部关键点，形成结构化动作事件；挥手、点头等时序动作需额外分类逻辑。
 - **混合部署**：本地轻量感知，云端 AI 编排与数字人生成；尽量避免持续上传原始摄像头视频。
-- **PPT 讲解**：用户在客户端写一份技能文档（Agent Skills `SKILL.md`），可以只写 PPT 的位置。本地大模型通过工具打开、读取并逐页讲解，翻页跟随数字人的实际说话进度，讲解中可以随时提问和继续。桌面版可为指定页展示 [AKOOL 官网](apps/desktop/README.md#akool-live-camera-官网演示)，按官网段落自动滚动并同步讲解（[ADR-0012](docs/decisions/0012-ppt-presenter-skills.md)）。
+- **PPT 讲解**：用户在客户端写一份技能文档（Agent Skills `SKILL.md`），可以只写 PPT 的位置。本地大模型通过工具打开、读取并逐页讲解，翻页跟随数字人的实际说话进度，讲解中可以随时提问和继续。桌面版可为指定页展示 [AKOOL 官网](apps/desktop/README.md#akool-live-camera-官网演示)，按官网段落自动滚动并同步讲解，也可在指定页讲完后 [插播本地 MP4](apps/desktop/README.md#ppt-本地-mp4-插播)（[ADR-0012](docs/decisions/0012-ppt-presenter-skills.md)）。
 - **多客户端**：优先 Windows/macOS 桌面端，后续可扩展 Web。
 
 ### 非目标（首个 PoC）

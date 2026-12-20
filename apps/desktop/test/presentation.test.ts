@@ -80,6 +80,13 @@ describe("websiteOnStage", () => {
     }
   });
 
+  it("uses a website during narration and removes it while the local video cue is active", () => {
+    const waiting = presentationReducer(null, { ...presenting, video_id: "video-1" });
+    expect(waiting.videoId).toBe("video-1");
+    expect(websiteOnStage(waiting, configured)).toBeNull();
+    expect(presentationReducer(waiting, { ...presenting, status: "paused" }).videoId).toBeNull();
+  });
+
   it("replaces website cues and clears them on fallback or advancing", () => {
     const website = { id: "website-1", site: "akool-live-camera" } as const;
     const loading = presentationReducer(null, { ...presenting, website });
@@ -92,17 +99,22 @@ describe("websiteOnStage", () => {
 });
 
 describe("presentationUploadUrl", () => {
-  it("replaces server-provided website metadata with the local binding", () => {
-    const upload = new URL(presentationUploadUrl("http://localhost:8100",
-      "http://foreign/api/presentation?request_id=req-1&website_slide=9", 4));
+  it("sends only local slide numbers and preserves the source upload binding", () => {
+    const upload = new URL(presentationUploadUrl("http://localhost:8100", "http://foreign/api/presentation?request_id=req-1&video_slides=9", [16, 17]));
     expect(upload.origin).toBe("http://localhost:8100");
     expect(upload.searchParams.getAll("request_id")).toEqual(["req-1"]);
+    expect(upload.searchParams.getAll("video_slides")).toEqual(["16", "17"]);
+  });
+
+  it("replaces server-provided website metadata with the local binding", () => {
+    const upload = new URL(presentationUploadUrl("http://localhost:8100", "/api/presentation?website_slide=9", [], 4));
     expect(upload.searchParams.getAll("website_slide")).toEqual(["4"]);
   });
 
-  it("does not add website metadata without local authorization", () => {
+  it("does not add media metadata without local authorization", () => {
     const upload = new URL(presentationUploadUrl("http://localhost:8100",
-      "/api/presentation?request_id=req-1&website_slide=4"));
+      "/api/presentation?request_id=req-1&video_slides=9&website_slide=4", []));
+    expect(upload.searchParams.has("video_slides")).toBe(false);
     expect(upload.searchParams.has("website_slide")).toBe(false);
   });
 });

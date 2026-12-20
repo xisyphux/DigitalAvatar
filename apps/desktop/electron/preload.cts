@@ -23,6 +23,8 @@ const api: DesktopApi = {
       electron.ipcRenderer.invoke("da:presentation:website-sections", site) as Promise<PresentationWebsiteSection[]>,
     scrollWebsite: (site, index) =>
       electron.ipcRenderer.invoke("da:presentation:scroll-website", site, index) as Promise<boolean>,
+    openVideo: (path) => electron.ipcRenderer.invoke("da:presentation:open-video", path) as Promise<string>,
+    closeVideo: (url) => electron.ipcRenderer.invoke("da:presentation:close-video", url) as Promise<void>,
   },
   skills: {
     list: () => electron.ipcRenderer.invoke("da:skills:list") as Promise<{ location: string; skills: SkillFile[] }>,
