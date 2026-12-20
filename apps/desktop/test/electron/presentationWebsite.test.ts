@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { BrowserWindow, Rectangle } from "electron";
+import type { BrowserWindow, Rectangle, Session } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPresentationWebsite, fitWebsiteBounds, isPresentationPage, isPresentationRequest } from "../../electron/presentationWebsite.js";
 
@@ -17,7 +17,10 @@ interface TestView {
   setBounds: ReturnType<typeof vi.fn>;
 }
 
-const { views } = vi.hoisted(() => ({ views: [] as TestView[] }));
+const { views, onBeforeSendHeaders } = vi.hoisted(() => ({
+  views: [] as TestView[],
+  onBeforeSendHeaders: vi.fn<Session["webRequest"]["onBeforeSendHeaders"]>(),
+}));
 
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
@@ -67,7 +70,7 @@ vi.mock("electron", async () => {
         setDevicePermissionHandler() {},
         setDisplayMediaRequestHandler() {},
         on() {},
-        webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} },
+        webRequest: { onBeforeRequest() {}, onBeforeSendHeaders },
       }),
     },
   };
@@ -138,6 +141,7 @@ describe("presentation website restrictions", () => {
       "https://main.akool.com:8443/live-camera",
       "http://main.akool.com/live-camera",
       "https://main.akool.com/login",
+      "https://main.akool.com/zh-cn/live-camera",
       "https://main.akool.com/live-camera?next=/login",
       "file:///etc/hosts",
     ]) {
@@ -170,6 +174,31 @@ describe("presentation website restrictions", () => {
 
 describe("presentation website lifecycle", () => {
   beforeEach(() => { views.length = 0; });
+
+  it("requests English on the official document without changing asset languages", async () => {
+    const { presenter } = stage();
+    const opening = presenter.show("akool-live-camera", bounds);
+    const intercept = onBeforeSendHeaders.mock.calls[0]![0]!;
+    const requestHeaders = {
+      "accept-language": "zh-CN,zh;q=0.9",
+      Authorization: "test",
+      Cookie: "test",
+      Referer: "test",
+      Accept: "*/*",
+    };
+    const request = { id: 1, url, method: "GET", referrer: "", timestamp: 0, requestHeaders };
+    const reply = vi.fn();
+    intercept({ ...request, resourceType: "mainFrame" }, reply);
+    expect(reply).toHaveBeenLastCalledWith({
+      requestHeaders: { Accept: "*/*", "Accept-Language": "en-US,en;q=0.9" },
+    });
+    intercept({ ...request, url: "https://static.website-files.org/assets/a.png", resourceType: "image" }, reply);
+    expect(reply).toHaveBeenLastCalledWith({
+      requestHeaders: { Accept: "*/*", "accept-language": "zh-CN,zh;q=0.9" },
+    });
+    await presenter.show(null, undefined);
+    await expect(opening).resolves.toBe(false);
+  });
 
   it("shares one load among geometry changes and attaches using the latest bounds", async () => {
     const { presenter, children } = stage();

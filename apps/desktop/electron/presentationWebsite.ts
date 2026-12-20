@@ -148,10 +148,14 @@ function getWebsiteSession(): Session {
   isolated.webRequest.onBeforeRequest(({ url, method, resourceType }, reply) => {
     reply({ cancel: !isPresentationRequest(url, method, resourceType) });
   });
-  isolated.webRequest.onBeforeSendHeaders(({ requestHeaders }, reply) => {
-    const publicHeaders = Object.fromEntries(Object.entries(requestHeaders).filter(([name]) =>
-      !["authorization", "cookie", "referer"].includes(name.toLowerCase()),
-    ));
+  isolated.webRequest.onBeforeSendHeaders(({ url, resourceType, requestHeaders }, reply) => {
+    // AKOOL redirects other locales, while the allowlist and section titles use its English page.
+    const englishPage = resourceType === "mainFrame" && isPresentationPage(url);
+    const publicHeaders = Object.fromEntries(Object.entries(requestHeaders).filter(([name]) => {
+      const header = name.toLowerCase();
+      return !["authorization", "cookie", "referer"].includes(header) && !(englishPage && header === "accept-language");
+    }));
+    if (englishPage) publicHeaders["Accept-Language"] = "en-US,en;q=0.9";
     reply({ requestHeaders: publicHeaders });
   });
   websiteSession = isolated;
