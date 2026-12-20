@@ -1,6 +1,6 @@
 import type { SkillDocument } from "@da/protocol";
 import type { PresentationWebsiteSite } from "../../electron/api.js";
-import { presentationVideoDirectives } from "../../electron/presentationVideoPolicy.js";
+import { presentationVideoDirectives, type PresentationVideoDirective } from "../../electron/presentationVideoPolicy.js";
 
 /** Agent Skills naming rule (agentskills.io): lowercase letters, digits and hyphens. */
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -126,15 +126,10 @@ export function deckWebsite(path: string, skillTexts: readonly string[]): DeckWe
   return website;
 }
 
-export interface DeckVideo {
-  slide: number;
-  path: string;
-}
-
 /** Returns local videos from unambiguous, explicit directives for this exact authorized deck. */
-export function deckVideos(path: string, skillTexts: readonly string[]): DeckVideo[] {
+export function deckVideos(path: string, skillTexts: readonly string[]): PresentationVideoDirective[] {
   const target = path.normalize("NFC");
-  const clips = new Map<number, string>();
+  const clips = new Map<number, PresentationVideoDirective>();
   for (const text of skillTexts) {
     const parsed = parseSkill(text);
     if (!parsed.ok || !parsed.paths.includes(target)) continue;
@@ -144,12 +139,12 @@ export function deckVideos(path: string, skillTexts: readonly string[]): DeckVid
     if (declarationCount === 0) continue;
     const videos = presentationVideoDirectives(body);
     if (videos.length !== declarationCount || parsed.paths.length !== 1 || !deckPaths(lines.join("\n")).includes(target)) return [];
-    for (const { slide, path: file } of videos) {
-      if (clips.has(slide)) return [];
-      clips.set(slide, file);
+    for (const video of videos) {
+      if (clips.has(video.slide)) return [];
+      clips.set(video.slide, video);
     }
   }
-  return [...clips].sort(([a], [b]) => a - b).map(([slide, path]) => ({ slide, path }));
+  return [...clips.values()].sort((a, b) => a.slide - b.slide);
 }
 
 /** Keep local video paths on the desktop, even when examples are shown in code blocks or comments. */

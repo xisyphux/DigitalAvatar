@@ -155,3 +155,9 @@ uv run python services/orchestrator/bench/ppt_presenter_probe.py --deck deck.ppt
 | Live Face Swap | 11765 px | 11.44 s |
 
 发出讲解请求约 85.3 s 后，第 4 页的官网关闭，第 5 页 PPT 恢复并继续播报，录得第 5 页有声区间共 27.10 s。发出请求约 117.7 s 后，第 5 页显示「已讲完」。复现实测沿用 `DA_E2E_SCENARIO=webpage-through`，脚本同时校验滚动坐标、有声音轨、翻页和网页关闭。网页读不到已登记的产品区块或无法定位时使用 PPT 讲稿，该路径由编排器测试覆盖。
+
+## 本地 MP4 插播
+
+2026-12-18 在协议 1.6 编排器、Linux Electron + Xvfb、本地 Qwen3.6、FlashHead Lite 和 Edge TTS 上，使用实际 22 页 PPT 和 Webex 双 Demo Skill 验证第 15–18 页。两部 H.264 MP4 分别在第 16、17 页播报结束后开始播放，各自然播完 32.5 s。第 17 页视频结束后自动回到第 18 页，接收到约 32.9 s 的有声区间，最后在第 18 页显示「已讲完」。
+
+验收脚本使用 `DA_E2E_SCENARIO=video-through`。首次运行的检查在状态已更新、定时采样尚未记下最后一帧状态时提前读取。已让检查等待采样记录「已讲完」，并用首次运行留存的页码、视频结束事件及音轨时间线复核了完整流程。本次未覆盖 Mac / Windows 真机播放。

@@ -12,6 +12,7 @@ import type {
   SkillDocument,
 } from "@da/protocol";
 import type { DesktopPresentationApi, PresentationWebsiteSite } from "../../electron/api.js";
+import type { PresentationVideoDirective } from "../../electron/presentationVideoPolicy.js";
 import type { MediaPipePerception, MediaPipePerceptionOptions } from "@da/perception-client";
 import {
   createSession,
@@ -34,7 +35,7 @@ import {
 import { PortraitMotionPlanner, type PortraitMotionCue } from "./portraitMotion.js";
 import { playbackEvent, presentationReducer, websiteOnStage, type PresentationView } from "./presentation.js";
 import type { Settings } from "./settings.js";
-import { deckVideos, deckWebsite, isAllowedDeckPath, parseSkill, skillForSync, type DeckVideo, type DeckWebsite } from "./skills.js";
+import { deckVideos, deckWebsite, isAllowedDeckPath, parseSkill, skillForSync, type DeckWebsite } from "./skills.js";
 import { EMPTY_TRANSCRIPT, transcriptReducer, type TranscriptAction, type TranscriptState } from "./transcript.js";
 import { TriggerTracker, triggerNote } from "./triggers.js";
 import type { VoiceParams } from "./voices.js";
@@ -56,6 +57,7 @@ export type PresentationVideoStatus = "ended" | "error";
 export interface PresentationVideoCue {
   id: string;
   path: string | null;
+  audio?: true;
 }
 
 export interface PresentationWebsiteStage {
@@ -212,7 +214,7 @@ export class SessionController {
   /** Enabled skill documents (SKILL.md text); decks are only read for paths written here. */
   private skillTexts: string[] = [];
   private presentationMediaUploads = new Map<string, {
-    path: string; website: DeckWebsite | null; websiteNarration: boolean; videos: DeckVideo[];
+    path: string; website: DeckWebsite | null; websiteNarration: boolean; videos: PresentationVideoDirective[];
   }>();
   private supportsWebsiteNarration = false;
   private pendingVideoUploads = new Set<string>();
@@ -812,8 +814,11 @@ export class SessionController {
     const upload = source ? this.presentationMediaUploads.get(source) : null;
     const selected = upload?.videos.find((video) => video.slide === presentation.currentSlide);
     const authorized = selected && upload && deckVideos(upload.path, this.skillTexts)
-      .some((video) => video.slide === selected.slide && video.path === selected.path);
-    return { id, path: authorized ? selected.path : null };
+      .find((video) => video.slide === selected.slide && video.path === selected.path);
+    return {
+      id, path: authorized ? authorized.path : null,
+      ...(authorized?.audio && selected?.audio ? { audio: true as const } : {}),
+    };
   }
 
   private refreshPresentationMedia(): void {
@@ -822,7 +827,8 @@ export class SessionController {
     const presentationVideo = this.videoFor(presentation);
     if (presentationWebsite?.site !== this.state.presentationWebsite?.site ||
       presentationWebsite?.cue !== this.state.presentationWebsite?.cue || presentationVideo?.id !== this.state.presentationVideo?.id ||
-      presentationVideo?.path !== this.state.presentationVideo?.path) {
+      presentationVideo?.path !== this.state.presentationVideo?.path ||
+      presentationVideo?.audio !== this.state.presentationVideo?.audio) {
       this.update({ presentationWebsite, presentationVideo });
     }
   }

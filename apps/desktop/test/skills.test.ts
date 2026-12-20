@@ -107,6 +107,19 @@ describe("deckVideos", () => {
     expect(deckVideos(deck, [])).toEqual([]);
   });
 
+  it("opts into clip audio locally on the requested page", () => {
+    const line = "PPT 视频：17 有声 ~/第 2 段.mp4";
+    const text = skill(`${directive}\n${line}\n请继续讲解。`);
+    expect(deckVideos(deck, [text])).toEqual([
+      { slide: 16, path: "~/Project/example clips/主持会议.mp4" },
+      { slide: 17, path: "~/第 2 段.mp4", audio: true },
+    ]);
+    const parsed = parseSkill(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(skillForSync(parsed.skill).body).not.toContain(line);
+    expect(skillForSync(parsed.skill).body).toContain("请继续讲解。");
+  });
+
   it("fails closed when a skill names multiple decks or the same slide is declared twice", () => {
     expect(deckVideos(deck, [skill(directive), skill("PPT 视频：16 /alternate.mp4")])).toEqual([]);
     expect(deckVideos(deck, [withDeckPath(skill(directive), "/second/demo.pptx")])).toEqual([]);

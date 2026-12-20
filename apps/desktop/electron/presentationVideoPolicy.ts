@@ -1,6 +1,7 @@
 export interface PresentationVideoDirective {
   slide: number;
   path: string;
+  audio?: true;
 }
 
 /** Local paths written literally in SKILL.md. In particular, UNC and URL input is outside this format. */
@@ -28,10 +29,12 @@ export function presentationVideoDirectives(body: string): PresentationVideoDire
       continue;
     }
     if (fence) continue;
-    const match = /^PPT 视频[：:][ \t]*([1-9][0-9]{0,2})[ \t]+(.+)$/.exec(line);
-    const file = match?.[2]?.trim().normalize("NFC");
+    const match = /^PPT 视频[：:][ \t]*([1-9][0-9]{0,2})[ \t]+(?:(有声)[ \t]+)?(.+)$/.exec(line);
+    const file = match?.[3]?.trim().normalize("NFC");
     const slide = Number(match?.[1]);
-    if (file && slide <= 300 && isPresentationVideoPath(file)) videos.push({ slide, path: file });
+    if (file && slide <= 300 && isPresentationVideoPath(file)) {
+      videos.push({ slide, path: file, ...(match?.[2] ? { audio: true as const } : {}) });
+    }
   }
   return videos;
 }

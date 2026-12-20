@@ -1770,6 +1770,15 @@ button:disabled {
 .presentation-clip.visible {
   visibility: visible;
 }
+.presentation-clip-play {
+  position: absolute;
+  bottom: 16px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: #0866c4;
+  color: #fff;
+  font-weight: 600;
+}
 .slide-placeholder,
 .slide-note {
   display: inline-flex;

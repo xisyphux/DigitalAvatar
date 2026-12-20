@@ -21,8 +21,11 @@ function skill(directives: string, enabled = true): SkillFile[] {
 describe("local PPT video", () => {
   it("accepts one explicit local file with spaces and skips Markdown examples and URLs", () => {
     const body = ["<!--", "PPT 视频：1 /tmp/hidden.mp4", "-->", "```md", "PPT 视频：2 /tmp/example.mp4", "```",
-      "PPT 视频: 16 ~/演示 1.mp4", "PPT 视频：17 https://example.com/a.mp4"].join("\n");
-    expect(presentationVideoDirectives(body)).toEqual([{ slide: 16, path: "~/演示 1.mp4" }]);
+      "PPT 视频: 16 ~/演示 1.mp4", "PPT 视频：17 有声 https://example.com/a.mp4",
+      "PPT 视频：18 有声 ~/演示 2.mp4"].join("\n");
+    expect(presentationVideoDirectives(body)).toEqual([
+      { slide: 16, path: "~/演示 1.mp4" }, { slide: 18, path: "~/演示 2.mp4", audio: true },
+    ]);
   });
 
   it("reads only the explicitly enabled, validated file and revokes the opaque URL on close", async () => {
@@ -35,7 +38,7 @@ describe("local PPT video", () => {
     windows.push({ videos, owner: 1 });
     await expect(videos.open(1, file, async () => skill(`PPT 视频：16 ${file}`, false))).rejects.toThrow();
     await expect(videos.open(1, file, async () => skill(`\`\`\`md\nPPT 视频：16 ${file}\n\`\`\``))).rejects.toThrow();
-    const url = await videos.open(1, file, async () => skill(`PPT 视频：16 ${file}`));
+    const url = await videos.open(1, file, async () => skill(`PPT 视频：16 有声 ${file}`));
     expect(url).toMatch(/^app:\/\/desktop\/_presentation-video\/[0-9a-f-]{36}$/);
     const response = videos.serve(new Request(url, { headers: { Range: "bytes=12-" } }));
     expect(response.status).toBe(206);
