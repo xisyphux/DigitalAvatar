@@ -38,14 +38,6 @@ export type PresentationReadResult =
 
 export type PresentationWebsiteSite = "akool-live-camera";
 
-/** Native stage rectangle in device-independent pixels relative to the window's content. */
-export interface PresentationWebsiteBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 /** Public text from one visible section of an allowlisted presentation site. */
 export interface PresentationWebsiteSection {
   title: string;
@@ -57,8 +49,8 @@ export interface DesktopPresentationApi {
   read(path: string, maxBytes: number): Promise<PresentationReadResult>;
   /** Absolute path of a file picked with `<input type="file">` (Electron `webUtils`). */
   pathForFile(file: File): string;
-  /** Shows an allowlisted site in the stage. `null` closes it. Resolves true only when visible. */
-  showWebsite(site: PresentationWebsiteSite | null, bounds?: PresentationWebsiteBounds): Promise<boolean>;
+  /** Shows an allowlisted site in a dedicated Chrome window. `null` closes it. */
+  showWebsite(site: PresentationWebsiteSite | null): Promise<boolean>;
   /** Reads a bounded outline from the currently displayed page. */
   websiteSections(site: PresentationWebsiteSite): Promise<PresentationWebsiteSection[]>;
   /** Scrolls to the section at the same index in the captured outline. */

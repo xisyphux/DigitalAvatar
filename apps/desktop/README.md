@@ -77,12 +77,12 @@ DigitalAvatar 的 Windows/macOS 桌面客户端：Electron 45 外壳 + Vite/Reac
 #### AKOOL Live Camera 官网演示
 
 1. 在桌面版导入 [AKOOL 示例技能](examples/present-akool-live-camera/SKILL.md)，或在现有 PPT 技能正文中添加一行 `PPT 网页：4 akool-live-camera 自动讲解`。将示例中空白的「PPT 文件位置」填为自己的本机 .pptx 完整路径。按示例讲解第 3–5 页时，请选用至少五页的演示稿。
-2. 启用技能并开始会话，说「请用 AKOOL 官网 Skill 依次讲解第 3、4、5 页」，或说「只打开并自动浏览 AKOOL 官网」。进入第 4 页时，左侧加载 [AKOOL Live Camera 官网](https://main.akool.com/live-camera)，右侧保留数字人、语音与字幕。讲解到每个功能时网页会自动滚动到对应区域，播完后关闭网页。讲解范围包含第 5 页时自动翻到第 5 页。
-3. 暂停、结束或跳离网页页时恢复 PPT。官网打开或读取失败时，改用幻灯片正文和备注继续讲解。
+2. 确认桌面端所在的电脑已安装 Google Chrome。启用技能并开始会话，说「请用 AKOOL 官网 Skill 依次讲解第 3、4、5 页」，或说「只打开并自动浏览 AKOOL 官网」。进入第 4 页时，桌面端在专用 Chrome 窗口打开 [AKOOL Live Camera 官网](https://main.akool.com/live-camera)，数字人继续播报。讲到各功能时，网页自动滚动并高亮对应区域。播完后关闭演示窗口，将 DigitalAvatar 切回前台，并继续讲解范围内的下一页。
+3. 暂停、结束或跳离网页页时恢复 PPT。缺少 Chrome、官网打开失败或读取失败时，改用幻灯片正文和备注继续讲解。
 
-桌面端固定请求 AKOOL 的英文产品页，确保系统语言为中文时也能识别官网功能标题。数字人的讲解语言由会话决定。
+演示窗口用独立的临时 Chrome 配置，固定请求 AKOOL 的英文产品页。数字人的讲解语言由会话决定。Chrome 安装在非常规路径时，可在启动桌面端前设置 `DA_PRESENTATION_CHROME_PATH` 为 Chrome 可执行文件的绝对路径。在 Webex 中共享显示两个窗口的屏幕，让观众看到 PPT 与 Chrome 的切换。
 
-复用时可导入 [网页自动浏览 Skill 模板](examples/browse-website/SKILL.md)，填入本机 PPT 完整路径和 `PPT 网页：<页码> <站点 ID> 自动讲解`。页码从 1 开始。当前登记的站点 ID 为 `akool-live-camera`。桌面端从独立浏览视图读取官网中的公开产品段落，向编排器发送少量纯文本。网页自动讲解需要支持协议 1.7 的桌面客户端和编排器。简式指令 `PPT 网页：4 akool-live-camera` 只展示网页，讲稿来自幻灯片正文和备注。远端观众可通过会议客户端共享讲解窗口观看。
+复用时可导入 [网页自动浏览 Skill 模板](examples/browse-website/SKILL.md)，填入本机 PPT 完整路径和 `PPT 网页：<页码> <站点 ID> 自动讲解`。页码从 1 开始。当前登记的站点 ID 为 `akool-live-camera`。桌面端从专用 Chrome 窗口读取公开产品段落，向编排器发送少量纯文本。网页自动讲解需要支持协议 1.7 的桌面客户端和编排器。简式指令 `PPT 网页：4 akool-live-camera` 只展示网页，讲稿来自幻灯片正文和备注。
 
 #### PPT 本地 MP4 插播
 

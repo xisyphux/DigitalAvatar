@@ -100,7 +100,7 @@ export function presentationOnStage(view: PresentationView | null): boolean {
   return view.deckId !== null && view.status !== "idle" && view.status !== "error";
 }
 
-/** A native website view can replace the fallback picture only during its designated slide. */
+/** A website can open only during its designated slide. */
 export function websiteOnStage(
   view: PresentationView | null,
   website: DeckWebsite | null,

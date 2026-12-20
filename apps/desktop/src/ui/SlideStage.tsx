@@ -30,8 +30,8 @@ interface Props {
 }
 
 const WEBSITE_STATUS = {
-  loading: "正在打开 AKOOL…",
-  live: "AKOOL 网页演示",
+  loading: "正在用 Chrome 打开 AKOOL…",
+  live: "正在 Chrome 中演示 AKOOL",
   fallback: "AKOOL 暂不可用，显示幻灯片",
 };
 
@@ -105,8 +105,7 @@ export function SlideStage({ view, loadImage, onControl, website, websiteApi, on
   const presenting = view.status === "presenting";
   const started = view.plan.length > 0 && view.currentSlide !== null;
   const waitingForImages = view.images === "pending";
-  const frame = useRef<HTMLDivElement | null>(null);
-  const { status: websiteStatus, scrolledSection } = useWebsiteStage(frame, website?.site ?? null,
+  const { status: websiteStatus, scrolledSection } = useWebsiteStage(website?.site ?? null,
     `${view.deckId}:${slide}:${website?.cue?.id ?? ""}`, websiteApi, website?.cue, onWebsiteContent, onWebsitePosition);
 
   return (
@@ -120,7 +119,7 @@ export function SlideStage({ view, loadImage, onControl, website, websiteApi, on
         )}
       </header>
 
-      <div className="slide-frame" ref={frame}>
+      <div className="slide-frame">
         {view.status === "loading" && (
           <div className="slide-placeholder"><LoaderCircle className="spin" size={28} /> {view.message || "正在打开 PPT…"}</div>
         )}

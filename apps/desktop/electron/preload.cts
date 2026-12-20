@@ -17,8 +17,8 @@ const api: DesktopApi = {
     read: (path: string, maxBytes: number) =>
       electron.ipcRenderer.invoke("da:presentation:read", path, maxBytes) as Promise<PresentationReadResult>,
     pathForFile: (file: File) => electron.webUtils.getPathForFile(file),
-    showWebsite: (site, bounds) =>
-      electron.ipcRenderer.invoke("da:presentation:show-website", site, bounds) as Promise<boolean>,
+    showWebsite: (site) =>
+      electron.ipcRenderer.invoke("da:presentation:show-website", site) as Promise<boolean>,
     websiteSections: (site) =>
       electron.ipcRenderer.invoke("da:presentation:website-sections", site) as Promise<PresentationWebsiteSection[]>,
     scrollWebsite: (site, index) =>

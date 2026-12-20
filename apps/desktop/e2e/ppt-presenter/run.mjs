@@ -2,18 +2,17 @@
 // avatar audio, a mid-talk question, "continue", a "next" button press and "stop". Results → $DA_E2E_OUTPUT.
 // DA_E2E_REQUEST types that request instead of pressing the button; DA_E2E_SCENARIO=timed then lets the talk run to
 // its end (e.g. DA_E2E_REQUEST="请用5分钟介绍这个PPT" to measure the time budget).
-// DA_E2E_SCENARIO=webpage verifies a live AKOOL page on slide 4. webpage-fallback simulates a DNS failure.
-// DA_E2E_SCENARIO=webpage-through verifies the AKOOL example scrolls with narration on slide 4 and returns to PPT.
+// DA_E2E_SCENARIO=webpage verifies the AKOOL Chrome window on slide 4. webpage-fallback simulates a DNS failure.
+// DA_E2E_SCENARIO=webpage-through verifies Chrome scrolls with narration on slide 4 and returns to PPT.
 // DA_E2E_SCENARIO=video-through uses two local MP4s and checks that slides 1–3 advance after playback.
 import { app, BrowserWindow } from "electron";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { isPresentationVideoPath } from "../../dist-electron/presentationVideoPolicy.js";
-
-// The built app's main process (npm run build -w apps/desktop) opens the window this script drives.
-import "../../dist-electron/main.js";
 
 const output = process.env.DA_E2E_OUTPUT;
 const deck = process.env.DA_E2E_DECK;
@@ -26,13 +25,15 @@ const videoSlides = [1, 2];
 const returnSlide = 3;
 const checkWebpage = uninterruptedWebsite || scenario === "webpage" || scenario === "webpage-fallback";
 const simulateOfflineWebsite = scenario === "webpage-fallback";
+const checkWindowFocus = Boolean(process.env.DA_E2E_WINDOW_MANAGER);
 const request = process.env.DA_E2E_REQUEST ??
   (uninterruptedVideo ? "请依次讲解这份 PPT 的第 1、2、3 页，只讲这三页。每页简要说明。" :
     uninterruptedWebsite ? "请按 AKOOL Live Camera 官网演示技能，依次讲解这份 PPT 的第 3、4、5 页，只讲这三页。" :
     checkWebpage ? "请用PPT讲解技能，按顺序只讲这份PPT的第3、4、5页，从第3页开始。" : undefined);
-if (simulateOfflineWebsite) {
-  app.commandLine.appendSwitch("host-resolver-rules", "MAP main.akool.com ~NOTFOUND");
-}
+const chrome = checkWebpage ? observeDemoChrome() : null;
+// Start the built app after installing the probe. The observer only runs in this test process.
+await import("../../dist-electron/main.js");
+
 const SKILL = `---
 name: present-ppt
 description: 当用户要求讲解、介绍或汇报 PPT 时使用
@@ -42,6 +43,81 @@ description: 当用户要求讲解、介绍或汇报 PPT 时使用
 PPT 文件位置：${deck}
 ${checkWebpage ? "PPT 网页：4 akool-live-camera\n" : ""}
 `;
+
+function observePackets(visit) {
+  const decoder = new StringDecoder("utf8");
+  let tail = "";
+  return (chunk) => {
+    const packets = (tail + decoder.write(Buffer.from(chunk))).split("\0");
+    tail = packets.pop();
+    for (const packet of packets) visit(JSON.parse(packet));
+  };
+}
+
+function observeDemoChrome() {
+  const spawn = childProcess.spawn;
+  const alive = new Set();
+  let current;
+  let nextId = 2_000_000_000;
+  childProcess.spawn = function (executable, args, options) {
+    if (!Array.isArray(args) || !args.includes("--remote-debugging-pipe") ||
+        !args.some((arg) => arg.startsWith("--user-data-dir=") && arg.includes("da-presentation-chrome-"))) {
+      return Reflect.apply(spawn, this, arguments);
+    }
+    const chromeArgs = simulateOfflineWebsite ? ["--host-resolver-rules=MAP main.akool.com ~NOTFOUND", ...args] : args;
+    const child = spawn(executable, chromeArgs, options);
+    const writer = child.stdio[3];
+    const reader = child.stdio[4];
+    if (!writer || !reader) throw Error("The demo Chrome has no DevTools pipe");
+    const probe = { child, write: writer.write.bind(writer), pending: new Map() };
+    current = probe;
+    alive.add(probe);
+    const outbound = observePackets(({ method, params, sessionId }) => {
+      if (method === "Target.attachToTarget") probe.targetId = params.targetId;
+      if (method === "Page.navigate") probe.sessionId = sessionId;
+      if (method === "Overlay.highlightNode") probe.highlightedCard = params.backendNodeId;
+    });
+    writer.write = function (chunk) {
+      outbound(chunk);
+      return probe.write(...arguments);
+    };
+    reader.on("data", observePackets(({ id, error, result }) => {
+      probe.pending.get(id)?.(error ? Error(error.message) : null, result);
+    }));
+    const ended = () => {
+      alive.delete(probe);
+      for (const settle of probe.pending.values()) settle(Error("Demo Chrome exited"));
+    };
+    child.once("exit", ended);
+    child.once("error", ended);
+    return child;
+  };
+  syncBuiltinESMExports();
+  return {
+    live: () => alive.size > 0,
+    launched: () => Boolean(current?.child.pid),
+    target: () => alive.has(current) && current.sessionId ? current : null,
+    command(method, params = {}, browser = false) {
+      const probe = this.target();
+      if (!probe) throw Error("The demo Chrome target is closed");
+      const id = nextId++;
+      const sessionId = browser ? undefined : probe.sessionId;
+      return new Promise((resolve, reject) => {
+        const settle = (error, result) => {
+          clearTimeout(timer);
+          probe.pending.delete(id);
+          if (error) reject(error);
+          else resolve(result);
+        };
+        const timer = setTimeout(() => settle(Error(`Chrome observation timed out for ${method}`)), 5000);
+        probe.pending.set(id, settle);
+        probe.write(JSON.stringify({ id, method, params, sessionId }) + "\0", (error) => {
+          if (error) settle(error);
+        });
+      });
+    },
+  };
+}
 
 async function localVideoPath(variable) {
   const value = process.env[variable];
@@ -101,7 +177,7 @@ async function main() {
   const win = await poll("window", () => BrowserWindow.getAllWindows()[0]);
   win.setSize(1440, 900);
   const wc = win.webContents;
-  wc.setBackgroundThrottling(false);
+  if (!checkWebpage) wc.setBackgroundThrottling(false);
   const call = (fn, ...args) => wc.executeJavaScript("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")", true);
   const exists = (q) => call((s) => !!document.querySelector(s), q);
   const click = (q) => call((s) => {
@@ -137,61 +213,71 @@ async function main() {
       websiteSection: section == null ? null : Number(section),
     };
   });
-  const visibleWebsite = () => win.contentView.children.find((child) => {
-    if (!child.webContents || child.webContents === wc || child.webContents.isDestroyed() || !child.getVisible()) {
-      return false;
-    }
-    const bounds = child.getBounds();
-    return bounds.width > 0 && bounds.height > 0;
-  });
   const liveWebsite = async () => {
     const current = await view();
-    if (!current.counter?.startsWith("第 4 /") || current.website !== "live") return null;
-    const child = visibleWebsite();
-    if (!child) return null;
-    const url = new URL(child.webContents.mainFrame.url);
-    const title = child.webContents.getTitle();
+    const target = chrome.target();
+    if (!current.counter?.startsWith("第 4 /") || current.website !== "live" || !target ||
+        (checkWindowFocus && win.isFocused())) return null;
+    const { targetInfo } = await chrome.command("Target.getTargetInfo", { targetId: target.targetId }, true);
+    const { bounds } = await chrome.command("Browser.getWindowForTarget", { targetId: target.targetId }, true);
+    const { title } = targetInfo;
+    const url = new URL(targetInfo.url);
     if (url.origin !== "https://main.akool.com" || !/^\/live-camera\/?$/.test(url.pathname) || !/\bAkool\b/i.test(title)) {
-      throw Error("Native view did not load the official AKOOL Live Camera page");
+      throw Error("Chrome did not load the official AKOOL Live Camera page");
     }
-    const bounds = child.getBounds();
-    const frame = await call(() => document.querySelector(".slide-frame")?.getBoundingClientRect().toJSON());
-    if (!frame || bounds.x < frame.left - 1 || bounds.y < frame.top - 1 ||
-        bounds.x + bounds.width > frame.right + 1 || bounds.y + bounds.height > frame.bottom + 1) {
-      throw Error("The official AKOOL page is outside the PPT slide frame");
+    if (bounds.windowState === "minimized" || !(bounds.width > 0) || !(bounds.height > 0)) {
+      throw Error("The official AKOOL page is outside a visible Chrome window");
     }
-    return { child, url: url.href, title, bounds };
+    return { url: url.href, title, bounds, chromePid: target.child.pid };
+  };
+  const browserScreenshot = async (name) => {
+    const { data } = await chrome.command("Page.captureScreenshot", { format: "png" });
+    await writeFile(join(output, name), Buffer.from(data, "base64"));
   };
   const recordLiveWebsite = async (name, screenshot) => {
-    const { child, url, title, bounds } = await poll(name, liveWebsite, 30000);
+    const info = await poll(name, liveWebsite, 30000);
     const visibleSince = await now();
-    await writeFile(join(output, screenshot), (await child.webContents.capturePage()).toPNG());
-    await step(name, { ...await view(), url, title, bounds });
+    const { product: browserProduct } = await chrome.command("Browser.getVersion", {}, true);
+    if (!/^Chrome\//.test(browserProduct)) throw Error("The demo is not running in Chrome");
+    await browserScreenshot(screenshot);
+    await step(name, { ...await view(), ...info, browserProduct });
     return visibleSince;
   };
-  const recordWebsiteSection = async (index, section, previousY) => {
-    const { child, start } = await poll(`browser scroll completed for ${section}`, async () => {
+  const recordWebsiteSection = async (index, section, previous) => {
+    const start = await poll(`browser scroll completed for ${section}`, async () => {
       const current = await view();
-      if (current.websiteSection !== index) return null;
-      const live = await liveWebsite();
-      return live ? { child: live.child, start: Math.round(await now()) } : null;
+      return current.websiteSection === index && await liveWebsite() ? Math.round(await now()) : null;
     }, 120000);
-    // The native scroll IPC detaches after completion. Read the actual page offset through CDP.
-    const browser = child.webContents.debugger;
-    browser.attach("1.3");
-    let scrollY;
+    const backendNodeId = chrome.target()?.highlightedCard;
+    if (!backendNodeId || previous?.backendNodeId === backendNodeId) throw Error(`No distinct Chrome card for ${section}`);
+    const { object: { objectId } } = await chrome.command("DOM.resolveNode", { backendNodeId });
+    let location;
     try {
-      const { cssLayoutViewport } = await browser.sendCommand("Page.getLayoutMetrics");
-      scrollY = cssLayoutViewport.pageY;
+      const { result } = await chrome.command("Runtime.callFunctionOn", {
+        objectId, returnByValue: true, functionDeclaration: `function () {
+          const heading = this.querySelector("h1,h2,h3,h4,h5,h6");
+          if (!heading) return null;
+          const { top, bottom } = heading.getBoundingClientRect();
+          return { title: heading.textContent.trim(), top, bottom, viewport: innerHeight, scrollY };
+        }`,
+      });
+      location = result.value;
     } finally {
-      if (browser.isAttached()) browser.detach();
+      await chrome.command("Runtime.releaseObject", { objectId }).catch(() => {});
     }
-    if (!Number.isFinite(scrollY) || scrollY <= previousY) {
-      throw Error(`Section ${section} did not advance the native page scroll (previous ${previousY}, current ${scrollY})`);
+    if (!location || location.title !== section || location.top < 0 || location.bottom > location.viewport ||
+        !Number.isFinite(location.scrollY) || location.scrollY <= 0) {
+      throw Error(`Chrome did not scroll ${section} into view`);
+    }
+    const { scrollY } = location;
+    const documentTop = location.top + scrollY;
+    // Two neighboring cards can share a row on a wide Chrome window.
+    if (previous && documentTop > previous.documentTop + 3 && scrollY <= previous.scrollY) {
+      throw Error(`Chrome did not advance when scrolling to ${section}`);
     }
     const screenshot = `04-website-section-${index}.png`;
-    await writeFile(join(output, screenshot), (await child.webContents.capturePage()).toPNG());
-    const entry = { index, section, start, scrollY, screenshot };
+    await browserScreenshot(screenshot);
+    const entry = { index, section, start, scrollY, documentTop, backendNodeId, screenshot };
     await step(`scrolled to ${section}`, { ...await view(), ...entry });
     return entry;
   };
@@ -386,7 +472,7 @@ async function main() {
       await step("finished the talk on slide 3", finalSlide);
     } else if (checkWebpage) {
       stage = "website-off-slide";
-      if ((await view()).website || visibleWebsite()) throw Error("The website is already showing before its slide");
+      if ((await view()).website || chrome.live()) throw Error("The website is already showing before its slide");
 
       stage = "website-slide";
       await poll("automatic transition to slide 4", async () => (await view()).counter?.startsWith("第 4 /"), 120000);
@@ -395,8 +481,9 @@ async function main() {
         await poll("website failure falls back to PPT", async () => {
           const current = await view();
           return current.counter?.startsWith("第 4 /") && current.website === "fallback" &&
-            current.image && !visibleWebsite();
+            current.image && !chrome.live();
         }, 30000);
+        if (!chrome.launched()) throw Error("Google Chrome was not available for the DNS failure test");
         await step("website failure falls back to PPT", await view());
         await shot("04-website-fallback.png");
       } else {
@@ -410,7 +497,7 @@ async function main() {
         await poll("pause restores slide 4", async () => {
           const current = await view();
           return current.counter?.startsWith("第 4 /") && current.status === "已暂停" &&
-            current.image && !current.website && !visibleWebsite();
+            current.image && !current.website && !chrome.live();
         });
         await step("paused with PPT on slide 4", await view());
         await shot("05-website-paused.png");
@@ -423,14 +510,15 @@ async function main() {
         results.websiteSections = [];
         for (const [index, section] of akoolSections.entries()) {
           stage = `website-section-${index}`;
-          results.websiteSections.push(await recordWebsiteSection(index, section, results.websiteSections.at(-1)?.scrollY ?? 0));
+          results.websiteSections.push(await recordWebsiteSection(index, section, results.websiteSections.at(-1)));
         }
       }
 
       stage = "website-return";
       await poll("automatic return to PPT on slide 5", async () => {
         const current = await view();
-        return current.counter?.startsWith("第 5 /") && current.image && !current.website && !visibleWebsite();
+        return current.counter?.startsWith("第 5 /") && current.image && !current.website &&
+          !chrome.live() && (!checkWindowFocus || win.isFocused());
       }, 120000);
       const returnedAt = await now();
       const heardNarration = audibleTime(await audioTimeline(), narrationSince, returnedAt) >= 300;
@@ -453,7 +541,7 @@ async function main() {
           if (cue.audioMs < 300) throw Error(`No audible narration while the website displayed ${cue.section}`);
         }
         const finalSlide = await view();
-        if (!finalSlide.counter?.startsWith("第 5 /") || !finalSlide.image || finalSlide.website || visibleWebsite()) {
+        if (!finalSlide.counter?.startsWith("第 5 /") || !finalSlide.image || finalSlide.website || chrome.live()) {
           throw Error("The finished presentation did not keep PPT slide 5 visible");
         }
         await step("finished PPT on slide 5", finalSlide);

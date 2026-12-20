@@ -1,13 +1,14 @@
-import { once } from "node:events";
-import { session, WebContentsView, type BrowserWindow, type Rectangle, type Session, type WebContents } from "electron";
-import type { PresentationWebsiteBounds, PresentationWebsiteSection, PresentationWebsiteSite } from "./api.js";
+import { app, type BrowserWindow } from "electron";
+import type { PresentationWebsiteSection, PresentationWebsiteSite } from "./api.js";
+import { openPresentationChrome, type PresentationChrome } from "./presentationChrome.js";
 
 const SITE: PresentationWebsiteSite = "akool-live-camera";
 const PAGE_URL = "https://main.akool.com/live-camera";
 const PAGE_ORIGIN = "https://main.akool.com";
-const LOAD_TIMEOUT_MS = 12_000;
-const DOM_TIMEOUT_MS = 2_000;
-const STATIC_TYPES = new Set(["stylesheet", "image", "font", "media"]);
+const LOAD_TIMEOUT_MS = 10_500;
+const CONTENT_SECURITY_POLICY = "sandbox allow-scripts allow-same-origin; frame-src 'none'; worker-src 'none'; connect-src 'none'";
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const STATIC_TYPES = new Set(["Stylesheet", "Image", "Font", "Media"]);
 const PRODUCT_HEADINGS = new Set(["streaming avatar", "real-time translation", "live face swap"]);
 const NON_EDITORIAL_TAGS = new Set(["A", "ASIDE", "BUTTON", "FOOTER", "FORM", "HEADER", "NAV", "NOSCRIPT", "SCRIPT", "STYLE"]);
 
@@ -24,31 +25,16 @@ export function isPresentationPage(value: string): boolean {
 
 export function isPresentationRequest(value: string, method: string, resourceType: string): boolean {
   if (method !== "GET" && method !== "HEAD") return false;
-  if (resourceType === "mainFrame") return isPresentationPage(value);
-  if (!STATIC_TYPES.has(resourceType)) return false;
+  if (resourceType === "Document") return isPresentationPage(value);
   const url = parseHttpsUrl(value);
   if (!url) return false;
-  return (url.origin === PAGE_ORIGIN && resourceType === "image" && url.pathname === "/favicon.ico") ||
-    (url.origin === "https://static.website-files.org" && url.pathname.startsWith("/assets/")) ||
-    (url.origin === "https://ddenxr7gdwm90.cloudfront.net" && url.pathname.startsWith("/b/prod/_next/static/"));
-}
-
-function finiteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-export function fitWebsiteBounds(value: unknown, viewport: Pick<Rectangle, "width" | "height">): Rectangle | null {
-  if (!value || typeof value !== "object") return null;
-  const { x, y, width, height } = value as Record<keyof PresentationWebsiteBounds, unknown>;
-  if (!finiteNumber(x) || !finiteNumber(y) || !finiteNumber(width) || !finiteNumber(height) || width <= 0 || height <= 0) {
-    return null;
+  if (url.origin === "https://ddenxr7gdwm90.cloudfront.net" && url.pathname.startsWith("/b/prod/_next/static/")) {
+    return STATIC_TYPES.has(resourceType) || resourceType === "Script";
   }
-  const left = Math.max(0, Math.ceil(x));
-  const top = Math.max(0, Math.ceil(y));
-  const right = Math.min(viewport.width, Math.floor(x + width));
-  const bottom = Math.min(viewport.height, Math.floor(y + height));
-  if (right <= left || bottom <= top) return null;
-  return { x: left, y: top, width: right - left, height: bottom - top };
+  return STATIC_TYPES.has(resourceType) && (
+    (url.origin === PAGE_ORIGIN && resourceType === "Image" && url.pathname === "/favicon.ico") ||
+    (url.origin === "https://static.website-files.org" && url.pathname.startsWith("/assets/"))
+  );
 }
 
 /** The browser's flattened layout snapshot. Strings and node indices are table references. */
@@ -63,6 +49,7 @@ interface DomSnapshot {
 
 interface WebsiteAnchor extends PresentationWebsiteSection {
   backendNodeId: number;
+  cardNodeId: number;
 }
 
 function compactText(value: string): string {
@@ -107,233 +94,299 @@ function readProductSections(snapshot: DomSnapshot): WebsiteAnchor[] {
     if (!copy.startsWith("Core Functionality:") || backendNodeId === undefined) continue;
     const text = copy.slice("Core Functionality:".length).trim();
     if (!text) continue;
-    sections.push({ title, text: Array.from(text).slice(0, 1000).join(""), backendNodeId });
+    sections.push({
+      title, text: Array.from(text).slice(0, 1000).join(""), backendNodeId,
+      cardNodeId: nodes.backendNodeId[parent(index)] ?? backendNodeId,
+    });
     found.add(key);
     if (sections.length === PRODUCT_HEADINGS.size) break;
   }
   return sections;
 }
 
-/** Uses only fixed Chromium DOM commands. Remote scripts stay disabled and no JavaScript is evaluated. */
-async function withWebsiteDom<T>(contents: WebContents, run: () => Promise<T>): Promise<T | null> {
-  if (contents.isDestroyed() || contents.debugger.isAttached()) return null;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  let attached = false;
-  try {
-    contents.debugger.attach("1.3");
-    attached = true;
-    return await Promise.race([
-      run(),
-      new Promise<null>((resolve) => { timeout = setTimeout(() => resolve(null), DOM_TIMEOUT_MS); }),
-    ]);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
-    if (attached && !contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
-  }
-}
-
-let websiteSession: Session | undefined;
-
-function getWebsiteSession(): Session {
-  if (websiteSession) return websiteSession;
-  // This partition is in-memory and never shares the desktop app's session or preload.
-  const isolated = session.fromPartition("da-presentation-website", { cache: false });
-  isolated.setPermissionCheckHandler(() => false);
-  isolated.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
-  isolated.setDevicePermissionHandler(() => false);
-  isolated.setDisplayMediaRequestHandler((_request, reply) => reply(null));
-  isolated.on("will-download", (event) => event.preventDefault());
-  isolated.webRequest.onBeforeRequest(({ url, method, resourceType }, reply) => {
-    reply({ cancel: !isPresentationRequest(url, method, resourceType) });
-  });
-  isolated.webRequest.onBeforeSendHeaders(({ url, resourceType, requestHeaders }, reply) => {
-    // AKOOL redirects other locales, while the allowlist and section titles use its English page.
-    const englishPage = resourceType === "mainFrame" && isPresentationPage(url);
-    const publicHeaders = Object.fromEntries(Object.entries(requestHeaders).filter(([name]) => {
-      const header = name.toLowerCase();
-      return !["authorization", "cookie", "referer"].includes(header) && !(englishPage && header === "accept-language");
-    }));
-    if (englishPage) publicHeaders["Accept-Language"] = "en-US,en;q=0.9";
-    reply({ requestHeaders: publicHeaders });
-  });
-  websiteSession = isolated;
-  return isolated;
-}
-
 interface OpenWebsite {
-  view: WebContentsView;
-  requestedBounds: unknown;
   cancel: AbortController;
-  committed: boolean;
-  attached: boolean;
   result: Promise<boolean>;
+  chrome?: PresentationChrome;
+  sessionId?: string;
+  frameId?: string;
+  stopEvents?: () => void;
+  ready: boolean;
   sections?: Promise<WebsiteAnchor[]>;
+}
+
+interface ChromeTarget {
+  targetId: string;
+  type: string;
+  url: string;
+}
+
+interface PausedRequest {
+  requestId: string;
+  frameId: string;
+  resourceType: string;
+  request: { url: string; method: string; headers: Record<string, string> };
+  responseStatusCode?: number;
+  responseErrorReason?: string;
+  responseHeaders?: { name: string; value: string }[];
+}
+
+async function applyDocumentPolicy(chrome: PresentationChrome, sessionId: string, event: PausedRequest): Promise<void> {
+  const { requestId, responseStatusCode, responseHeaders } = event;
+  if (responseStatusCode !== 200) {
+    const location = responseHeaders?.find(({ name }) => name.toLowerCase() === "location");
+    const destination = location && URL.parse(location.value, event.request.url);
+    if (!REDIRECT_STATUSES.has(responseStatusCode ?? 0) || !destination || !isPresentationPage(destination.href)) {
+      throw new Error("Chrome document response is not allowed");
+    }
+    await chrome.send("Fetch.continueResponse", { requestId }, sessionId);
+    return;
+  }
+  if (!responseHeaders) throw new Error("Chrome document response is missing headers");
+  const { body, base64Encoded } = await chrome.send<{ body: string; base64Encoded: boolean }>(
+    "Fetch.getResponseBody", { requestId }, sessionId,
+  );
+  // Supplying the decoded body makes Chrome parse the appended policy as a new response.
+  // Reusing the original response body only updates the visible header list in DevTools.
+  const originalHeaders = responseHeaders.filter(({ name }) =>
+    !["content-encoding", "content-length", "transfer-encoding"].includes(name.toLowerCase()),
+  );
+  await chrome.send("Fetch.fulfillRequest", {
+    requestId,
+    responseCode: responseStatusCode,
+    responseHeaders: [...originalHeaders, { name: "Content-Security-Policy", value: CONTENT_SECURITY_POLICY }],
+    body: base64Encoded ? body : Buffer.from(body, "utf8").toString("base64"),
+  }, sessionId);
+}
+
+function respondToRequest(chrome: PresentationChrome, sessionId: string, frameId: string, event: PausedRequest): void {
+  const { requestId, request, resourceType } = event;
+  const blockRequest = () => chrome.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, sessionId)
+    .catch(() => {});
+  if (!isPresentationRequest(request.url, request.method, resourceType) ||
+      (resourceType === "Document" && event.frameId !== frameId)) {
+    void blockRequest();
+    return;
+  }
+  if (event.responseStatusCode !== undefined || event.responseErrorReason !== undefined) {
+    void applyDocumentPolicy(chrome, sessionId, event).catch(blockRequest);
+    return;
+  }
+  const publicHeaders = Object.entries(request.headers).filter(([name]) =>
+    !["authorization", "cookie", "referer", "proxy-authorization"].includes(name.toLowerCase()),
+  );
+  // The three function headings are read from the English page even on a Chinese system.
+  const headers = (resourceType === "Document"
+    ? [...publicHeaders.filter(([name]) => name.toLowerCase() !== "accept-language"), ["Accept-Language", "en-US,en;q=0.9"]]
+    : publicHeaders).map(([name, value]) => ({ name, value }));
+  void chrome.send("Fetch.continueRequest", {
+    requestId, headers, ...(resourceType === "Document" ? { interceptResponse: true } : {}),
+  }, sessionId).catch(() => {});
+}
+
+async function scrollToSection(chrome: PresentationChrome, sessionId: string, frameId: string, section: WebsiteAnchor): Promise<void> {
+  const { executionContextId } = await chrome.send<{ executionContextId: number }>(
+    "Page.createIsolatedWorld", { frameId, worldName: "DigitalAvatar presentation" }, sessionId,
+  );
+  const { object: { objectId } } = await chrome.send<{ object: { objectId: string } }>(
+    "DOM.resolveNode", { backendNodeId: section.backendNodeId, executionContextId }, sessionId,
+  );
+  try {
+    // A heading may already be at the bottom of the viewport. Center it so the following copy is visible.
+    const { result } = await chrome.send<{ result: { value?: boolean } }>("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: `function () {
+        if (!this.isConnected) return false;
+        this.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        return true;
+      }`,
+      returnByValue: true,
+    }, sessionId);
+    if (result.value !== true) throw new Error("Chrome section no longer available");
+  } finally {
+    void chrome.send("Runtime.releaseObject", { objectId }, sessionId).catch(() => {});
+  }
+  // On a wide viewport two cards can share a row. Outline only the card being narrated.
+  void chrome.send("Overlay.highlightNode", {
+    backendNodeId: section.cardNodeId,
+    highlightConfig: {
+      borderColor: { r: 0, g: 120, b: 180, a: 1 },
+      contentColor: { r: 0, g: 120, b: 180, a: 0.12 },
+      showInfo: false,
+    },
+  }, sessionId).catch(() => {});
 }
 
 export function createPresentationWebsite(owner: BrowserWindow) {
   let current: OpenWebsite | null = null;
+  let closing = Promise.resolve();
 
-  function close(): void {
+  function close(restoreFocus: boolean): Promise<void> {
     const page = current;
-    if (!page) return;
+    if (!page) return closing;
     current = null;
+    page.stopEvents?.();
     page.cancel.abort();
-    if (page.attached && !owner.isDestroyed()) owner.contentView.removeChildView(page.view);
-    if (!page.view.webContents.isDestroyed()) page.view.webContents.close({ waitForBeforeUnload: false });
+    closing = (page.chrome
+      ? page.chrome.close()
+      : page.result.then(() => {})).then(() => {
+      if (!restoreFocus || !page.chrome || current || owner.isDestroyed()) return;
+      if (process.platform === "darwin") app.focus({ steal: true });
+      if (owner.isMinimized()) owner.restore();
+      owner.focus();
+    });
+    return closing;
   }
 
-  function updateBounds(): void {
-    if (!current?.attached || owner.isDestroyed()) return;
-    const bounds = fitWebsiteBounds(current.requestedBounds, owner.getContentBounds());
-    if (bounds) current.view.setBounds(bounds);
-    current.view.setVisible(bounds !== null);
+  function activePage(site: unknown) {
+    const page = current;
+    return site === SITE && page?.ready && page.chrome && page.sessionId && page.frameId && !owner.isDestroyed()
+      ? { page, chrome: page.chrome, sessionId: page.sessionId, frameId: page.frameId }
+      : null;
   }
 
-  function activePage(site: unknown): OpenWebsite | null {
-    if (site !== SITE || !current?.attached || !current.committed || owner.isDestroyed() ||
-        !current.view.getVisible()) return null;
-    const { webContents } = current.view;
-    return !webContents.isDestroyed() && isPresentationPage(webContents.getURL()) ? current : null;
-  }
-
-  function captureSections(page: OpenWebsite): Promise<WebsiteAnchor[]> {
-    const contents = page.view.webContents;
-    return page.sections ??= withWebsiteDom(contents, async () => {
-      const snapshot: DomSnapshot = await contents.debugger.sendCommand("DOMSnapshot.captureSnapshot", {
-        computedStyles: ["visibility"],
-      });
-      return readProductSections(snapshot);
-    }).then((sections) => sections ?? []);
-  }
-
-  async function load(page: OpenWebsite): Promise<boolean> {
-    const timeout = setTimeout(() => {
-      if (current === page) close();
-    }, LOAD_TIMEOUT_MS);
+  async function captureSections(chrome: PresentationChrome, sessionId: string): Promise<WebsiteAnchor[]> {
     try {
-      const contents = page.view.webContents;
-      const domReady = once(contents, "dom-ready", { signal: page.cancel.signal });
-      void contents.loadURL(PAGE_URL).catch(() => {
-        if (current === page && !page.attached) close();
-      });
-      // The page is usable once its document is ready. Video metadata and other assets can load later.
-      await domReady;
-      if (current !== page || !page.committed || owner.isDestroyed() || contents.isDestroyed() || !isPresentationPage(contents.getURL())) {
-        return false;
-      }
-      const bounds = fitWebsiteBounds(page.requestedBounds, owner.getContentBounds());
-      if (!bounds) return false;
-      page.view.setBounds(bounds);
-      owner.contentView.addChildView(page.view);
-      page.attached = true;
-      return true;
+      const snapshot = await chrome.send<DomSnapshot>("DOMSnapshot.captureSnapshot", {
+        computedStyles: ["visibility"],
+      }, sessionId);
+      return readProductSections(snapshot);
     } catch {
-      return false;
-    } finally {
-      clearTimeout(timeout);
-      if (current === page && !page.attached) close();
+      return [];
     }
   }
 
-  owner.on("resize", updateBounds);
-  owner.once("closed", close);
-  owner.webContents.on("render-process-gone", close);
+  async function load(page: OpenWebsite, previousClose: Promise<void>): Promise<boolean> {
+    const { signal } = page.cancel;
+    const timer = setTimeout(() => page.cancel.abort(), LOAD_TIMEOUT_MS);
+    let completeDocument = (_ready: boolean) => {};
+    const documentReady = new Promise<boolean>((resolve) => { completeDocument = resolve; });
+    const onAbort = () => completeDocument(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      await previousClose;
+      if (signal.aborted) return false;
+      const chrome = await openPresentationChrome(signal);
+      page.chrome = chrome;
+      if (signal.aborted) {
+        await chrome.close();
+        return false;
+      }
+      const { targetInfos } = await chrome.send<{ targetInfos: ChromeTarget[] }>("Target.getTargets");
+      const target = targetInfos.find(({ type, url }) => type === "page" && url === "about:blank");
+      if (!target) return false;
+      const { targetId } = target;
+      const { sessionId } = await chrome.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      const { frameTree: { frame: { id: frameId } } } = await chrome.send<{ frameTree: { frame: { id: string } } }>(
+        "Page.getFrameTree", {}, sessionId,
+      );
+      page.sessionId = sessionId;
+      page.frameId = frameId;
+      let committed = false;
+      page.stopEvents = chrome.onEvent(({ method, params, sessionId: eventSession }) => {
+        if (current !== page || !params) return;
+        if (method === "Target.targetDestroyed" && params.targetId === targetId) {
+          void close(false);
+          return;
+        }
+        if (method === "Target.targetCreated") {
+          const info = params.targetInfo as ChromeTarget;
+          if (info.type === "page" && info.targetId !== targetId) {
+            void chrome.send("Target.closeTarget", { targetId: info.targetId }).catch(() => {});
+          }
+          return;
+        }
+        if (eventSession !== sessionId) return;
+        if (method === "Fetch.requestPaused") {
+          respondToRequest(chrome, sessionId, frameId, params as unknown as PausedRequest);
+        } else if (method === "Fetch.authRequired") {
+          void chrome.send("Fetch.continueWithAuth", {
+            requestId: params.requestId,
+            authChallengeResponse: { response: "CancelAuth" },
+          }, sessionId).catch(() => {});
+        } else if (method === "Page.javascriptDialogOpening") {
+          void chrome.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => {});
+        } else if (method === "Network.responseReceived" && params.type === "Document" && params.frameId === frameId) {
+          const response = params.response as { url: string; status: number };
+          committed = isPresentationPage(response.url) && response.status === 200;
+          if (!committed) completeDocument(false);
+        } else if (method === "Page.frameNavigated") {
+          const frame = params.frame as { id: string; url: string };
+          if (frame.id === frameId && !isPresentationPage(frame.url)) void close(true);
+        } else if (method === "Page.navigatedWithinDocument" && params.frameId === frameId &&
+                   typeof params.url === "string" && !isPresentationPage(params.url)) {
+          void close(true);
+        } else if (method === "Page.domContentEventFired" && committed) {
+          completeDocument(true);
+        }
+      });
+      await Promise.all([
+        chrome.send("Target.setDiscoverTargets", { discover: true }),
+        chrome.send("Browser.setDownloadBehavior", { behavior: "deny" }),
+        chrome.send("Page.enable", {}, sessionId),
+        chrome.send("DOM.enable", {}, sessionId).then(() => chrome.send("Overlay.enable", {}, sessionId)),
+        chrome.send("Network.enable", {}, sessionId),
+        chrome.send("Network.setBypassServiceWorker", { bypass: true }, sessionId),
+        chrome.send("Fetch.enable", { handleAuthRequests: true }, sessionId),
+      ]);
+      if (signal.aborted) return false;
+      const navigation = await chrome.send<{ errorText?: string }>("Page.navigate", { url: PAGE_URL }, sessionId);
+      if (navigation.errorText || !(await documentReady) || signal.aborted || owner.isDestroyed()) return false;
+      await chrome.send("Page.bringToFront", {}, sessionId);
+      page.ready = current === page && !signal.aborted;
+      return page.ready;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      if (current === page && !page.ready) void close(true);
+    }
+  }
+
+  owner.once("closed", () => void close(false));
+  owner.webContents.on("render-process-gone", () => void close(false));
   owner.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) close();
+    if (isMainFrame && !isSameDocument) void close(false);
   });
 
   return {
     async websiteSections(site: unknown): Promise<PresentationWebsiteSection[]> {
-      const page = activePage(site);
-      if (!page) return [];
-      const sections = await captureSections(page);
-      return activePage(site) === page ? sections.map(({ title, text }) => ({ title, text })) : [];
+      const active = activePage(site);
+      if (!active) return [];
+      const { page, chrome, sessionId } = active;
+      const sections = await (page.sections ??= captureSections(chrome, sessionId));
+      return activePage(site)?.page === page ? sections.map(({ title, text }) => ({ title, text })) : [];
     },
     async scrollWebsite(site: unknown, index: unknown): Promise<boolean> {
-      const page = activePage(site);
-      if (!page || typeof index !== "number" || !Number.isInteger(index) ||
+      const active = activePage(site);
+      if (!active || typeof index !== "number" || !Number.isInteger(index) ||
           index < 0 || index >= PRODUCT_HEADINGS.size) return false;
-      // After overlays or a visibility change the stage may have reopened while the same section is speaking.
-      const section = (await captureSections(page))[index];
-      if (!section || activePage(site) !== page) return false;
-      const contents = page.view.webContents;
-      const scrolled = await withWebsiteDom(contents, async () => {
-        await contents.debugger.sendCommand("DOM.scrollIntoViewIfNeeded", { backendNodeId: section.backendNodeId });
-        return true;
-      });
-      return scrolled === true && activePage(site) === page;
-    },
-    show(site: unknown, bounds: unknown): Promise<boolean> {
-      if (site === null) {
-        close();
-        return Promise.resolve(false);
-      }
-      if (site !== SITE || owner.isDestroyed()) return Promise.resolve(false);
-      if (!fitWebsiteBounds(bounds, owner.getContentBounds())) {
-        close();
-        return Promise.resolve(false);
-      }
-      if (current) {
-        current.requestedBounds = bounds;
-        updateBounds();
-        return current.result;
-      }
-
-      let view: WebContentsView;
+      const { page, chrome, sessionId, frameId } = active;
+      const section = (await (page.sections ??= captureSections(chrome, sessionId)))[index];
+      if (!section || activePage(site)?.page !== page) return false;
       try {
-        view = new WebContentsView({ webPreferences: {
-          session: getWebsiteSession(),
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-          webSecurity: true,
-          javascript: false,
-          devTools: false,
-          disableDialogs: true,
-          autoplayPolicy: "user-gesture-required",
-        } });
+        await scrollToSection(chrome, sessionId, frameId, section);
       } catch {
-        return Promise.resolve(false);
+        // Hydration can replace nodes between the initial read and an individual segment.
+        const refreshed = (await captureSections(chrome, sessionId)).find(({ title }) => title === section.title);
+        if (!refreshed || activePage(site)?.page !== page) return false;
+        try {
+          await scrollToSection(chrome, sessionId, frameId, refreshed);
+        } catch {
+          return false;
+        }
       }
-      const contents = view.webContents;
-      const page: OpenWebsite = {
-        view,
-        requestedBounds: bounds,
-        cancel: new AbortController(),
-        committed: false,
-        attached: false,
-        result: Promise.resolve(false),
-      };
-      current = page;
-      const closeThisPage = () => {
-        if (current === page) close();
-      };
-      const blockNavigation = (event: { isMainFrame: boolean; url: string; preventDefault(): void }) => {
-        if (!event.isMainFrame || !isPresentationPage(event.url)) event.preventDefault();
-      };
-      contents.setAudioMuted(true);
-      contents.setWindowOpenHandler(() => ({ action: "deny" }));
-      contents.on("will-frame-navigate", blockNavigation);
-      contents.on("will-redirect", blockNavigation);
-      contents.on("did-navigate", (_event, url, status) => {
-        page.committed = isPresentationPage(url) && status >= 200 && status < 300;
-        if (!page.committed) closeThisPage();
-      });
-      contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-        if (isMainFrame && !isPresentationPage(url)) closeThisPage();
-      });
-      contents.on("login", (event, _details, _authInfo, reply) => {
-        event.preventDefault();
-        reply();
-      });
-      contents.on("select-client-certificate", (event) => event.preventDefault());
-      contents.once("render-process-gone", closeThisPage);
-      contents.once("unresponsive", closeThisPage);
-      contents.once("destroyed", closeThisPage);
-      page.result = load(page);
-      return page.result;
+      return activePage(site)?.page === page;
+    },
+    show(site: unknown): Promise<boolean> {
+      if (site === null) return close(true).then(() => false);
+      if (site !== SITE || owner.isDestroyed()) return Promise.resolve(false);
+      if (current) return current.result;
+      const newPage: OpenWebsite = { cancel: new AbortController(), result: Promise.resolve(false), ready: false };
+      current = newPage;
+      newPage.result = load(newPage, closing);
+      return newPage.result;
     },
   };
 }

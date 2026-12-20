@@ -162,9 +162,9 @@ function registerIpc(vault: TokenVault, skills: SkillFiles): void {
     }
     return readPresentationFile(file, Math.min(maxBytes, MAX_PRESENTATION_BYTES));
   });
-  ipcMain.handle(IPC_CHANNELS.presentationShowWebsite, (event, site: unknown, bounds: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.presentationShowWebsite, (event, site: unknown) => {
     const owner = presentationOwner(event);
-    return owner ? (presentationWebsites.get(owner)?.show(site, bounds) ?? false) : false;
+    return owner ? (presentationWebsites.get(owner)?.show(site) ?? false) : false;
   });
   ipcMain.handle(IPC_CHANNELS.presentationWebsiteSections, (event, site: unknown) => {
     const owner = presentationOwner(event);

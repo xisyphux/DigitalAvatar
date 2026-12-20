@@ -417,8 +417,6 @@ export function App() {
   const onStage = active && presentation !== null && presentationOnStage(presentation)
     && !(hiddenDeck !== null && hiddenDeck === presentation.deckId);
   const website = running && state.control === "open" && state.avatar === "connected" && state.dataChannelOpen
-    && !sheet && !diagnosticsOpen && !pendingDelete && !pendingMode && !pendingPortrait
-    && !errorText && !portraitPreferenceFailed && !fullscreenError && !conversations.error
     ? state.presentationWebsite : null;
   const loadSlideImage = useCallback((url: string) => controller.slideImage(url), [controller]);
   const onPresentationVideoStatus = useCallback((id: string, status: "ended" | "error") => {
