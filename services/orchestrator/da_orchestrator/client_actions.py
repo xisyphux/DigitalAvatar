@@ -37,7 +37,7 @@ TOOL_ACTIONS: dict[str, m.ClientAction] = {tool["function"]["name"]: action for 
 CALL_NOTE = ("[电话] 你正在替用户接听一通电话，默认要继续通话、回答来电方的问题。只有当来电方这句话明确道别"
              "（例如“再见”“拜拜”“Bye”）或明确请你挂断时，才调用 end_call 工具，然后用来电方的语言说一句简短的告别语。"
              "来电方提问、打招呼、询问你是谁、说“没事”或你帮不上忙时，都不要调用，正常回答即可。拿不准就不要调用。")
-END_CALL_RESULT = "通话会在你说完这句话后自动挂断。现在只说一句简短的告别语，不要再提问。"
+END_CALL_RESULT = "通话会在你说完这句话后自动挂断。现在只用{language}说一句简短的告别语，不要再提问。"
 NOT_A_GOODBYE = "来电方没有道别，也没有要求挂断。不要挂断，接着正常回答来电方刚才说的话。"
 # The model alone is not trusted to hang up: the caller's own words must contain a goodbye or a hang-up request.
 _GOODBYE_RE = re.compile(
@@ -49,6 +49,15 @@ _GOODBYE_RE = re.compile(
 
 def is_goodbye(text: str) -> bool:
     return bool(_GOODBYE_RE.search(text))
+
+
+def reply_language(text: str) -> str:
+    """The deployed persona prompt asks for Chinese; a goodbye to an English caller must still be in English."""
+    if re.search(r"[\u3400-\u9fff]", text):
+        return "中文"
+    if re.search(r"[A-Za-z]", text) and not re.search(r"[^\x00-\x7f\u2018\u2019\u201c\u201d]", text):
+        return "英文"
+    return "来电方刚才使用的语言"
 
 
 def capability(action: m.ClientAction) -> str:
@@ -72,12 +81,13 @@ def _result(ok: bool, **fields: Any) -> str:
     return json.dumps({"ok": ok, **fields}, ensure_ascii=False)
 
 
-async def request_action(session: Session, metrics: Metrics, action: m.ClientAction, reason: str) -> str:
+async def request_action(session: Session, metrics: Metrics, action: m.ClientAction, reason: str,
+                         language: str = "来电方刚才使用的语言") -> str:
     """Send ``client.action_request`` once per action and session; the text is the tool result for the LLM."""
     if not session.supports(capability(action)):
         return _result(False, error="当前客户端不支持这个操作")
     if action in session.requested_actions:
-        return _result(True, result="已经安排过了，不要再调用。" + END_CALL_RESULT)
+        return _result(True, result="已经安排过了，不要再调用。" + END_CALL_RESULT.format(language=language))
     if not session.connected:
         metrics.inc("client_actions_total", action=action.value, outcome="offline")
         return _result(False, error="客户端已断开，无法执行")
@@ -88,7 +98,7 @@ async def request_action(session: Session, metrics: Metrics, action: m.ClientAct
     metrics.inc("client_actions_total", action=action.value, outcome="requested")
     log.info("client action requested", extra={"session_id": session.id, "action": action.value,
                                                "request_id": request_id})
-    return _result(True, result=END_CALL_RESULT)
+    return _result(True, result=END_CALL_RESULT.format(language=language))
 
 
 class ClientActionExecutor:
@@ -121,4 +131,4 @@ class ClientActionExecutor:
             self.metrics.inc("client_actions_total", action=action.value, outcome="blocked")
             log.info("end_call without a goodbye from the caller ignored", extra={"session_id": self.session.id})
             return _result(False, error=NOT_A_GOODBYE)
-        return await request_action(self.session, self.metrics, action, reason)
+        return await request_action(self.session, self.metrics, action, reason, reply_language(self.user_text))

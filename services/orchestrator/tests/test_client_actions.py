@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
-from da_orchestrator.client_actions import ClientActionExecutor, is_goodbye
+from da_orchestrator.client_actions import ClientActionExecutor, is_goodbye, reply_language
 from da_orchestrator.providers import ToolCall
 from da_orchestrator.providers.llm import MockLLM
 from fastapi.testclient import TestClient
@@ -20,6 +20,7 @@ class CallerLLM(MockLLM):
     def __init__(self) -> None:
         super().__init__(0)
         self.offered: list[list[str]] = []
+        self.tool_results: list[str] = []
         self.plain_turns = 0
 
     async def stream_chat(self, messages: Any, *, max_tokens: int,
@@ -34,6 +35,7 @@ class CallerLLM(MockLLM):
         self.offered.append(names)
         last = messages[-1]
         if last.get("role") == "tool":
+            self.tool_results.append(str(last.get("content")))
             yield "Goodbye, have a nice day." if '"ok": true' in str(last.get("content")) else "I can take messages."
             return
         text = str(last.get("content", ""))
@@ -84,6 +86,7 @@ def test_caller_goodbye_requests_end_call_once(app_factory: Callable[..., TestCl
         ws.send_json(f.make("session.ping", {"nonce": "n"}))
         assert recv(ws, "session.pong")["nonce"] == "n"  # no second action request was queued before it
     assert llm.offered[0] == ["end_call"] and llm.plain_turns == 0
+    assert "只用英文说一句简短的告别语" in llm.tool_results[1]
     metrics = client.get("/metrics").text
     assert 'client_actions_total{action="end_call",outcome="requested"} 1' in metrics
     assert 'client_actions_total{action="end_call",outcome="done"} 1' in metrics
@@ -98,6 +101,14 @@ def test_caller_goodbye_requests_end_call_once(app_factory: Callable[..., TestCl
 ])
 def test_goodbye_check(text: str, expected: bool) -> None:
     assert is_goodbye(text) is expected
+
+
+@pytest.mark.parametrize(("text", "language"), [
+    ("Thanks, that\u2019s all I needed, goodbye.", "英文"), ("好的谢谢，拜拜", "中文"), ("OK 拜拜", "中文"),
+    ("Merci, au revoir à bientôt", "来电方刚才使用的语言"), ("", "来电方刚才使用的语言"),
+])
+def test_goodbye_language_follows_the_caller(text: str, language: str) -> None:
+    assert reply_language(text) == language
 
 
 def test_clients_without_the_capability_get_no_call_tools(app_factory: Callable[..., TestClient]) -> None:
