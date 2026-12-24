@@ -21,7 +21,7 @@ default:
         # Upstream rtc_client plus an explicit server-side ICE list (skips aiortc's default Google STUN,
         # whose 5 s gathering timeout delayed every /webrtc/offer when unreachable).
         module: da_bridge/client_handler_rtc_server_ice
-        connection_ttl: 900      # rendered (matches orchestrator session TTL)
+        connection_ttl: 900      # rendered from DA_SESSION_TTL_S by scripts/compose_up.sh
         output_video_fps: 25     # rendered — must equal LiteAvatar.fps for lip-sync PTS
         server_ice_servers: []   # rendered — [] = host candidates only; mirrors DA_OAC_TURN_CONFIG_JSON when set
         video_bitrate_hysteresis: True   # ignore small REMB swings that re-create the H.264 encoder (keyframe stalls)

@@ -151,7 +151,8 @@ PY
   chmod 700 "$GEN"
   (cd "$ROOT" && uv run da-avatar-adapter render-config -o "$GEN/oac.docker.yaml" \
     --host 127.0.0.1 --llm-url "http://127.0.0.1:${DA_PORT:-8100}/llm/v1" \
-    --concurrent-limit "${DA_MAX_SESSIONS:-1}" --handlers-dir /opt/da/oac_handlers "${render_args[@]}")
+    --concurrent-limit "${DA_MAX_SESSIONS:-1}" --connection-ttl "${DA_SESSION_TTL_S:-900}" \
+    --handlers-dir /opt/da/oac_handlers "${render_args[@]}")
   chmod 644 "$GEN/oac.docker.yaml"
 fi
 COMPOSE+=(--env-file "$ENV_FILE")
