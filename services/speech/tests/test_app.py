@@ -6,6 +6,7 @@ import threading
 import time
 import wave
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -47,10 +48,10 @@ class FakeTts:
     name = "fake-tts"
     sample_rate = 24000
 
-    def __init__(self, chunks: int = 3, delay_s: float = 0.0) -> None:
+    def __init__(self, chunks: int = 3, delay_s: float = 0.0, fail_after: int | None = None) -> None:
         self.voices: dict[str, tuple[int, str]] = {}
         self.dropped: list[str] = []
-        self.chunks, self.delay_s = chunks, delay_s
+        self.chunks, self.delay_s, self.fail_after = chunks, delay_s, fail_after
         self.produced = 0
         self.closed = threading.Event()
 
@@ -65,6 +66,8 @@ class FakeTts:
         try:
             for i in range(self.chunks):
                 time.sleep(self.delay_s)
+                if i == self.fail_after:
+                    raise RuntimeError("CUDA out of memory")
                 self.produced += 1
                 yield np.full(240, i, np.float32)
         finally:
@@ -172,3 +175,41 @@ def test_speech_budget_leaves_room_for_slow_speakers() -> None:
     assert speech_budget_s("Hello, I'm Haidong's digital assistant.") > 5.5
     assert speech_budget_s("我是席海东的数字人助理，有什么可以帮您？") > 8
     assert speech_budget_s("您好，") < 3
+
+
+@pytest.mark.parametrize(("engine", "detail"), [
+    (FakeTts(fail_after=0), "TTS_FAILED"),  # e.g. out of GPU memory: a status, not an empty 200 read as silence
+    (FakeTts(chunks=0), "TTS_NO_AUDIO"),
+])
+def test_synthesis_that_produces_nothing_is_an_error(engine: FakeTts, detail: str) -> None:
+    c = client(tts=engine)
+    vid = register(c, wav(5))
+    response = c.post("/v1/tts", json={"voice": vid, "text": "hi"}, headers=AUTH)
+    assert response.status_code == 500 and response.json()["detail"] == detail
+
+
+def test_a_failure_after_the_first_audio_ends_the_stream() -> None:
+    c = client(tts=FakeTts(chunks=5, fail_after=2))
+    vid = register(c, wav(5))
+    response = c.post("/v1/tts", json={"voice": vid, "text": "hi"}, headers=AUTH)
+    assert response.status_code == 200 and len(response.content) == 2 * 240 * 4
+
+
+def test_abandoned_cosyvoice_requests_stop_decoding_and_free_their_state() -> None:
+    from da_speech import engines
+
+    model = SimpleNamespace(lock=threading.Lock(), tts_speech_token_dict={"done": [1], "cut": [1, 2]},
+                            llm_end_dict={"done": True, "cut": False}, hift_cache_dict={"done": None, "cut": {}})
+
+    def decoding() -> None:  # stands in for _llm_job: runs until its request is cancelled
+        while "cut" not in engines._CANCELLED:
+            time.sleep(0.001)
+        model.llm_end_dict["cut"] = True
+
+    thread = threading.Thread(target=decoding)
+    thread.start()
+    engines._abandon(model, {"cut"}, timeout_s=2)
+    thread.join(1)
+    assert not thread.is_alive()
+    assert model.tts_speech_token_dict == {"done": [1]} and model.llm_end_dict == {"done": True}
+    assert "cut" not in model.hift_cache_dict and not engines._CANCELLED

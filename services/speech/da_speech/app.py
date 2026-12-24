@@ -5,7 +5,8 @@
     POST /v1/voices?text=<transcript>     body: reference WAV (3-30 s) -> {"id"}; idempotent, cached in memory (LRU)
     HEAD /v1/voices/{id}                  200 while the voice is cached, else 404
     POST /v1/tts {"voice","text","language"?}
-                                          -> streamed mono float32 LE PCM, rate in X-Sample-Rate; 404 unknown voice
+                                          -> streamed mono float32 LE PCM, rate in X-Sample-Rate; 404 unknown voice,
+                                             500 if synthesis fails before any audio (the caller can use another voice)
 
 Voices live only in memory: clients send their sample with every session (it stays on the client), so a restart
 or an eviction just means the next session registers it again.
@@ -153,20 +154,52 @@ def create_app(token: str, asr: AsrEngine | None = None, tts: TtsEngine | None =
         if body.voice not in registry:
             raise HTTPException(status_code=404, detail="VOICE_NOT_FOUND")
         registry.touch(body.voice)
-        return StreamingResponse(_stream(engine, tts_lock, body), media_type="application/octet-stream",
+        synthesis = _Synthesis(engine, tts_lock, body)
+        try:
+            first = await synthesis.next()
+        except asyncio.CancelledError:
+            synthesis.stop.set()  # the caller left while waiting for the engine
+            raise
+        if not isinstance(first, bytes):
+            # Nothing sent yet, so the failure can still be an HTTP status (an empty 200 would read as silence).
+            raise HTTPException(status_code=500, detail="TTS_FAILED" if first is not None else "TTS_NO_AUDIO")
+        return StreamingResponse(synthesis.stream(first), media_type="application/octet-stream",
                                  headers={"X-Sample-Rate": str(engine.sample_rate)})
 
     return app
 
 
-async def _stream(engine: TtsEngine, lock: threading.Lock, request: TtsRequest) -> AsyncIterator[bytes]:
+class _Synthesis:
     """Synthesizes on a worker thread; a client that goes away (an interrupted reply) stops it at the next chunk."""
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes | BaseException | None] = asyncio.Queue()
-    stop = threading.Event()
 
-    def produce() -> None:
-        with lock:
+    def __init__(self, engine: TtsEngine, lock: threading.Lock, request: TtsRequest) -> None:
+        self.engine, self.lock, self.request = engine, lock, request
+        self.loop = asyncio.get_running_loop()
+        self.queue: asyncio.Queue[bytes | BaseException | None] = asyncio.Queue()
+        self.stop = threading.Event()
+        self.loop.run_in_executor(None, self._produce)
+
+    async def next(self) -> bytes | BaseException | None:
+        """The next chunk, the engine's exception, or None at the end."""
+        item = await self.queue.get()
+        if isinstance(item, BaseException):
+            logger.error("tts failed", exc_info=item)
+        return item
+
+    async def stream(self, first: bytes) -> AsyncIterator[bytes]:
+        try:
+            yield first
+            while isinstance(item := await self.next(), bytes):
+                yield item
+        finally:
+            self.stop.set()  # the worker ends at its next chunk and releases the engine
+
+    def _produce(self) -> None:
+        engine, request, loop, queue, stop = self.engine, self.request, self.loop, self.queue, self.stop
+        with self.lock:
+            if stop.is_set():  # the caller left while an earlier request held the engine
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+                return
             started = time.perf_counter()
             first: float | None = None
             samples = 0
@@ -175,29 +208,21 @@ async def _stream(engine: TtsEngine, lock: threading.Lock, request: TtsRequest) 
                 for chunk in chunks:
                     if stop.is_set():
                         break
+                    if len(chunk) == 0:
+                        continue
                     first = first if first is not None else time.perf_counter() - started
                     samples += len(chunk)
                     loop.call_soon_threadsafe(queue.put_nowait, np.asarray(chunk, "<f4").tobytes())
             except Exception as exc:
                 loop.call_soon_threadsafe(queue.put_nowait, exc)
             finally:
-                close = getattr(chunks, "close", None)
-                if close is not None:
-                    close()
+                try:
+                    close = getattr(chunks, "close", None)
+                    if close is not None:
+                        close()  # engines clean up a sentence they did not finish here
+                except Exception:
+                    logger.exception("tts: closing the engine's stream failed")
                 loop.call_soon_threadsafe(queue.put_nowait, None)
             logger.info(f"tts {len(request.text)} chars: first audio {(first or 0) * 1000:.0f} ms, "
                         f"{samples / engine.sample_rate:.1f} s in {(time.perf_counter() - started) * 1000:.0f} ms"
                         + (" (stopped)" if stop.is_set() else ""))
-
-    loop.run_in_executor(None, produce)
-    try:
-        while True:
-            item = await queue.get()
-            if item is None:
-                break
-            if isinstance(item, BaseException):
-                logger.error("tts failed", exc_info=item)
-                break
-            yield item
-    finally:
-        stop.set()  # the worker ends at its next chunk and releases the engine

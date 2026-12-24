@@ -6,6 +6,7 @@ the internal key OAC already holds (``DA_INTERNAL_LLM_KEY``).
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -58,17 +59,25 @@ class SpeechClient:
             return str(json.loads(response.read())["text"]).strip()
 
     def synthesize(self, voice: str, text: str, emit: Callable[[np.ndarray, int], None],
-                   language: Optional[str] = None) -> None:
-        """Streams the voice speaking ``text`` to ``emit(float32 piece, sample rate)``."""
+                   language: Optional[str] = None, cancelled: Optional[Callable[[], bool]] = None) -> None:
+        """Streams the voice speaking ``text`` to ``emit(float32 piece, sample rate)``.
+
+        Raises ``SpeechServiceError`` when the service fails or sends no audio. Once ``cancelled()`` is true it stops
+        and closes the connection, which also stops the service's synthesis.
+        """
         body = json.dumps({"voice": voice, "text": text, "language": language}).encode()
+        received = 0
         with self._open("/v1/tts", body, "application/json", timeout_s=max(self.timeout_s, 30.0)) as response:
             rate = int(response.headers.get("X-Sample-Rate", "24000"))
             pending = b""
             while True:
+                if cancelled is not None and cancelled():
+                    return
                 try:
                     data = response.read1(_PIECE_BYTES) if hasattr(response, "read1") else response.read(_PIECE_BYTES)
-                except OSError as exc:
-                    raise SpeechServiceError(f"/v1/tts: {exc}") from exc
+                except (OSError, http.client.HTTPException) as exc:
+                    raise SpeechServiceError(f"/v1/tts: {exc!r}") from exc
+                received += len(data)
                 if data:
                     pending += data
                 if pending and (not data or len(pending) >= _PIECE_BYTES):
@@ -76,6 +85,8 @@ class SpeechClient:
                     emit(np.frombuffer(pending[:usable], "<f4").copy(), rate)
                     pending = pending[usable:]
                 if not data:
+                    if received < 4:
+                        raise SpeechServiceError("/v1/tts: no audio")
                     return
 
     def add_voice(self, wav: bytes, text: str) -> str:

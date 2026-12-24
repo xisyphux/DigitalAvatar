@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -86,9 +87,11 @@ class FakeCloneSpeech:
     def __init__(self, pieces: int, fail_after: int | None = None, rate: int = 24000) -> None:
         self.pieces, self.fail_after, self.rate, self.requests = pieces, fail_after, rate, []
 
-    def synthesize(self, voice: str, text: str, emit, language=None) -> None:
+    def synthesize(self, voice: str, text: str, emit, language=None, cancelled=None) -> None:
         self.requests.append((voice, text))
         for i in range(self.pieces):
+            if cancelled is not None and cancelled():
+                return
             if self.fail_after is not None and i == self.fail_after:
                 raise SpeechServiceError("connection reset")
             emit(np.full(2400, 0.1 * (i + 1), np.float32), self.rate)
@@ -127,6 +130,13 @@ def test_edge_speaks_a_sentence_the_service_could_not_start() -> None:
     assert edge == [("你好。", None)] and len(out) == 1  # the configured Edge voice
 
 
+def test_an_interrupted_reply_stops_the_cloned_voice_without_falling_back() -> None:
+    handler, edge = _tts(FakeCloneSpeech(pieces=5))
+    out = []
+    handler._speak_uncached("你好。", out.append, (CLONE, "+0%", "+0Hz"), hedge=False, cancelled=lambda: len(out) >= 2)
+    assert len(out) == 2 and edge == []
+
+
 def test_a_sentence_cut_off_midway_is_not_repeated_in_another_voice() -> None:
     handler, edge = _tts(FakeCloneSpeech(pieces=3, fail_after=1))
     out = []
@@ -152,25 +162,42 @@ class _Service(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(reply)
         elif self.path == "/v1/tts":
-            if json.loads(body)["voice"] != "known":
+            voice = json.loads(body)["voice"]
+            if voice not in ("known", "empty", "truncated", "endless"):
                 self.send_response(404)
                 self.end_headers()
                 return
             self.send_response(200)
             self.send_header("X-Sample-Rate", "22050")
+            if voice == "truncated":  # chunked, and the service dies in the middle of a chunk
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"4000\r\n" + b"\0" * 100)
+                return
             self.end_headers()
-            self.wfile.write(np.arange(5000, dtype="<f4").tobytes() + b"\0\0")  # a torn trailing sample
+            if voice == "known":
+                self.wfile.write(np.arange(5000, dtype="<f4").tobytes() + b"\0\0")  # a torn trailing sample
+            elif voice == "endless":
+                try:
+                    for _ in range(500):
+                        self.wfile.write(np.zeros(2400, "<f4").tobytes())
+                        self.wfile.flush()
+                        time.sleep(0.01)
+                except OSError:
+                    self.server.client_left.set()  # what the speech service sees when a reply is interrupted
 
 
 @pytest.fixture
 def service():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Service)
+    server.client_left = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
+    yield f"http://127.0.0.1:{server.server_address[1]}", server
     server.shutdown()
 
 
-def test_client_round_trips_with_the_service(service: str) -> None:
+def test_client_round_trips_with_the_service(service) -> None:
+    service, _ = service
     client = SpeechClient(service, "token", timeout_s=2)
     assert client.transcribe(np.zeros(1600, np.float32)) == "1600 samples"
     pieces = []
@@ -189,3 +216,19 @@ def test_client_needs_both_url_and_token(monkeypatch) -> None:
     assert SpeechClient.from_config("", "SPEECH_TOKEN", 1) is None
     assert SpeechClient.from_config("http://x", "MISSING_TOKEN", 1) is None
     assert SpeechClient.from_config("http://x/", "SPEECH_TOKEN", 1).url == "http://x"
+
+
+@pytest.mark.parametrize("voice", ["empty", "truncated"])
+def test_a_stream_without_audio_or_cut_short_is_a_failure(service, voice: str) -> None:
+    # so the TTS handler falls back to Edge instead of staying silent
+    with pytest.raises(SpeechServiceError):
+        SpeechClient(service[0], "token", timeout_s=2).synthesize(voice, "hi", lambda *_: None)
+
+
+def test_cancelling_closes_the_stream_so_the_service_stops(service) -> None:
+    url, server = service
+    pieces = []
+    SpeechClient(url, "token", timeout_s=2).synthesize("endless", "hi", lambda audio, rate: pieces.append(audio),
+                                                       cancelled=lambda: len(pieces) >= 3)
+    assert len(pieces) == 3
+    assert server.client_left.wait(3)

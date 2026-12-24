@@ -171,10 +171,12 @@ class _Item(NamedTuple):
 class _SpeechPipeline:
     """Synthesizes sentences concurrently and submits their audio strictly in order, piece by piece."""
 
-    def __init__(self, state: _DropState, synthesize: Callable[[str, Callable[[np.ndarray], None], bool], None],
+    def __init__(self, state: _DropState,
+                 synthesize: Callable[[str, Callable[[np.ndarray], None], bool, Callable[[], bool]], None],
                  submit: Callable[[Optional[ChatStreamIdentity], np.ndarray, bool, bool], None],
                  workers: int = _SYNTH_WORKERS) -> None:
-        """``synthesize(text, emit, opening)``; ``opening`` marks the first piece of each reply."""
+        """``synthesize(text, emit, opening, cancelled)``: ``opening`` marks the first piece of each reply, and
+        ``cancelled()`` turns true once the reply is interrupted (synthesis may stop early)."""
         self._state = state
         self._synthesize = synthesize
         self._last_key: object = object()
@@ -234,7 +236,7 @@ class _SpeechPipeline:
                     first.append(time.monotonic() - started)
                 chunks.put(audio)
 
-            self._synthesize(text, emit, opening)
+            self._synthesize(text, emit, opening, lambda: self._closed or self._state.is_dropped(key))
             logger.info(f"DigitalAvatar TTS: synthesized {len(text)} chars in "
                         f"{(time.monotonic() - started) * 1000:.0f} ms (first audio "
                         f"{first[0] * 1000 if first else 0:.0f} ms)")
@@ -385,7 +387,8 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             logger.info(f"DigitalAvatar TTS: session voice {voice[0]} rate {voice[1]} pitch {voice[2]}")
         context.da_pipeline = _SpeechPipeline(
             context.da_drop,
-            synthesize=lambda text, emit, opening: self._speak(text, emit, voice, hedge=opening),
+            synthesize=lambda text, emit, opening, cancelled: self._speak(text, emit, voice, hedge=opening,
+                                                                          cancelled=cancelled),
             submit=lambda source, audio, finish, complete: self._submit_audio(context, source, audio, finish, complete),
         )
         context.da_pooled = self.da_pool is not None
@@ -457,24 +460,24 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         return audio
 
     def _speak(self, text: str, emit: Callable[[np.ndarray], None], voice: Optional[Voice] = None,
-               hedge: bool = False) -> None:
+               hedge: bool = False, cancelled: Optional[Callable[[], bool]] = None) -> None:
         """Pooled synthesis streams decoded pieces to ``emit``; otherwise the whole sentence arrives at once."""
         if text in self._fillers:
             cached = self._filler_audio.get((voice, text))
             if cached is None:
                 pieces: list[np.ndarray] = []
-                self._speak_uncached(text, pieces.append, voice, hedge)
+                self._speak_uncached(text, pieces.append, voice, hedge, cancelled)
                 cached = np.concatenate(pieces, axis=-1)
                 if len(self._filler_audio) < _FILLER_CACHE:
                     self._filler_audio[(voice, text)] = cached
             emit(cached)
             return
-        self._speak_uncached(text, emit, voice, hedge)
+        self._speak_uncached(text, emit, voice, hedge, cancelled)
 
     def _speak_uncached(self, text: str, emit: Callable[[np.ndarray], None], voice: Optional[Voice],
-                        hedge: bool) -> None:
+                        hedge: bool, cancelled: Optional[Callable[[], bool]] = None) -> None:
         if voice is not None and voice[0].startswith(CLONE_PREFIX):
-            if self._speak_cloned(text, emit, voice[0][len(CLONE_PREFIX):]):
+            if self._speak_cloned(text, emit, voice[0][len(CLONE_PREFIX):], cancelled):
                 return
             voice = None  # the configured Edge voice
         if self.da_pool is None:
@@ -496,8 +499,11 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                                        hedge_after_s=self.hedge_after_s if hedge and self.hedge_after_s > 0 else None)
         on_audio(None)
 
-    def _speak_cloned(self, text: str, emit: Callable[[np.ndarray], None], voice_id: str) -> bool:
-        """Streams ``text`` in the cloned voice; False if nothing was spoken and Edge TTS should say it instead."""
+    def _speak_cloned(self, text: str, emit: Callable[[np.ndarray], None], voice_id: str,
+                      cancelled: Optional[Callable[[], bool]] = None) -> bool:
+        """Streams ``text`` in the cloned voice; False if nothing was spoken and Edge TTS should say it instead.
+
+        An interrupted reply closes the request, which also frees the service for the next reply."""
         if self.da_speech is None:
             logger.warning("DigitalAvatar TTS: cloned voice requested but speech_url is not configured")
             return False
@@ -511,7 +517,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             emit(audio[np.newaxis, ...])
 
         try:
-            self.da_speech.synthesize(voice_id, text, piece)
+            self.da_speech.synthesize(voice_id, text, piece, cancelled=cancelled)
         except SpeechServiceError as exc:
             if spoken[0]:
                 raise  # half a sentence was spoken; repeating it in another voice would be worse

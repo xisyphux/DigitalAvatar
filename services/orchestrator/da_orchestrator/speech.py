@@ -49,7 +49,7 @@ class SpeechServiceClient:
             response = await self._client.post("/v1/tts", json={"voice": voice, "text": text})
         except httpx.HTTPError as exc:
             raise SpeechServiceError("SPEECH_SERVICE_UNREACHABLE") from exc
-        if not response.is_success:
+        if not response.is_success or len(response.content) < 4:
             raise SpeechServiceError("SPEECH_SERVICE_UNREACHABLE")
         rate = int(response.headers.get("X-Sample-Rate", "24000"))
         samples = array("f", response.content[: len(response.content) // 4 * 4])

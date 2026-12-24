@@ -11,7 +11,8 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Iterator
+import time
+from collections.abc import Generator, Iterator
 from typing import Any, ClassVar, Protocol
 
 import numpy as np
@@ -97,6 +98,66 @@ def _forward_one_step(self: Any, xs: Any, masks: Any, cache: Any = None) -> tupl
     return outs.hidden_states[-1], outs.past_key_values
 
 
+# Requests (CosyVoice uuids) whose speech-token decoding should stop: the caller stopped listening.
+_CANCELLED: set[str] = set()
+_UPSTREAM_LLM_JOB: Any = None
+
+
+def _llm_job(self: Any, text: Any, prompt_text: Any, llm_prompt_speech_token: Any, llm_embedding: Any,
+             uuid: str) -> None:
+    """CosyVoice2Model.llm_job at the pinned commit (non-streamed text), but it stops once ``uuid`` is cancelled.
+
+    Upstream cannot stop: a sentence nobody listens to any more kept decoding on the GPU in a background thread,
+    up to 20x its text length, next to the following request.
+    """
+    import torch
+
+    if isinstance(text, Generator):
+        _UPSTREAM_LLM_JOB(self, text, prompt_text, llm_prompt_speech_token, llm_embedding, uuid)
+        return
+    silent, max_silent = 0, 5
+    try:
+        with self.llm_context, torch.autocast("cuda", enabled=self.fp16 is True and not hasattr(self.llm, "vllm")):
+            tokens = self.llm.inference(
+                text=text.to(self.device), text_len=torch.tensor([text.shape[1]], dtype=torch.int32).to(self.device),
+                prompt_text=prompt_text.to(self.device),
+                prompt_text_len=torch.tensor([prompt_text.shape[1]], dtype=torch.int32).to(self.device),
+                prompt_speech_token=llm_prompt_speech_token.to(self.device),
+                prompt_speech_token_len=torch.tensor([llm_prompt_speech_token.shape[1]], dtype=torch.int32).to(
+                    self.device),
+                embedding=llm_embedding.to(self.device), uuid=uuid)
+            for token in tokens:
+                if uuid in _CANCELLED:
+                    break
+                if token in self.silent_tokens:
+                    silent += 1
+                    if silent > max_silent:
+                        continue
+                else:
+                    silent = 0
+                self.tts_speech_token_dict[uuid].append(token)
+    finally:
+        self.llm_end_dict[uuid] = True
+
+
+def _abandon(model: Any, uuids: set[str], timeout_s: float = 5.0) -> None:
+    """Stops the decoding threads of requests left unfinished and drops their per-request state.
+
+    Upstream frees that state only after the last chunk, so every cut or interrupted sentence leaked it.
+    """
+    if not uuids:
+        return
+    _CANCELLED.update(uuids)
+    deadline = time.monotonic() + timeout_s
+    while any(model.llm_end_dict.get(u) is False for u in uuids) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    with model.lock:
+        for name in ("tts_speech_token_dict", "llm_end_dict", "hift_cache_dict", "mel_overlap_dict", "flow_cache_dict"):
+            for u in uuids:
+                getattr(model, name, {}).pop(u, None)
+    _CANCELLED.difference_update(uuids)
+
+
 class CosyVoice3:
     """Fun-CosyVoice3-0.5B: zero-shot cloning with streamed output.
 
@@ -115,11 +176,16 @@ class CosyVoice3:
             if path not in sys.path:
                 sys.path.insert(0, path)
         import cosyvoice.cli.frontend
+        import cosyvoice.cli.model
         import cosyvoice.llm.llm
         from cosyvoice.cli.cosyvoice import AutoModel
 
+        global _UPSTREAM_LLM_JOB
         cosyvoice.cli.frontend.load_wav = _soundfile_load_wav
         cosyvoice.llm.llm.Qwen2Encoder.forward_one_step = _forward_one_step
+        if _UPSTREAM_LLM_JOB is None:
+            _UPSTREAM_LLM_JOB = cosyvoice.cli.model.CosyVoice3Model.llm_job
+            cosyvoice.cli.model.CosyVoice3Model.llm_job = _llm_job
         self.tts: Any = AutoModel(model_dir=model)
         self.sample_rate = int(self.tts.sample_rate)
 
@@ -136,18 +202,28 @@ class CosyVoice3:
     def stream(self, voice_id: str, text: str, language: str | None) -> Iterator[np.ndarray]:
         # Upstream grows token_hop_len on the shared model after every chunk and never resets it: after a few
         # requests every sentence came back as a single chunk, i.e. no streaming. Requests are serialized.
-        self.tts.model.token_hop_len = self.hop
+        model = self.tts.model
+        model.token_hop_len = self.hop
         budget = int(speech_budget_s(text) * self.sample_rate)
-        produced = 0
-        for out in self.tts.inference_zero_shot(text, "", "", zero_shot_spk_id=voice_id, stream=True):
-            chunk = out["tts_speech"].squeeze(0).float().cpu().numpy()
-            if produced + len(chunk) > budget:
-                logger.log(logging.DEBUG if voice_id == WARM_UP_VOICE else logging.WARNING,
-                           f"tts: cut a {len(text)}-char sentence at {budget / self.sample_rate:.1f} s: {text!r}")
-                yield chunk[: max(0, budget - produced)]
-                return
-            produced += len(chunk)
-            yield chunk
+        produced, finished = 0, False
+        before = set(model.tts_speech_token_dict)
+        outputs = self.tts.inference_zero_shot(text, "", "", zero_shot_spk_id=voice_id, stream=True)
+        try:
+            for out in outputs:
+                chunk = out["tts_speech"].squeeze(0).float().cpu().numpy()
+                if produced + len(chunk) > budget:
+                    logger.log(logging.DEBUG if voice_id == WARM_UP_VOICE else logging.WARNING,
+                               f"tts: cut a {len(text)}-char sentence at {budget / self.sample_rate:.1f} s: {text!r}")
+                    yield chunk[: max(0, budget - produced)]
+                    break
+                produced += len(chunk)
+                yield chunk
+            else:
+                finished = True
+        finally:
+            outputs.close()
+            if not finished:  # cut, interrupted (the caller closed us) or failed
+                _abandon(model, set(model.tts_speech_token_dict) - before)
 
 
 class Qwen3Tts:
