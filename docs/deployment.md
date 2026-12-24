@@ -192,7 +192,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 - **客户端**：`client` 在有桌面的机器上运行（没有 `DISPLAY` 的 Linux 服务器会拒绝），按需 `npm ci` 后启动 Electron，并先检查服务器 `/readyz` 与开发模式的 CORS 来源。脚本只用标准库，macOS 自带的 Python 3.9 可直接运行。在本机 Xvfb 中实测启动过 Electron 窗口；Mac / Windows 真机未测。
 - **切换整图模型**：`model ditto|flashhead|realita` 改写 `deploy/.env` 的 `DA_WHOLE_SCENE_RENDERER`，执行 `compose_up.sh --force-recreate` 并等待就绪；同一模型只确保服务在运行，不重建。切到 `realita` 时，同卡的本地 vLLM 自动停用，LLM 改走 `DA_REALITA_LLM_PROVIDER`（默认 `codex`），切回后恢复（[Realita 实时体验模式](realita-live.md#启用与恢复)）。2026-12-18 在真实服务上依次执行 Realita → Ditto → Realita → Ditto 三次切换，用时 158 s、95 s、155 s。
 - **验证情况**：单元测试覆盖参数解析、会话守卫、就绪等待与失败路径（`tests/test_simple_run.py`）；真实服务上执行过 `status`、`logs`、`--dry-run` 与两次 `restart --build oac`。**`stop` / `down` / `start` 只做过 `--dry-run` 与单元测试，没有在真实服务上执行。**
-- **会话残留**：守卫只看 `/readyz.sessions`。客户端断开后，会话最多保留 `DA_IDLE_TIMEOUT_S`（默认 120 s）；仍显示为已连接的会话最长保留到 `DA_SESSION_TTL_S`（默认 900 s）。此期间如果确认没人在用，可以加 `--force`。
+- **会话残留**：守卫只看 `/readyz.sessions`。客户端断开后，会话最多保留 `DA_IDLE_TIMEOUT_S`（默认 120 s）；仍显示为已连接的会话最长保留到 `DA_SESSION_TTL_S`（默认 900 s）。客户端进程被强杀时，OAC 还会占用它的 WebRTC 连接约 30 s（等 ICE 超时），此期间新会话的 offer 会返回 409 `concurrency_limit_reached`。此期间如果确认没人在用，可以加 `--force`。
 
 ## 4. 关键环境变量（`deploy/.env.example`）
 
@@ -203,6 +203,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | `DA_LLM_CLOCK_CONTEXT` / `DA_TIMEZONE` | 每轮在实时上下文中告诉 LLM 当前时间（默认按 `Asia/Shanghai`）。不设置时只对 `openai` 提供者开启，Codex 自身已知道日期 |
 | `DA_LLM_BASE_URL` / `DA_LLM_API_KEY` / `DA_LLM_MODEL` | 云 LLM 配置（VLM 同理） |
 | `DA_MAX_SESSIONS` | PoC 每张 GPU 1 个数字人会话 |
+| `DA_SESSION_TTL_S` / `DA_SESSION_TOKEN_TTL_S` | 单个会话最长时长（默认 900 s），同时决定 OAC 的 WebRTC 连接时长（`compose_up.sh` 渲染为 `connection_ttl`）。两者应一起调大：会话令牌过期后，客户端既不能重连也不能删除会话。Webex 代接的长通话部署为 3600 |
 | `DA_AVATAR_ENGINE` | `liteavatar`（默认）或 `flashhead-lite` |
 | `DA_FLASHHEAD_PHOTO` | FlashHead Lite 所用照片的宿主机路径，可用绝对路径或相对仓库根目录的路径 |
 | `DA_WHOLE_SCENE_RENDERER` | `flashhead-lite` 引擎下相册整图会话的渲染器：`ditto`（默认，需 `scripts/oac_setup_ditto.sh`）、`flashhead`，或 `realita`（体验模式，占用整张 GPU0，需停用本地 vLLM，见 [Realita 实时体验模式](realita-live.md)） |
