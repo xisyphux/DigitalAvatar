@@ -13,12 +13,14 @@ members = [
   "packages/protocol/python",
   "services/orchestrator",
   "services/avatar-adapter",
+  "services/speech",
 ]
 
 [tool.uv.sources]
 da-protocol = { workspace = true }
 da-orchestrator = { workspace = true }
 da-avatar-adapter = { workspace = true }
+da-speech = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -32,6 +34,7 @@ dev = [
   "da-protocol",
   "da-orchestrator",
   "da-avatar-adapter",
+  "da-speech",
 ]
 
 [tool.pytest.ini_options]
@@ -41,6 +44,7 @@ testpaths = [
   "packages/protocol/python/tests",
   "services/orchestrator/tests",
   "services/avatar-adapter/tests",
+  "services/speech/tests",
   "tests",
 ]
 addopts = "--import-mode=importlib"

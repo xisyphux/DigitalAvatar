@@ -254,3 +254,13 @@ async def test_signaling_forward_and_failure_mapping() -> None:
     assert exc.value.status_code == 502
     assert (await client.health())["ok"] is False
     await client.aclose()
+
+
+def test_speech_url_enables_the_second_asr_pass_and_cloned_voices() -> None:
+    handlers = render(load_template(), RenderOptions(speech_url="http://127.0.0.1:8291"))["default"]["chat_engine"][
+        "handler_configs"]
+    assert handlers["SenseVoice"]["speech_url"] == handlers["Edge_TTS"]["speech_url"] == "http://127.0.0.1:8291"
+    plain = render(load_template(), RenderOptions())["default"]["chat_engine"]["handler_configs"]
+    assert "speech_url" not in plain["SenseVoice"] and "speech_url" not in plain["Edge_TTS"]
+    with pytest.raises(ConfigRenderError):
+        render(load_template(), RenderOptions(speech_url="127.0.0.1:8291"))

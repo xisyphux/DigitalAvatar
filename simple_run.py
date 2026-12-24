@@ -101,7 +101,7 @@ class Stack:
 
     renderer: str | None  # whole-photo renderer; None for the LiteAvatar engine
     llm: str  # effective DA_LLM_PROVIDER
-    gpu_services: tuple[str, ...]  # optional GPU services that should be running (realita, vllm)
+    gpu_services: tuple[str, ...]  # optional GPU services that should be running (realita, vllm, speech)
     vllm_paused: bool  # local vLLM shares DA_REALITA_GPU and is left out while Realita runs
 
 
@@ -120,6 +120,8 @@ def effective_stack(env: Mapping[str, str]) -> Stack:
                 llm = env.get("DA_REALITA_LLM_PROVIDER") or "codex"
     if local_llm:
         services.append("vllm")
+    if env.get("DA_SPEECH_URL"):  # services/speech; scripts/compose_up.sh adds its profile
+        services.append("speech")
     return Stack(renderer, llm, tuple(services), paused)
 
 

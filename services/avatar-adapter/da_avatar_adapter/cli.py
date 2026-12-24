@@ -63,6 +63,7 @@ def _render(args: argparse.Namespace) -> int:
             filler_text=args.filler_text,
             turn_config=parse_turn_config(os.environ.get("DA_OAC_TURN_CONFIG_JSON")),
             handlers_dir=Path(args.handlers_dir) if args.handlers_dir else OAC_HANDLERS_DIR,
+            speech_url=args.speech_url,
         )
         text = dump(render(load_template(args.template), options))
     except (ConfigRenderError, json.JSONDecodeError) as exc:
@@ -123,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--system-prompt", default=None)
     r.add_argument("--filler-text", default=os.environ.get("DA_LLM_FILLER_TEXT", DEFAULT_FILLER_TEXT),
                    help='spoken right after the user finishes, before the reply; "" disables (DA_LLM_FILLER_TEXT)')
+    r.add_argument("--speech-url", default=os.environ.get("DA_SPEECH_URL", ""),
+                   help="speech service for the second ASR pass and cloned voices; empty disables (DA_SPEECH_URL)")
     r.add_argument("--cpu", action="store_true", help="run LiteAvatar on CPU")
     r.add_argument("--handlers-dir", default=None,
                    help="bridge handler directory as seen by OAC (e.g. a container mount path)")

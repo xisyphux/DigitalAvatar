@@ -1,6 +1,15 @@
+"""SenseVoice ASR with empty-result signalling, noise filtering, a VAD turn gate and an optional second pass.
+
+With ``speech_url`` set, utterances SenseVoice hears as speech are transcribed again by the speech service
+(services/speech, e.g. Qwen3-ASR), whose text replaces SenseVoice's: SenseVoice-Small drops the last words of short
+English questions and mistakes short Chinese ones for English. SenseVoice still decides what is noise, and its
+own text is used whenever the service fails.
+"""
+
 import os
 import re
-from typing import Dict, cast
+import time
+from typing import Dict, Optional, cast
 
 import numpy as np
 from chat_engine.common.handler_base import HandlerDataInfo
@@ -15,6 +24,7 @@ from handlers.asr.sensevoice import asr_handler_sensevoice as _upstream_asr
 from loguru import logger
 from pydantic import Field
 
+from da_bridge.speech_client import SpeechClient, SpeechServiceError
 from da_bridge.turn_commit import MERGED, TIMEOUT, turn_gate
 
 _EMPTY_ASR_EVENT = "asr_empty_result"
@@ -36,6 +46,9 @@ class ASREmptySignalConfig(_upstream_asr.ASRConfig):
         default=0.0, ge=0.0,
         description="Submit a transcript only after VAD confirms its utterance ended (it may still merge it with "
                     "speech that follows); waits at most this long. 0 = submit at once like upstream.")
+    speech_url: str = Field(default="", description="Speech service for a second ASR pass; empty = SenseVoice only.")
+    speech_token_env: str = Field(default="DA_INTERNAL_LLM_KEY", description="Env var holding the service token.")
+    speech_timeout_s: float = Field(default=3.0, gt=0, description="Second pass timeout; SenseVoice text after it.")
 
 
 def is_noise(raw: str, text: str) -> bool:
@@ -56,6 +69,7 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         self.da_use_itn = True
         self.da_drop_non_speech = True
         self.da_turn_commit_timeout_s = 0.0
+        self.da_speech: Optional[SpeechClient] = None
 
     def get_handler_info(self):
         info = super().get_handler_info()
@@ -68,6 +82,11 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         self.da_use_itn = getattr(handler_config, "use_itn", self.da_use_itn)
         self.da_drop_non_speech = getattr(handler_config, "drop_non_speech", self.da_drop_non_speech)
         self.da_turn_commit_timeout_s = getattr(handler_config, "turn_commit_timeout_s", self.da_turn_commit_timeout_s)
+        self.da_speech = SpeechClient.from_config(getattr(handler_config, "speech_url", ""),
+                                                  getattr(handler_config, "speech_token_env", "DA_INTERNAL_LLM_KEY"),
+                                                  getattr(handler_config, "speech_timeout_s", 3.0))
+        if self.da_speech is not None:
+            logger.info(f"ASR second pass: {self.da_speech.url}")
 
     def create_context(self, session_context, handler_config=None):
         context = cast(_upstream_asr.ASRContext, super().create_context(session_context, handler_config))
@@ -131,6 +150,8 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         if output_text and self.da_drop_non_speech and is_noise(raw, output_text):
             logger.info(f"SenseVoice result treated as noise: {raw}")
             output_text = ""
+        if output_text and self.da_speech is not None:
+            output_text = self._second_pass(output_audio, raw, output_text)
         if not output_text:
             logger.info("SenseVoice returned no text; notifying VAD")
             if inputs.stream_id is not None:
@@ -149,6 +170,20 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         output = DataBundle(output_definition)
         output.set_main_data(output_text)
         asr_context.submit_data(output, finish_stream=True)
+
+    def _second_pass(self, audio: np.ndarray, raw: str, sensevoice_text: str) -> str:
+        started = time.monotonic()
+        try:
+            text = self.da_speech.transcribe(audio)
+        except (SpeechServiceError, KeyError, ValueError) as exc:
+            logger.warning(f"ASR second pass failed ({exc}); using SenseVoice: {sensevoice_text}")
+            return sensevoice_text
+        logger.info(f"ASR second pass in {(time.monotonic() - started) * 1000:.0f} ms: {text!r} "
+                    f"(SenseVoice: {sensevoice_text!r})")
+        if text and self.da_drop_non_speech and is_noise(raw, text):
+            logger.info(f"ASR second pass result treated as noise: {text}")
+            return ""
+        return text
 
     def _turn_is_final(self, context, inputs: ChatData, text: str) -> bool:
         """Waits for VAD's verdict on this utterance; False when it is being resent merged with what followed."""

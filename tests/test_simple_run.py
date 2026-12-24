@@ -398,6 +398,8 @@ LOCAL_VLLM = (
     ("DA_WHOLE_SCENE_RENDERER=realita\nCOMPOSE_PROFILES=\nDA_LLM_BASE_URL=https://api.example.test/v1\n",
      ("realita", "openai", ("realita",), False)),
     ("DA_AVATAR_ENGINE=liteavatar\n", (None, "openai", ("vllm",), False)),
+    # The speech service runs whenever OAC and the orchestrator are pointed at it.
+    ("DA_SPEECH_URL=http://127.0.0.1:8291\n", ("ditto", "openai", ("vllm", "speech"), False)),
 ])
 def test_effective_stack_matches_compose_up_rules(sr: ModuleType, extra: str, expected: tuple[Any, ...]) -> None:
     stack = sr.effective_stack(sr.parse_env_file(LOCAL_VLLM + extra))

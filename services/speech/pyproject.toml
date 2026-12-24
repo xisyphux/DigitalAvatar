@@ -1,0 +1,22 @@
+[project]
+name = "da-speech"
+version = "0.1.0"
+description = "DigitalAvatar speech service: local ASR and voice-cloning TTS for the OAC pipeline"
+requires-python = ">=3.11"
+# Model packages (qwen-asr, CosyVoice, qwen-tts) are installed by deploy/docker/speech.Dockerfile, not here.
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.32",
+  "numpy>=1.26",
+  "pydantic>=2.9,<3",
+]
+
+[project.scripts]
+da-speech = "da_speech.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["da_speech"]

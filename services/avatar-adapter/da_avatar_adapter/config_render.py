@@ -62,6 +62,8 @@ class RenderOptions:
     whole_scene_renderer: str = "flashhead"
     realita_port: int = DEFAULT_REALITA_PORT
     realita_pixels: int = DEFAULT_REALITA_PIXELS
+    # Speech service (services/speech): second ASR pass and cloned voices; empty keeps SenseVoice + Edge TTS only.
+    speech_url: str = ""
 
 
 def load_template(name: str = DEFAULT_TEMPLATE) -> dict[str, Any]:
@@ -100,6 +102,8 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
         raise ConfigRenderError("realita_port must be a TCP port")
     if not 256 * 256 <= options.realita_pixels <= 1024 * 1024:
         raise ConfigRenderError("realita_pixels must be between 65536 and 1048576")
+    if options.speech_url and not options.speech_url.startswith(("http://", "https://")):
+        raise ConfigRenderError("speech_url (--speech-url or DA_SPEECH_URL) must be an http(s) URL")
 
     cfg = copy.deepcopy(template)
     root = cfg["default"]
@@ -163,6 +167,13 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
     if isinstance(tts, dict):
         tts.update(voice=options.tts_voice, rate=options.tts_rate, pitch=options.tts_pitch,
                    split_on_commas=options.tts_split_on_commas)
+    for name in ("SenseVoice", "Edge_TTS"):
+        handler = handlers.get(name)
+        if isinstance(handler, dict):
+            if options.speech_url:
+                handler["speech_url"] = options.speech_url  # its token comes from DA_INTERNAL_LLM_KEY at runtime
+            else:
+                handler.pop("speech_url", None)
     return cfg
 
 

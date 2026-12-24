@@ -123,6 +123,10 @@ class Settings(BaseSettings):
     ice_servers_json: str = "[]"
     avatar_send_camera_video: bool = False
 
+    # --- speech service (services/speech): cloned voices; empty disables them. Uses internal_llm_key as its token.
+    speech_url: str = ""
+    speech_timeout_s: float = 30.0
+
     @field_validator("client_access_tokens", "cors_origins", "codex_extra_args", mode="before")
     @classmethod
     def _split_csv(cls, value: object) -> object:

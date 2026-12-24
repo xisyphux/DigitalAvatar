@@ -115,6 +115,8 @@ class Session:
 
         # A portrait belongs to this conversation and is reused on WebRTC reconnects.
         self.avatar_portrait: AvatarPortrait | None = None
+        # Speech-service id of the caller's cloned voice; replaces the portrait's Edge TTS voice when staged.
+        self.voice_clone: str | None = None
         self.avatar_offer_started = False
         self.avatar_lock = asyncio.Lock()
         # Set from the avatar engine's SDP answer: the peer that receives motion commands and its presets.
@@ -444,6 +446,7 @@ class Session:
         if self.closed:
             return
         self.avatar_portrait = None
+        self.voice_clone = None
         self.avatar_motions = {}
         self.avatar_webrtc_id = None
         self.interrupt()

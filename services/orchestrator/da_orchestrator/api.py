@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 import logging
 import re
+import time
 from typing import Annotated, Any
 
 from da_avatar_adapter import AvatarEngineError, OacSignalingClient, SignalingRequest
@@ -31,9 +34,14 @@ from da_orchestrator.config import Settings
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.presentation import PresentationService, UploadRejected
 from da_orchestrator.session import SessionLimitError, SessionManager
+from da_orchestrator.speech import MAX_VOICE_SAMPLE_BYTES, MAX_VOICE_TEXT_CHARS, SpeechServiceClient, SpeechServiceError
 from da_orchestrator.ws import ControlChannel
 
 log = logging.getLogger(__name__)
+
+# What a cloned-voice preview says: both languages, since a caller may speak either.
+VOICE_PREVIEW_TEXT = "你好，我是你的数字人替身。Hello, I'm your digital twin, nice to meet you."
+VOICE_PREVIEW_INTERVAL_S = 1.0
 
 # fastrtc refuses a webrtc_id that is still registered, so reconnects use "<session_id>-<suffix>".
 _WEBRTC_SUFFIX_RE = re.compile(r"[A-Za-z0-9]{1,16}")
@@ -74,7 +82,8 @@ def parse_ice_servers(raw: str) -> list[m.IceServer]:
 class Api:
     def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator, metrics: Metrics,
                  control: ControlChannel, signaling: OacSignalingClient,
-                 presentations: PresentationService | None = None) -> None:
+                 presentations: PresentationService | None = None,
+                 speech: SpeechServiceClient | None = None) -> None:
         self.settings = settings
         self.manager = manager
         self.auth = auth
@@ -82,6 +91,9 @@ class Api:
         self.control = control
         self.signaling = signaling
         self.presentations = presentations
+        self.speech = speech
+        self._preview_lock = asyncio.Lock()
+        self._last_preview = 0.0
         self.ice_servers = parse_ice_servers(settings.ice_servers_json)
 
     def _session_claims(self, authorization: str | None, session_id: str) -> SessionClaims:
@@ -92,6 +104,30 @@ class Api:
         if claims.session_id != session_id:
             raise HTTPException(status_code=403, detail="SESSION_MISMATCH")
         return claims
+
+    @staticmethod
+    def _voice_consent(consent: str | None) -> None:
+        # Cloning needs the speaker's own authorization (AGENTS.md): clients assert the sample is the owner's voice.
+        if consent != "owner":
+            raise HTTPException(status_code=422, detail="VOICE_CONSENT_REQUIRED")
+
+    def _voice_text(self, text: str) -> str:
+        text = text.strip()
+        if not 0 < len(text) <= MAX_VOICE_TEXT_CHARS:
+            raise HTTPException(status_code=422, detail="INVALID_VOICE_TEXT")
+        return text
+
+    async def _voice_sample(self, request: Request) -> bytes:
+        if self.speech is None:
+            raise HTTPException(status_code=404, detail="VOICE_CLONING_UNAVAILABLE")
+        if request.headers.get("content-type", "").lower() not in ("audio/wav", "audio/x-wav", "audio/wave"):
+            raise HTTPException(status_code=415, detail="INVALID_VOICE_SAMPLE")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_VOICE_SAMPLE_BYTES:
+                raise HTTPException(status_code=413, detail="VOICE_SAMPLE_TOO_LARGE")
+            body.extend(chunk)
+        return bytes(body)
 
     def router(self) -> APIRouter:
         router = APIRouter()
@@ -187,6 +223,63 @@ class Api:
                                                         face_region=region, renderer=renderer, voice=speech)
                 session.touch()
 
+        @router.put("/v1/sessions/{session_id}/avatar/voice-sample", status_code=204)
+        async def set_voice_sample(session_id: str, request: Request, text: str = Query(),
+                                   consent: str | None = Query(default=None),
+                                   authorization: str | None = Header(default=None)) -> None:
+            """The owner's ~10 s voice sample and its transcript: the avatar speaks in that voice this session.
+
+            ``consent=owner`` asserts the sample is the voice of the account owner, who agrees to its use.
+            """
+            self._session_claims(authorization, session_id)
+            self._voice_consent(consent)
+            session = self.manager.get(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+            transcript = self._voice_text(text)
+            sample = await self._voice_sample(request)
+            if session.avatar_offer_started:
+                raise HTTPException(status_code=409, detail="AVATAR_OFFER_ALREADY_STARTED")
+            assert self.speech is not None
+            try:
+                voice = await self.speech.add_voice(sample, transcript)
+            except SpeechServiceError as exc:
+                self.metrics.inc("voice_sample_failures_total")
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            async with session.avatar_lock:
+                if session.avatar_offer_started or self.manager.get(session_id) is not session:
+                    raise HTTPException(status_code=409, detail="AVATAR_OFFER_ALREADY_STARTED")
+                session.voice_clone = voice
+                session.touch()
+            self.metrics.inc("voice_samples_total")
+            log.info("cloned voice registered with owner consent", extra={"session_id": session.id})
+
+        @router.post("/v1/voices/preview", response_class=Response, responses={200: {"content": {"audio/wav": {}}}})
+        async def preview_cloned_voice(request: Request, text: str = Query(), consent: str | None = Query(default=None),
+                                       authorization: str | None = Header(default=None)) -> Response:
+            """A fixed bilingual sentence in the voice of the uploaded sample, so the client can judge the clone."""
+            try:
+                self.auth.verify_client_token(authorization)
+            except AuthError as exc:
+                self.metrics.inc("auth_failures_total", kind="client")
+                raise HTTPException(status_code=401, detail=exc.code) from exc
+            self._voice_consent(consent)
+            transcript = self._voice_text(text)
+            sample = await self._voice_sample(request)
+            assert self.speech is not None
+            if self._preview_lock.locked() or time.monotonic() - self._last_preview < VOICE_PREVIEW_INTERVAL_S:
+                raise HTTPException(status_code=429, detail="VOICE_PREVIEW_BUSY")
+            async with self._preview_lock:
+                self._last_preview = time.monotonic()
+                try:
+                    audio = await self.speech.speak(await self.speech.add_voice(sample, transcript),
+                                                    VOICE_PREVIEW_TEXT)
+                except SpeechServiceError as exc:
+                    self.metrics.inc("voice_preview_failures_total")
+                    raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            self.metrics.inc("voice_previews_total")
+            return Response(audio, media_type="audio/wav")
+
         @router.post("/v1/tts/preview", response_class=Response,
                      responses={200: {"content": {"audio/mpeg": {}}}})
         async def preview_voice(voice: str | None = None, rate: str | None = None, pitch: str | None = None,
@@ -228,9 +321,12 @@ class Api:
                         if self.manager.get(session_id) is not session:
                             raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
                         session.avatar_offer_started = True
-                        if session.avatar_portrait is not None:
-                            result = await self.signaling.forward_portrait_offer(webrtc_id, parsed,
-                                                                                session.avatar_portrait)
+                        portrait = session.avatar_portrait
+                        if portrait is not None and session.voice_clone is not None:
+                            voice = dataclasses.replace(portrait.voice, voice=f"clone:{session.voice_clone}")
+                            portrait = dataclasses.replace(portrait, voice=voice)
+                        if portrait is not None:
+                            result = await self.signaling.forward_portrait_offer(webrtc_id, parsed, portrait)
                         else:
                             result = await self.signaling.forward(webrtc_id, parsed)
                         session.avatar_webrtc_id = webrtc_id

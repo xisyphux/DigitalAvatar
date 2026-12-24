@@ -65,6 +65,40 @@ services:
               device_ids: ["${DA_OAC_GPU:-0}"]
               capabilities: [gpu]
 
+  speech:
+    # Speech service (services/speech; profile speech, added by scripts/compose_up.sh when DA_SPEECH_URL is set):
+    # a Qwen3-ASR second pass for OAC's SenseVoice and voice-cloning TTS for the owner's voice. Loopback only; OAC
+    # and the orchestrator call it with DA_INTERNAL_LLM_KEY. Weights are bind-mounted, nothing is downloaded.
+    profiles: ["speech"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/speech.Dockerfile
+      args:
+        DA_UID: ${DA_UID:-1000}
+        DA_GID: ${DA_GID:-1000}
+    image: ${DA_SPEECH_IMAGE:-da-speech:dev}
+    network_mode: host
+    init: true
+    environment:
+      DA_SPEECH_TOKEN: ${DA_INTERNAL_LLM_KEY:?set DA_INTERNAL_LLM_KEY in deploy/.env}
+      DA_SPEECH_PORT: ${DA_SPEECH_PORT:-8291}
+      DA_SPEECH_ASR: ${DA_SPEECH_ASR-qwen3-asr:/models/Qwen3-ASR-0.6B}
+      DA_SPEECH_ASR_CONTEXT: ${DA_SPEECH_ASR_CONTEXT:-}
+      DA_SPEECH_TTS: ${DA_SPEECH_TTS-cosyvoice3:/models/Fun-CosyVoice3-0.5B-2512}
+      DA_SPEECH_TTS_HOP: ${DA_SPEECH_TTS_HOP:-15}
+    volumes:
+      - ../third_party/speech/models:/models:ro
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${DA_SPEECH_GPU:-1}"]
+              capabilities: [gpu]
+
   coturn:
     profiles: ["turn"]
     image: coturn/coturn:4.6

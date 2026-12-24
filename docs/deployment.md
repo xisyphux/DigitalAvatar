@@ -12,6 +12,7 @@
 | OpenAvatarChat | 8282/TCP（HTTPS，自签名，仅 127.0.0.1） | WebRTC 信令，以及照片暂存与试听用的 `/internal/v1/*`（需内部令牌）；媒体走 aiortc 动态 UDP 端口 |
 | coturn（可选） | 3478/UDP+TCP，中继端口段 | 跨 NAT 时必需 |
 | vLLM（可选） | 8000/TCP | 本地 LLM（`local-llm` profile），仅监听 127.0.0.1，需 API Key |
+| speech（可选） | 8291/TCP | 语音服务（`speech` profile，设 `DA_SPEECH_URL` 时启用）：Qwen3-ASR 第二遍识别、机主声音克隆，仅监听 127.0.0.1，见 [services/speech](../services/speech/README.md) |
 
 生产环境需在 8100/8282 前放 TLS 反向代理，并只对外开放必要端口。容器使用 `network_mode: host`，原因见 [ADR-0004](decisions/0004-native-oac-first-host-network.md)。
 
@@ -188,7 +189,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 - **活动会话保护**：`restart`、`start --build`、`stop`、`down` 会先读取编排器 `/readyz`，有活动会话时拒绝执行，加 `--force` 才继续（会中断通话）。`--dry-run` 只打印将执行的命令。
 - **等待就绪**：要求容器 `running` 且 `healthy`，编排器还要求 `/readyz` 为 `ok`。容器退出或反复重启时立即失败并打印最近 30 行日志，不会空等到超时（`--timeout` 默认 300 s，`--no-wait` 不等待）。
 - **用于监控**：容器或 `/readyz` 异常时 `status` 退出码为 1，可以接到 cron / systemd 做探活。其余退出码：`2` 参数错误，`130` 被 Ctrl-C 中断。
-- **范围**：管理 `oac` 与 `orchestrator`，以及当前配置要求运行的 GPU 服务：`COMPOSE_PROFILES=local-llm` 时的 `vllm`，整图渲染器为 `realita` 时的 `realita`。不指定服务的 `start`/`restart` 会一并启动并等待它们，`status` 也会显示它们。coturn（`turn`）档位未纳入，仍用 `scripts/compose_up.sh --profile …`。
+- **范围**：管理 `oac` 与 `orchestrator`，以及当前配置要求运行的 GPU 服务：`COMPOSE_PROFILES=local-llm` 时的 `vllm`，整图渲染器为 `realita` 时的 `realita`，设了 `DA_SPEECH_URL` 时的 `speech`。不指定服务的 `start`/`restart` 会一并启动并等待它们，`status` 也会显示它们。coturn（`turn`）档位未纳入，仍用 `scripts/compose_up.sh --profile …`。
 - **客户端**：`client` 在有桌面的机器上运行（没有 `DISPLAY` 的 Linux 服务器会拒绝），按需 `npm ci` 后启动 Electron，并先检查服务器 `/readyz` 与开发模式的 CORS 来源。脚本只用标准库，macOS 自带的 Python 3.9 可直接运行。在本机 Xvfb 中实测启动过 Electron 窗口；Mac / Windows 真机未测。
 - **切换整图模型**：`model ditto|flashhead|realita` 改写 `deploy/.env` 的 `DA_WHOLE_SCENE_RENDERER`，执行 `compose_up.sh --force-recreate` 并等待就绪；同一模型只确保服务在运行，不重建。切到 `realita` 时，同卡的本地 vLLM 自动停用，LLM 改走 `DA_REALITA_LLM_PROVIDER`（默认 `codex`），切回后恢复（[Realita 实时体验模式](realita-live.md#启用与恢复)）。2026-12-18 在真实服务上依次执行 Realita → Ditto → Realita → Ditto 三次切换，用时 158 s、95 s、155 s。
 - **验证情况**：单元测试覆盖参数解析、会话守卫、就绪等待与失败路径（`tests/test_simple_run.py`）；真实服务上执行过 `status`、`logs`、`--dry-run` 与两次 `restart --build oac`。**`stop` / `down` / `start` 只做过 `--dry-run` 与单元测试，没有在真实服务上执行。**

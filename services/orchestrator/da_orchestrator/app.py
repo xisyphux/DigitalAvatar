@@ -21,6 +21,7 @@ from da_orchestrator.motions import MotionRouter
 from da_orchestrator.presentation import PresentationService
 from da_orchestrator.providers import LLMProvider, VLMProvider, build_llm, build_vlm
 from da_orchestrator.session import SessionManager
+from da_orchestrator.speech import SpeechServiceClient
 from da_orchestrator.ws import ControlChannel
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ async def _warmup(llm: LLMProvider) -> None:
 
 def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = None,
                vlm: VLMProvider | None = None, signaling: OacSignalingClient | None = None,
-               cleanup_interval_s: float = 5.0) -> FastAPI:
+               speech: SpeechServiceClient | None = None, cleanup_interval_s: float = 5.0) -> FastAPI:
     settings = settings or Settings()
     metrics = Metrics()
     manager = SessionManager(settings, metrics)
@@ -50,10 +51,13 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
         settings.oac_base_url, verify_tls=settings.oac_verify_tls, timeout_s=settings.oac_request_timeout_s,
         internal_key=settings.internal_llm_key.get_secret_value(),
     )
+    if speech is None and settings.speech_url:
+        speech = SpeechServiceClient(settings.speech_url, token=settings.internal_llm_key.get_secret_value(),
+                                     timeout_s=settings.speech_timeout_s)
     motions = MotionRouter(signaling, metrics)
     presentations = PresentationService(settings, metrics) if settings.presentation_enabled else None
     control = ControlChannel(settings, manager, auth, metrics, motions, presentations)
-    api = Api(settings, manager, auth, metrics, control, signaling, presentations)
+    api = Api(settings, manager, auth, metrics, control, signaling, presentations, speech)
     proxy = LLMProxy(settings, manager, auth, metrics, llm, vlm, motions, presentations)
 
     @asynccontextmanager
@@ -70,6 +74,8 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
             await llm.aclose()
             await vlm.aclose()
             await signaling.aclose()
+            if speech is not None:
+                await speech.aclose()
 
     app = FastAPI(title="DigitalAvatar Orchestrator", version="0.1.0", lifespan=lifespan)
     app.add_middleware(

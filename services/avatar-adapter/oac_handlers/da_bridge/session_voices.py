@@ -2,6 +2,7 @@
 
 The orchestrator forwards the voice with the photo for one exact RTC ID; the TTS handler claims it when that
 session's context is created. ``None`` fields fall back to the handler's configured voice, rate and pitch.
+``clone:<id>`` is the caller's own voice, registered with the speech service by the orchestrator.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ VOICES = frozenset({
     "zh-CN-YunjianNeural", "zh-CN-YunyangNeural", "zh-CN-liaoning-XiaobeiNeural", "zh-CN-shaanxi-XiaoniNeural",
     "zh-HK-HiuMaanNeural", "zh-HK-WanLungNeural", "zh-TW-HsiaoChenNeural", "zh-TW-HsiaoYuNeural",
 })
+CLONE_PREFIX = "clone:"
+_CLONE = re.compile(r"clone:[0-9a-f]{32}")
 _RATE = re.compile(r"[+-](\d{1,3})%")
 _PITCH = re.compile(r"[+-](\d{1,2})Hz")
 _RATE_LIMITS = (-50, 100)
@@ -40,7 +43,7 @@ def _signed(value: str) -> int:
 
 def parse_voice(voice: str | None, rate: str | None, pitch: str | None) -> VoiceChoice:
     """Validate client-supplied voice settings; raises ``ValueError`` on anything outside the offered range."""
-    if voice is not None and voice not in VOICES:
+    if voice is not None and voice not in VOICES and _CLONE.fullmatch(voice) is None:
         raise ValueError("unsupported voice")
     if rate is not None and (_RATE.fullmatch(rate) is None or not _RATE_LIMITS[0] <= _signed(rate) <= _RATE_LIMITS[1]):
         raise ValueError("rate must be a signed percentage between -50% and +100%")

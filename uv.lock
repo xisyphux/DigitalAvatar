@@ -11,6 +11,7 @@ members = [
     "da-avatar-adapter",
     "da-orchestrator",
     "da-protocol",
+    "da-speech",
     "digital-avatar-workspace",
 ]
 
@@ -417,6 +418,25 @@ dependencies = [
 requires-dist = [{ name = "pydantic", specifier = ">=2.9,<3" }]
 
 [[package]]
+name = "da-speech"
+version = "0.1.0"
+source = { editable = "services/speech" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "numpy" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115,<1" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "pydantic", specifier = ">=2.9,<3" },
+    { name = "uvicorn", specifier = ">=0.32" },
+]
+
+[[package]]
 name = "digital-avatar-workspace"
 version = "0.1.0"
 source = { virtual = "." }
@@ -426,6 +446,7 @@ dev = [
     { name = "da-avatar-adapter" },
     { name = "da-orchestrator" },
     { name = "da-protocol" },
+    { name = "da-speech" },
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "mypy" },
@@ -442,6 +463,7 @@ dev = [
     { name = "da-avatar-adapter", editable = "services/avatar-adapter" },
     { name = "da-orchestrator", editable = "services/orchestrator" },
     { name = "da-protocol", editable = "packages/protocol/python" },
+    { name = "da-speech", editable = "services/speech" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "mypy", specifier = ">=1.13" },

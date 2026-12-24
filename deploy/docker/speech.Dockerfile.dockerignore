@@ -1,0 +1,11 @@
+**
+!deploy/docker/speech/requirements.lock.txt
+!deploy/docker/speech/requirements.cuda.lock.txt
+!services/speech/da_speech/**
+!third_party/CosyVoice/LICENSE
+!third_party/CosyVoice/cosyvoice/**
+!third_party/CosyVoice/third_party/Matcha-TTS/LICENSE
+!third_party/CosyVoice/third_party/Matcha-TTS/matcha/**
+**/.git
+**/__pycache__
+**/*.pyc

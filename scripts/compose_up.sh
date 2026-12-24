@@ -66,6 +66,16 @@ if [[ "${DA_AVATAR_ENGINE:-liteavatar}" == flashhead-lite && "${DA_WHOLE_SCENE_R
   fi
 fi
 
+# Speech service (services/speech): only with DA_SPEECH_URL; OAC and the orchestrator get the URL from deploy/.env.
+if [[ -n "${DA_SPEECH_URL:-}" ]]; then
+  for spec in "${DA_SPEECH_ASR-qwen3-asr:/models/Qwen3-ASR-0.6B}" "${DA_SPEECH_TTS-cosyvoice3:/models/Fun-CosyVoice3-0.5B-2512}"; do
+    [[ -z "$spec" ]] && continue
+    model="$ROOT/third_party/speech/models/${spec#*:/models/}"
+    [[ -d "$model" ]] || { echo "missing $model (services/speech/README.md)" >&2; exit 1; }
+  done
+  global+=(--profile speech)
+fi
+
 COMPOSE=(docker compose -f "$ROOT/deploy/docker-compose.yml")
 if [[ "${DA_LLM_PROVIDER:-mock}" == codex || "${DA_VLM_PROVIDER:-mock}" == codex ]]; then
   codex_dir="${DA_CODEX_HOST_DIR:-$HOME/.codex}"

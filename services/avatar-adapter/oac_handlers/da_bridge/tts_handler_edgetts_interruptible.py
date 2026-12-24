@@ -25,6 +25,8 @@ Two further deviations from upstream (both measured, see docs/benchmarks/latency
   per sentence, whose handshake alone costs 0.4-0.95 s of every reply's first-audio latency.
 * Pooled audio is decoded and submitted as it streams in rather than once a sentence is complete, and the
   first clause of each reply is spoken on its own, so speech starts before the first full sentence exists.
+* A session voice ``clone:<id>`` (the caller's own voice) is synthesized by the speech service (services/speech)
+  and streamed the same way; if the service fails before a sentence has audio, that sentence uses Edge TTS.
 
 """
 
@@ -58,7 +60,8 @@ from da_bridge.edge_tts_pool import EdgeTTSPool
 from da_bridge.llm_handler_orchestrator_bridge import FILLER_META
 from da_bridge.playback_correlation import REPLY_AUDIO_COMPLETE
 from da_bridge.session_portraits import VoicePreviewBusy
-from da_bridge.session_voices import SESSION_VOICES, VoiceChoice
+from da_bridge.session_voices import CLONE_PREFIX, SESSION_VOICES, VoiceChoice
+from da_bridge.speech_client import SpeechClient, SpeechServiceError
 
 _MAX_DROPPED = 64
 _SYNTH_WORKERS = 3
@@ -312,6 +315,9 @@ class TTSInterruptibleConfig(_upstream_tts.TTSConfig):
         default=0.25, ge=0,
         description="Repeat a reply's first Edge TTS request on a second connection if it has no audio after this "
                     "many seconds, keeping whichever delivers first; 0 disables. Needs persistent connections.")
+    speech_url: str = Field(default="", description="Speech service for cloned voices; empty disables them.")
+    speech_token_env: str = Field(default="DA_INTERNAL_LLM_KEY", description="Env var holding the service token.")
+    speech_timeout_s: float = Field(default=5.0, gt=0, description="Connect timeout for cloned-voice synthesis.")
 
 
 class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
@@ -324,6 +330,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         self.first_clause_split = True
         self.animal_voice = "zh-CN-XiaoyiNeural"
         self.hedge_after_s = 0.0
+        self.da_speech: Optional[SpeechClient] = None
         self._fillers: Set[str] = set()
         self._filler_audio: Dict[Tuple[Optional[Voice], str], np.ndarray] = {}
         self._previews: "OrderedDict[Voice, bytes]" = OrderedDict()
@@ -343,6 +350,9 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         self.first_clause_split = getattr(handler_config, "first_clause_split", True)
         self.animal_voice = getattr(handler_config, "animal_voice", self.animal_voice)
         self.hedge_after_s = getattr(handler_config, "hedge_after_s", 0.25)
+        self.da_speech = SpeechClient.from_config(getattr(handler_config, "speech_url", ""),
+                                                  getattr(handler_config, "speech_token_env", "DA_INTERNAL_LLM_KEY"),
+                                                  getattr(handler_config, "speech_timeout_s", 5.0))
         if self.da_pool is not None:
             self.da_pool.close()
             self.da_pool = None
@@ -463,6 +473,10 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
 
     def _speak_uncached(self, text: str, emit: Callable[[np.ndarray], None], voice: Optional[Voice],
                         hedge: bool) -> None:
+        if voice is not None and voice[0].startswith(CLONE_PREFIX):
+            if self._speak_cloned(text, emit, voice[0][len(CLONE_PREFIX):]):
+                return
+            voice = None  # the configured Edge voice
         if self.da_pool is None:
             emit(self._synthesize(text) if voice is None else self._synthesize(text, voice))
             return
@@ -481,6 +495,29 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         self.da_pool.synthesize_stream(text, on_audio, voice=name, rate=rate, pitch=pitch,
                                        hedge_after_s=self.hedge_after_s if hedge and self.hedge_after_s > 0 else None)
         on_audio(None)
+
+    def _speak_cloned(self, text: str, emit: Callable[[np.ndarray], None], voice_id: str) -> bool:
+        """Streams ``text`` in the cloned voice; False if nothing was spoken and Edge TTS should say it instead."""
+        if self.da_speech is None:
+            logger.warning("DigitalAvatar TTS: cloned voice requested but speech_url is not configured")
+            return False
+        spoken = [False]
+        target = self.sample_rate or 24000  # the AVATAR_AUDIO definition
+
+        def piece(audio: np.ndarray, rate: int) -> None:
+            if rate != target:
+                audio = librosa.resample(audio, orig_sr=rate, target_sr=target)
+            spoken[0] = True
+            emit(audio[np.newaxis, ...])
+
+        try:
+            self.da_speech.synthesize(voice_id, text, piece)
+        except SpeechServiceError as exc:
+            if spoken[0]:
+                raise  # half a sentence was spoken; repeating it in another voice would be worse
+            logger.warning(f"DigitalAvatar TTS: cloned voice failed ({exc}); using Edge TTS for: {text}")
+            return False
+        return True
 
     def _synthesize(self, text: str, voice: Optional[Voice] = None) -> np.ndarray:
         name, rate, pitch = voice or (self.voice, self.rate, self.pitch)
