@@ -24,8 +24,9 @@ from da_protocol import models as m
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from da_orchestrator.agent import run_tool_loop
+from da_orchestrator.agent import ToolExecutor, run_tool_loop
 from da_orchestrator.auth import Authenticator, AuthError
+from da_orchestrator.client_actions import ClientActionExecutor, action_notes, action_tools
 from da_orchestrator.config import Settings
 from da_orchestrator.fusion import build_context_message, clock_text, needs_vision
 from da_orchestrator.metrics import Metrics
@@ -65,6 +66,8 @@ class PreparedTurn:
     # "agent": skills are active and the model may call presenter tools; "narration": one slide of a talk.
     kind: Literal["chat", "agent", "narration"] = "chat"
     tools: list[dict[str, Any]] | None = None
+    # Runs the tool calls: the presenter, or a ClientActionExecutor in front of it (protocol 1.9 client actions).
+    executor: ToolExecutor | None = None
     presenter: Presenter | None = None
     token: str | None = None
     # Spoken instead of asking the LLM (a bare presenter command such as "继续").
@@ -182,6 +185,9 @@ class LLMProxy:
         context = build_context_message(summary, vision_note=vision_note, vision_unavailable_reason=unavailable,
                                         clock=clock)
         extra = [{"role": "system", "content": note} for note in (context, motion_note) if note]
+        client_tools = action_tools(session) if isinstance(self.llm, ToolCallingLLM) else []
+        if client_tools:
+            extra += [{"role": "system", "content": note} for note in action_notes(session)]
         if presenter is not None and session is not None:
             extra += [{"role": "system", "content": skills_message(session.skills)},
                       {"role": "system", "content": presenter.context_message()}]
@@ -193,10 +199,16 @@ class LLMProxy:
             # An executed spoken command must not be repeated by a tool call (it would skip a slide twice). A bare
             # command gets a fixed confirmation: models tend to start narrating (and inventing) the next slide.
             bare = command is not None and len(re.sub(r"\s+", "", user_text)) <= BARE_COMMAND_CHARS
+            executor: ToolExecutor = (ClientActionExecutor(session, self.metrics, presenter, user_text=user_text)
+                                      if client_tools else presenter)
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, kind="agent",
-                                tools=None if command is not None else TOOLS, presenter=presenter,
+                                tools=None if command is not None else [*TOOLS, *client_tools], executor=executor,
+                                presenter=presenter,
                                 fixed_reply=command.reply if bare and command is not None else None,
                                 avatar_text_stream_key=avatar_text_stream_key)
+        if client_tools and session is not None:
+            return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, tools=client_tools,
+                                executor=ClientActionExecutor(session, self.metrics, user_text=user_text))
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
 
     def _presenter_for(self, session: Session | None) -> Presenter | None:
@@ -265,8 +277,8 @@ class LLMProxy:
                 stream: AsyncIterator[str]
                 if prepared.fixed_reply is not None:
                     stream = _single(prepared.fixed_reply)
-                elif prepared.tools and prepared.presenter is not None and isinstance(self.llm, ToolCallingLLM):
-                    stream = run_tool_loop(self.llm, prepared.messages, prepared.tools, prepared.presenter,
+                elif prepared.tools and prepared.executor is not None and isinstance(self.llm, ToolCallingLLM):
+                    stream = run_tool_loop(self.llm, prepared.messages, prepared.tools, prepared.executor,
                                            max_tokens=self.settings.llm_max_tokens,
                                            max_steps=self.settings.presentation_tool_steps)
                 else:

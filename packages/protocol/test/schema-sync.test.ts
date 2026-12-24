@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { generateValidatorSource, OUTPUT_PATH } from "../scripts/gen-validators.mjs";
 import {
   AVATAR_TEXT_STREAM_KEY_RE,
+  CLIENT_ACTION_STATUSES,
+  CLIENT_ACTIONS,
   CLIENT_EVENT_TYPES,
   CLOSE_REASONS,
   ERROR_CODES,
@@ -59,6 +61,8 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     ["PresentationAction", PRESENTATION_ACTIONS],
     ["PresentationFileStatus", PRESENTATION_FILE_STATUSES],
     ["SlideImages", SLIDE_IMAGES],
+    ["ClientAction", CLIENT_ACTIONS],
+    ["ClientActionStatus", CLIENT_ACTION_STATUSES],
   ] as const)("enum %s matches", (name, values) => {
     expect([...values].sort()).toEqual(schemaEnum(name));
   });
@@ -92,6 +96,7 @@ describe("helpers", () => {
   it("accepts any 1.x schema version and rejects other majors", () => {
     expect(isSupportedSchemaVersion("1.7")).toBe(true);
     expect(isSupportedSchemaVersion("1.8")).toBe(true);
+    expect(isSupportedSchemaVersion("1.9")).toBe(true);
     expect(isSupportedSchemaVersion("2.0")).toBe(false);
     expect(isSupportedSchemaVersion("v1")).toBe(false);
   });

@@ -88,6 +88,13 @@ export type PresentationFileStatus = (typeof PRESENTATION_FILE_STATUSES)[number]
 export const SLIDE_IMAGES = ["pending", "ready", "unavailable"] as const;
 export type SlideImages = (typeof SLIDE_IMAGES)[number];
 
+/** Since 1.9. Actions the LLM may ask a client to carry out (see ACTION_CAPABILITY_PREFIX). */
+export const CLIENT_ACTIONS = ["end_call"] as const;
+export type ClientAction = (typeof CLIENT_ACTIONS)[number];
+
+export const CLIENT_ACTION_STATUSES = ["done", "denied", "failed", "unsupported"] as const;
+export type ClientActionStatus = (typeof CLIENT_ACTION_STATUSES)[number];
+
 // --------------------------------------------------------------------------- envelope
 
 export interface EventEnvelope {
@@ -212,6 +219,14 @@ export interface PresentationFileStatusPayload {
   message?: string;
 }
 
+/** Since 1.9. Outcome of a client.action_request. */
+export interface ClientActionResultPayload {
+  request_id: string;
+  status: ClientActionStatus;
+  /** ≤ 256 characters. */
+  message?: string;
+}
+
 /** Since 1.7. End or failure of the active local slide video. */
 export interface PresentationVideoStatusPayload {
   video_id: string;
@@ -292,6 +307,18 @@ export interface AvatarMotionStatePayload {
 }
 
 /** Since 1.2. The LLM asked to open a deck; upload it only if `path` is written in the user's skills. */
+/**
+ * Since 1.9. Sent only to clients whose session.hello announced `${ACTION_CAPABILITY_PREFIX}${action}`.
+ */
+export interface ClientActionRequestPayload {
+  request_id: string;
+  action: ClientAction;
+  /** Why the LLM asked (for logs), ≤ 256 characters. */
+  reason?: string;
+  /** Carry the action out once the avatar has finished speaking its current reply (default true). */
+  after_speech?: boolean;
+}
+
 export interface PresentationFileRequestPayload {
   request_id: string;
   path: string;
@@ -395,6 +422,7 @@ export type PresentationFileStatusEvent = Event<"presentation.file_status", Pres
 export type PresentationVideoStatusEvent = Event<"presentation.video_status", PresentationVideoStatusPayload>;
 export type PresentationWebsiteContentEvent = Event<"presentation.website_content", PresentationWebsiteContentPayload>;
 export type PresentationWebsitePositionEvent = Event<"presentation.website_position", PresentationWebsitePositionPayload>;
+export type ClientActionResult = Event<"client.action_result", ClientActionResultPayload>;
 
 export type SessionWelcome = Event<"session.welcome", WelcomePayload>;
 export type SessionPong = Event<"session.pong", PongPayload>;
@@ -407,6 +435,7 @@ export type FusionState = Event<"fusion.state", FusionStatePayload>;
 export type AvatarMotionState = Event<"avatar.motion_state", AvatarMotionStatePayload>;
 export type PresentationFileRequest = Event<"presentation.file_request", PresentationFileRequestPayload>;
 export type PresentationState = Event<"presentation.state", PresentationStatePayload>;
+export type ClientActionRequest = Event<"client.action_request", ClientActionRequestPayload>;
 export type ErrorEvent = Event<"error", ErrorPayload>;
 export type SessionClosing = Event<"session.closing", ClosingPayload>;
 
@@ -427,7 +456,8 @@ export type ClientEvent =
   | PresentationFileStatusEvent
   | PresentationVideoStatusEvent
   | PresentationWebsiteContentEvent
-  | PresentationWebsitePositionEvent;
+  | PresentationWebsitePositionEvent
+  | ClientActionResult;
 
 export type ServerEvent =
   | SessionWelcome
@@ -442,6 +472,7 @@ export type ServerEvent =
   | AvatarMotionState
   | PresentationFileRequest
   | PresentationState
+  | ClientActionRequest
   | ErrorEvent
   | SessionClosing;
 
@@ -463,6 +494,7 @@ export const CLIENT_EVENT_TYPES = [
   "presentation.video_status",
   "presentation.website_content",
   "presentation.website_position",
+  "client.action_result",
 ] as const satisfies readonly ClientEvent["type"][];
 
 export const SERVER_EVENT_TYPES = [
@@ -478,6 +510,7 @@ export const SERVER_EVENT_TYPES = [
   "avatar.motion_state",
   "presentation.file_request",
   "presentation.state",
+  "client.action_request",
   "error",
   "session.closing",
 ] as const satisfies readonly ServerEvent["type"][];

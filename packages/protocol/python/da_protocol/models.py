@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "1.8"
+SCHEMA_VERSION = "1.9"
 AVATAR_TEXT_STREAM_KEY_PATTERN = r"^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
@@ -36,6 +36,9 @@ MAX_DECK_SLIDES = 300
 MAX_TALK_BUDGET_MS = 3 * 3600 * 1000
 MAX_HISTORY_MESSAGES = 200
 MAX_HISTORY_MESSAGE_CHARS = 4_000
+# Since 1.9: a client that can carry out ``client.action_request`` for an action announces it in
+# ``session.hello.capabilities`` as this prefix plus the action name, e.g. ``action.end_call``.
+ACTION_CAPABILITY_PREFIX = "action."
 
 Identifier = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
 # Preset avatar motion id, e.g. ``raise_hand`` (the avatar engine publishes the available set per session).
@@ -170,6 +173,19 @@ class SlideImages(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class ClientAction(StrEnum):
+    """Since 1.9: things the LLM may ask the client to do (only if the client announced the capability)."""
+
+    END_CALL = "end_call"
+
+
+class ClientActionStatus(StrEnum):
+    DONE = "done"
+    DENIED = "denied"
+    FAILED = "failed"
+    UNSUPPORTED = "unsupported"
+
+
 # --------------------------------------------------------------------------- envelope
 
 
@@ -292,6 +308,12 @@ class PresentationVideoStatusPayload(_Model):
     status: Literal["ended", "error"]
 
 
+class ClientActionResultPayload(_Model):
+    request_id: Identifier = Field(description="Echo of client.action_request.request_id.")
+    status: ClientActionStatus
+    message: Annotated[str, Field(max_length=256)] = ""
+
+
 class PresentationWebsiteSection(_Model):
     title: Annotated[str, Field(min_length=1, max_length=160)]
     text: Annotated[str, Field(min_length=1, max_length=1000)]
@@ -393,6 +415,14 @@ class PresentationFileRequestPayload(_Model):
     max_bytes: Annotated[int, Field(ge=1)]
     upload_url: str = Field(description="PUT the file bytes here with the session token.")
     timeout_ms: Annotated[int, Field(ge=1000, le=600_000)]
+
+
+class ClientActionRequestPayload(_Model):
+    request_id: Identifier
+    action: ClientAction
+    reason: Annotated[str, Field(max_length=256)] = Field(default="", description="Why the LLM asked, for logs.")
+    after_speech: bool = Field(
+        default=True, description="Carry the action out once the avatar has finished speaking its current reply.")
 
 
 class SlideSummary(_Model):
@@ -554,6 +584,13 @@ class PresentationWebsitePositionEvent(EventBase):
     payload: PresentationWebsitePositionPayload
 
 
+class ClientActionResult(EventBase):
+    """Since 1.9: outcome of a client.action_request."""
+
+    type: Literal["client.action_result"] = "client.action_result"
+    payload: ClientActionResultPayload
+
+
 class SessionWelcome(EventBase):
     type: Literal["session.welcome"] = "session.welcome"
     payload: WelcomePayload
@@ -615,6 +652,13 @@ class PresentationState(EventBase):
     payload: PresentationStatePayload
 
 
+class ClientActionRequest(EventBase):
+    """Since 1.9: the LLM asked the client to act (e.g. hang up the phone call it is answering)."""
+
+    type: Literal["client.action_request"] = "client.action_request"
+    payload: ClientActionRequestPayload
+
+
 class ErrorEvent(EventBase):
     type: Literal["error"] = "error"
     payload: ErrorPayload
@@ -642,7 +686,8 @@ ClientEvent = Annotated[
     | PresentationFileStatusEvent
     | PresentationVideoStatusEvent
     | PresentationWebsiteContentEvent
-    | PresentationWebsitePositionEvent,
+    | PresentationWebsitePositionEvent
+    | ClientActionResult,
     Field(discriminator="type"),
 ]
 
@@ -659,6 +704,7 @@ ServerEvent = Annotated[
     | AvatarMotionState
     | PresentationFileRequest
     | PresentationState
+    | ClientActionRequest
     | ErrorEvent
     | SessionClosing,
     Field(discriminator="type"),
@@ -684,6 +730,7 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         PresentationVideoStatusEvent,
         PresentationWebsiteContentEvent,
         PresentationWebsitePositionEvent,
+        ClientActionResult,
     )
 )
 SERVER_EVENT_TYPES: frozenset[str] = frozenset(
@@ -701,6 +748,7 @@ SERVER_EVENT_TYPES: frozenset[str] = frozenset(
         AvatarMotionState,
         PresentationFileRequest,
         PresentationState,
+        ClientActionRequest,
         ErrorEvent,
         SessionClosing,
     )

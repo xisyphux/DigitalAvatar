@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://digital-avatar.local/schema/protocol.schema.json",
   "title": "DigitalAvatar control protocol",
-  "x-schema-version": "1.8",
+  "x-schema-version": "1.9",
   "x-trigger-token-prefix": "DATRIGGER",
   "x-roots": [
     "ClientEvent",
@@ -20,7 +20,7 @@
     "AssistantTurn": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -136,7 +136,7 @@
       "description": "Since 1.1: ask the avatar to play a preset motion (whole-photo Realita sessions).",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -225,7 +225,7 @@
       "description": "Since 1.1: outcome of a motion request, including motions recognised in the user's speech.",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -350,7 +350,7 @@
       "description": "Since 1.2: the avatar reply started / finished / was cut off on the client (paces presentations).",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -423,7 +423,7 @@
     "AvatarTrigger": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -493,11 +493,238 @@
       "title": "AvatarTrigger",
       "type": "object"
     },
+    "ClientAction": {
+      "description": "Since 1.9: things the LLM may ask the client to do (only if the client announced the capability).",
+      "enum": [
+        "end_call"
+      ],
+      "title": "ClientAction",
+      "type": "string"
+    },
+    "ClientActionRequest": {
+      "description": "Since 1.9: the LLM asked the client to act (e.g. hang up the phone call it is answering).",
+      "properties": {
+        "schema_version": {
+          "default": "1.9",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "client.action_request",
+          "default": "client.action_request",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ClientActionRequestPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ClientActionRequest",
+      "type": "object"
+    },
+    "ClientActionRequestPayload": {
+      "properties": {
+        "request_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "action": {
+          "$ref": "#/$defs/ClientAction"
+        },
+        "reason": {
+          "default": "",
+          "description": "Why the LLM asked, for logs.",
+          "maxLength": 256,
+          "title": "Reason",
+          "type": "string"
+        },
+        "after_speech": {
+          "default": true,
+          "description": "Carry the action out once the avatar has finished speaking its current reply.",
+          "title": "After Speech",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request_id",
+        "action"
+      ],
+      "title": "ClientActionRequestPayload",
+      "type": "object"
+    },
+    "ClientActionResult": {
+      "description": "Since 1.9: outcome of a client.action_request.",
+      "properties": {
+        "schema_version": {
+          "default": "1.9",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "client.action_result",
+          "default": "client.action_result",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ClientActionResultPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ClientActionResult",
+      "type": "object"
+    },
+    "ClientActionResultPayload": {
+      "properties": {
+        "request_id": {
+          "description": "Echo of client.action_request.request_id.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ClientActionStatus"
+        },
+        "message": {
+          "default": "",
+          "maxLength": 256,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "status"
+      ],
+      "title": "ClientActionResultPayload",
+      "type": "object"
+    },
+    "ClientActionStatus": {
+      "enum": [
+        "done",
+        "denied",
+        "failed",
+        "unsupported"
+      ],
+      "title": "ClientActionStatus",
+      "type": "string"
+    },
     "ClientEvent": {
       "discriminator": {
         "mapping": {
           "avatar.motion": "#/$defs/AvatarMotion",
           "avatar.playback": "#/$defs/AvatarPlayback",
+          "client.action_result": "#/$defs/ClientActionResult",
           "consent.update": "#/$defs/ConsentUpdate",
           "control.interrupt": "#/$defs/ControlInterrupt",
           "perception.gesture": "#/$defs/PerceptionGesture",
@@ -567,6 +794,9 @@
         },
         {
           "$ref": "#/$defs/PresentationWebsitePositionEvent"
+        },
+        {
+          "$ref": "#/$defs/ClientActionResult"
         }
       ]
     },
@@ -659,7 +889,7 @@
     "ConsentStateEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -732,7 +962,7 @@
     "ConsentUpdate": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -805,7 +1035,7 @@
     "ControlInterrupt": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -878,7 +1108,7 @@
     "ControlInterruptAck": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1046,7 +1276,7 @@
     "ErrorEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1270,7 +1500,7 @@
     "FusionState": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1592,7 +1822,7 @@
     "PerceptionGesture": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1665,7 +1895,7 @@
     "PerceptionPose": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1738,7 +1968,7 @@
     "PerceptionPresence": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1962,7 +2192,7 @@
       "description": "Since 1.2: presenter buttons (next / previous / goto / pause / resume / stop).",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2063,7 +2293,7 @@
       "description": "Since 1.2: the LLM asked to open a deck; the client uploads it if the path is in the user's skills.",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2192,7 +2422,7 @@
       "description": "Since 1.2: the client refused or failed a presentation.file_request (success is the REST upload).",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2293,7 +2523,7 @@
       "description": "Since 1.2: deck, current slide and presenter status.",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2561,7 +2791,7 @@
       "description": "Since 1.7: end or failure of a local presentation video segment.",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2661,7 +2891,7 @@
       "description": "Since 1.7: plain text captured from the current presentation website.",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2799,7 +3029,7 @@
       "description": "Since 1.7: completion or failure of scrolling to the current website section.",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2930,6 +3160,7 @@
           "assistant.turn": "#/$defs/AssistantTurn",
           "avatar.motion_state": "#/$defs/AvatarMotionState",
           "avatar.trigger": "#/$defs/AvatarTrigger",
+          "client.action_request": "#/$defs/ClientActionRequest",
           "consent.state": "#/$defs/ConsentStateEvent",
           "control.interrupt_ack": "#/$defs/ControlInterruptAck",
           "error": "#/$defs/ErrorEvent",
@@ -2982,6 +3213,9 @@
           "$ref": "#/$defs/PresentationState"
         },
         {
+          "$ref": "#/$defs/ClientActionRequest"
+        },
+        {
           "$ref": "#/$defs/ErrorEvent"
         },
         {
@@ -2992,7 +3226,7 @@
     "SessionAck": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3065,7 +3299,7 @@
     "SessionClosing": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3138,7 +3372,7 @@
     "SessionHello": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3244,7 +3478,7 @@
     "SessionPing": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3319,7 +3553,7 @@
     "SessionPong": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3439,7 +3673,7 @@
     "SessionWelcome": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3541,7 +3775,7 @@
       "description": "Since 1.2: the user's skill documents (e.g. \"present this PPT\"); offered to the LLM with its tools.",
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3754,7 +3988,7 @@
     "VisionFrame": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3827,7 +4061,7 @@
     "VisionFrameRequest": {
       "properties": {
         "schema_version": {
-          "default": "1.8",
+          "default": "1.9",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"

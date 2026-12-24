@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.9",
+  "type": "client.action_request",
+  "event_id": "srv-action-12",
+  "session_id": "sess-example",
+  "seq": 12,
+  "timestamp_ms": 1730000000200,
+  "source": "orchestrator",
+  "payload": {
+    "request_id": "act-0123456789abcdef",
+    "action": "end_call",
+    "reason": "The caller said goodbye.",
+    "after_speech": true
+  }
+}

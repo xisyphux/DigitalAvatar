@@ -1,0 +1,124 @@
+"""Client actions (protocol 1.9): LLM tools that ask the connected client to act, e.g. hang up a phone call.
+
+A client opts in per action by listing ``action.<name>`` in ``session.hello.capabilities``; other clients never
+see these tools. The tool only sends ``client.action_request``. The client decides whether and when to act
+(``after_speech``: once the avatar has finished its goodbye) and reports back with ``client.action_result``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from da_protocol import models as m
+
+from da_orchestrator.agent import ToolExecutor
+from da_orchestrator.metrics import Metrics
+from da_orchestrator.providers import ToolCall
+from da_orchestrator.session import Session, new_id
+
+log = logging.getLogger(__name__)
+
+END_CALL_TOOL: dict[str, Any] = {"type": "function", "function": {
+    "name": "end_call",
+    "description": "挂断你正在接听的这通电话。只在来电方明确道别（如“再见”“Bye”）或明确要求挂断时调用；"
+                   "来电方提问或你帮不上忙时不要调用。调用后再用一句简短的话道别，说完电话会自动挂断。",
+    "parameters": {"type": "object", "properties": {
+        "reason": {"type": "string", "description": "挂断原因，例如“来电方说再见”"}},
+        "required": []},
+}}
+ACTION_TOOLS: dict[m.ClientAction, dict[str, Any]] = {m.ClientAction.END_CALL: END_CALL_TOOL}
+TOOL_ACTIONS: dict[str, m.ClientAction] = {tool["function"]["name"]: action for action, tool in ACTION_TOOLS.items()}
+
+# Measured against Qwen3.6-35B-A3B (2026-12-24): a looser note hung up on 3 of 6 ordinary questions; this one still
+# called end_call for "What can you do?", hence the goodbye check on the caller's words below.
+CALL_NOTE = ("[电话] 你正在替用户接听一通电话，默认要继续通话、回答来电方的问题。只有当来电方这句话明确道别"
+             "（例如“再见”“拜拜”“Bye”）或明确请你挂断时，才调用 end_call 工具，然后用来电方的语言说一句简短的告别语。"
+             "来电方提问、打招呼、询问你是谁、说“没事”或你帮不上忙时，都不要调用，正常回答即可。拿不准就不要调用。")
+END_CALL_RESULT = "通话会在你说完这句话后自动挂断。现在只说一句简短的告别语，不要再提问。"
+NOT_A_GOODBYE = "来电方没有道别，也没有要求挂断。不要挂断，接着正常回答来电方刚才说的话。"
+# The model alone is not trusted to hang up: the caller's own words must contain a goodbye or a hang-up request.
+_GOODBYE_RE = re.compile(
+    r"再见|拜拜|拜了|挂了|挂吧|挂掉|挂断|挂电话|先这样|就这样吧|没别的事|没有别的事|没其他事|没有其他事|不打扰|"
+    r"回头聊|下次聊|改天聊|结束通话|\b(?:good\s*)?bye\b|bye-?bye|hang\s*up|that'?s\s+all|that\s+is\s+all|"
+    r"talk\s+(?:to\s+you\s+)?later|see\s+you|(?:gotta|have\s+to|got\s+to)\s+go|end\s+(?:the|this)\s+call|take\s+care",
+    re.IGNORECASE)
+
+
+def is_goodbye(text: str) -> bool:
+    return bool(_GOODBYE_RE.search(text))
+
+
+def capability(action: m.ClientAction) -> str:
+    return m.ACTION_CAPABILITY_PREFIX + action.value
+
+
+def action_tools(session: Session | None) -> list[dict[str, Any]]:
+    """Tools for the client actions this session's client announced."""
+    if session is None:
+        return []
+    return [tool for action, tool in ACTION_TOOLS.items() if session.supports(capability(action))]
+
+
+def action_notes(session: Session | None) -> list[str]:
+    if session is not None and session.supports(capability(m.ClientAction.END_CALL)):
+        return [CALL_NOTE]
+    return []
+
+
+def _result(ok: bool, **fields: Any) -> str:
+    return json.dumps({"ok": ok, **fields}, ensure_ascii=False)
+
+
+async def request_action(session: Session, metrics: Metrics, action: m.ClientAction, reason: str) -> str:
+    """Send ``client.action_request`` once per action and session; the text is the tool result for the LLM."""
+    if not session.supports(capability(action)):
+        return _result(False, error="当前客户端不支持这个操作")
+    if action in session.requested_actions:
+        return _result(True, result="已经安排过了，不要再调用。" + END_CALL_RESULT)
+    if not session.connected:
+        metrics.inc("client_actions_total", action=action.value, outcome="offline")
+        return _result(False, error="客户端已断开，无法执行")
+    request_id = new_id("act")
+    session.requested_actions[action] = request_id
+    await session.emit(m.ClientActionRequest, m.ClientActionRequestPayload(
+        request_id=request_id, action=action, reason=reason[:256]))
+    metrics.inc("client_actions_total", action=action.value, outcome="requested")
+    log.info("client action requested", extra={"session_id": session.id, "action": action.value,
+                                               "request_id": request_id})
+    return _result(True, result=END_CALL_RESULT)
+
+
+class ClientActionExecutor:
+    """Runs client-action tools and hands every other tool to ``fallback`` (the PPT presenter)."""
+
+    def __init__(self, session: Session, metrics: Metrics, fallback: ToolExecutor | None = None, *,
+                 user_text: str = "") -> None:
+        self.session = session
+        self.metrics = metrics
+        self.fallback = fallback
+        self.user_text = user_text
+
+    def preamble(self, call: ToolCall) -> str | None:
+        if call.name in TOOL_ACTIONS or self.fallback is None:
+            return None
+        return self.fallback.preamble(call)
+
+    async def execute(self, call: ToolCall) -> str:
+        action = TOOL_ACTIONS.get(call.name)
+        if action is None:
+            if self.fallback is not None:
+                return await self.fallback.execute(call)
+            return _result(False, error=f"未知工具 {call.name}")
+        try:
+            args = json.loads(call.arguments or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        reason = str(args.get("reason") or "") if isinstance(args, dict) else ""
+        if action == m.ClientAction.END_CALL and not is_goodbye(self.user_text):
+            self.metrics.inc("client_actions_total", action=action.value, outcome="blocked")
+            log.info("end_call without a goodbye from the caller ignored", extra={"session_id": self.session.id})
+            return _result(False, error=NOT_A_GOODBYE)
+        return await request_action(self.session, self.metrics, action, reason)

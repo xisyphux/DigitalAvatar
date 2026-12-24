@@ -88,6 +88,7 @@ class ControlChannel:
 
     async def _on_hello(self, session: Session, hello: m.SessionHello) -> None:
         session.clock_offset_ms = now_ms() - hello.timestamp_ms
+        session.capabilities = frozenset(hello.payload.capabilities)
         resume_from = hello.payload.resume_from_server_seq
         replay: list[str] | None = None
         if resume_from is not None:
@@ -347,6 +348,16 @@ class ControlChannel:
                                                 event: m.PresentationWebsitePositionEvent) -> None:
         if session.presenter is not None:
             session.presenter.on_website_position(event.payload)
+
+    async def _on_client_action_result(self, session: Session, event: m.ClientActionResult) -> None:
+        payload = event.payload
+        action = next((a for a, rid in session.requested_actions.items() if rid == payload.request_id), None)
+        if action is None:
+            log.info("result for an unknown client action ignored", extra={"session_id": session.id})
+            return
+        self.metrics.inc("client_actions_total", action=action.value, outcome=payload.status.value)
+        log.info("client action result", extra={"session_id": session.id, "action": action.value,
+                                                "status": payload.status.value, "detail": payload.message[:200]})
 
     async def _on_avatar_motion(self, session: Session, event: m.AvatarMotion) -> None:
         if session.is_stale(event.timestamp_ms):

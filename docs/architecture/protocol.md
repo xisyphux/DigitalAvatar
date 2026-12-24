@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.8",
+  "schema_version": "1.9",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -55,7 +55,7 @@
 
 | type | payload 要点 | 处理 |
 | --- | --- | --- |
-| `session.hello` | `client{platform,app_version}`、`resume_from_server_seq?`、`capabilities[]` | 必须是第一条（10 s 内），否则 4400/4408 |
+| `session.hello` | `client{platform,app_version}`、`resume_from_server_seq?`、`capabilities[]` | 必须是第一条（10 s 内），否则 4400/4408。1.9 起，`capabilities` 中的 `action.<动作>`（如 `action.end_call`）表示客户端能执行该动作，编排器只给这样的会话提供对应的 LLM 工具 |
 | `session.ping` | `nonce` | 回 `session.pong`（含两端时间戳，可估算 RTT/时钟偏差） |
 | `session.ack` | — | 推进服务端 outbox 确认 |
 | `consent.update` | `camera_upload`、`microphone` | 回 `consent.state`；撤销摄像头授权会立即清空帧缓存 |
@@ -71,6 +71,7 @@
 | `presentation.file_status`（1.2） | `request_id`、`status`（uploading/denied/not_found/too_large/unsupported/error）、`message` | 客户端拒绝或读取失败时回复 `presentation.file_request`；上传成功走 REST |
 | `presentation.video_status`（1.7） | `video_id`、`status`（ended/error） | 本地视频已播完或无法播放，用同一会话当前的 `video_id` 结束该片段 |
 | `presentation.website_content`（1.7） | `website_id`、`sections[]`（最多 3 段，每段 `title` 1–160 字符、`text` 1–1000 字符） | 对应当前官网讲解提示 ID，发送按页面顺序提取的纯文本。页面加载失败或无法读取时发送空数组 |
+| `client.action_result`（1.9） | `request_id`、`status`（done/denied/failed/unsupported）、`message` | 回复 `client.action_request`，编排器记录日志和指标 |
 | `presentation.website_position`（1.7） | `website_id`、`section`（索引 0–2）、`status`（located/unavailable） | 客户端报告当前分段是否滚动定位成功。编排器收到对应的 `located` 后开始该段播报 |
 
 ### 服务端 → 客户端
@@ -88,6 +89,7 @@
 | `avatar.motion_state`（1.1） | `motion`、`accepted`、`origin`（`client` 按钮 / `voice` 语音识别）、`reason`、`ref_event_id?`。同一会话两次动作至少间隔 1.5 s |
 | `presentation.file_request`（1.2） | `request_id`、`path`、`max_bytes`、`upload_url`、`timeout_ms`。LLM 调用 `open_presentation` 时发出；客户端只读取用户技能里写明的路径 |
 | `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message`；`budget_ms`（1.4，讲解限时，未限时不发送）、`elapsed_ms`（1.4，已讲时间，只在 presenting 状态计时，客户端在该状态下本地推进倒计时）、`source_request_id`（1.5，当前 PPT 对应的上传请求 ID）、`video_id`（1.7，播放当前页本地视频时发送）、`website?{id, site, section}`（1.7，官网讲解提示） |
+| `client.action_request`（1.9） | `request_id`、`action`（`end_call`）、`reason`、`after_speech`（默认 true：数字人说完当前这句再执行）。LLM 调用对应工具时发出，只发给在 hello 中声明了 `action.<动作>` 的客户端。`end_call` 还要求来电方这句话里有道别或挂断的说法，否则不发送，并让 LLM 继续回答 |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
 

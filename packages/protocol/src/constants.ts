@@ -3,7 +3,7 @@
  * Tests check them against `schema/protocol.schema.json` so drift is caught in CI.
  */
 
-export const SCHEMA_VERSION = "1.8";
+export const SCHEMA_VERSION = "1.9";
 export const AVATAR_TEXT_STREAM_KEY_RE = /^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$/;
 export const SCHEMA_MAJOR = 1;
 
@@ -22,6 +22,9 @@ export const MAX_HISTORY_MESSAGES = 200;
 export const MAX_HISTORY_MESSAGE_CHARS = 4_000;
 
 export const IDENTIFIER_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Since 1.9. `session.hello.capabilities` entry announcing a client action, e.g. `action.end_call`. */
+export const ACTION_CAPABILITY_PREFIX = "action.";
 
 const SCHEMA_VERSION_RE = /^(\d+)\.(\d+)$/;
 

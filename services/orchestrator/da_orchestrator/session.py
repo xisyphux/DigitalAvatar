@@ -160,6 +160,10 @@ class Session:
         self.presentation_auto_resume = presentation_auto_resume
         self.presenter: Any = None
 
+        # Since 1.9: session.hello capabilities (e.g. "action.end_call") and client actions already requested.
+        self.capabilities: frozenset[str] = frozenset()
+        self.requested_actions: dict[m.ClientAction, str] = {}
+
         # turns
         self.epoch = 0
         self._active_turns: dict[str, Turn] = {}
@@ -170,6 +174,9 @@ class Session:
     @property
     def connected(self) -> bool:
         return self.connection is not None
+
+    def supports(self, capability: str) -> bool:
+        return capability in self.capabilities
 
     def touch(self) -> None:
         self.last_activity_mono = time.monotonic()
