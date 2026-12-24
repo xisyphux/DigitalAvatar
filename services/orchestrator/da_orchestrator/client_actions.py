@@ -32,11 +32,16 @@ END_CALL_TOOL: dict[str, Any] = {"type": "function", "function": {
 ACTION_TOOLS: dict[m.ClientAction, dict[str, Any]] = {m.ClientAction.END_CALL: END_CALL_TOOL}
 TOOL_ACTIONS: dict[str, m.ClientAction] = {tool["function"]["name"]: action for action, tool in ACTION_TOOLS.items()}
 
-# Measured against Qwen3.6-35B-A3B (2026-12-24): a looser note hung up on 3 of 6 ordinary questions; this one still
-# called end_call for "What can you do?", hence the goodbye check on the caller's words below.
-CALL_NOTE = ("[电话] 你正在替用户接听一通电话，默认要继续通话、回答来电方的问题。只有当来电方这句话明确道别"
-             "（例如“再见”“拜拜”“Bye”）或明确请你挂断时，才调用 end_call 工具，然后用来电方的语言说一句简短的告别语。"
-             "来电方提问、打招呼、询问你是谁、说“没事”或你帮不上忙时，都不要调用，正常回答即可。拿不准就不要调用。")
+# Measured against Qwen3.6-35B-A3B (2026-12-24/25, see docs/benchmarks/container-stack.md): a looser note hung up on
+# 3 of 6 ordinary questions, and the model still calls end_call for some (hence the goodbye check below). Without
+# GREETED it repeated the client's greeting for 12 of 32 unclear inputs (the "say exactly this" request stays in the
+# history); without the language rule the Chinese persona prompt made it answer English callers in Chinese.
+CALL_NOTE = ("[电话] 你正在替用户接听一通电话。{greeted}{language}"
+             "只有当来电方这句话明确道别（例如“再见”“拜拜”“Bye”）或明确请你挂断时，才调用 end_call 工具，"
+             "然后用同一种语言说一句简短的告别语。来电方提问、打招呼、询问你是谁、说“没事”或你帮不上忙时，都不要调用，"
+             "正常回答即可。拿不准就不要调用。")
+GREETED = ("开场白已经说过了，不要再重复开场白或完整的自我介绍，直接回应来电方刚才说的话；"
+           "来电方的话听不清、不完整或没有意义时，礼貌地请对方再说一遍。")
 END_CALL_RESULT = "通话会在你说完这句话后自动挂断。现在只用{language}说一句简短的告别语，不要再提问。"
 NOT_A_GOODBYE = "来电方没有道别，也没有要求挂断。不要挂断，接着正常回答来电方刚才说的话。"
 # The model alone is not trusted to hang up: the caller's own words must contain a goodbye or a hang-up request.
@@ -49,6 +54,13 @@ _GOODBYE_RE = re.compile(
 
 def is_goodbye(text: str) -> bool:
     return bool(_GOODBYE_RE.search(text))
+
+
+def language_rule(text: str) -> str:
+    language = reply_language(text)
+    if language in {"中文", "英文"}:
+        return f"来电方这句话是{language}，请用{language}回答。"
+    return "请用来电方这句话的语言回答。"
 
 
 def reply_language(text: str) -> str:
@@ -71,9 +83,10 @@ def action_tools(session: Session | None) -> list[dict[str, Any]]:
     return [tool for action, tool in ACTION_TOOLS.items() if session.supports(capability(action))]
 
 
-def action_notes(session: Session | None) -> list[str]:
+def action_notes(session: Session | None, user_text: str = "", *, greeted: bool = False) -> list[str]:
+    """``greeted``: the avatar already replied in this conversation (the greeting is only said once)."""
     if session is not None and session.supports(capability(m.ClientAction.END_CALL)):
-        return [CALL_NOTE]
+        return [CALL_NOTE.format(greeted=GREETED if greeted else "", language=language_rule(user_text))]
     return []
 
 

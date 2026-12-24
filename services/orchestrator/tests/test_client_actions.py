@@ -21,6 +21,7 @@ class CallerLLM(MockLLM):
         super().__init__(0)
         self.offered: list[list[str]] = []
         self.tool_results: list[str] = []
+        self.system_notes: list[str] = []
         self.plain_turns = 0
 
     async def stream_chat(self, messages: Any, *, max_tokens: int,
@@ -33,6 +34,7 @@ class CallerLLM(MockLLM):
                                 tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
         names = [str(t["function"]["name"]) for t in tools]
         self.offered.append(names)
+        self.system_notes.append("\n".join(str(m["content"]) for m in messages if m.get("role") == "system"))
         last = messages[-1]
         if last.get("role") == "tool":
             self.tool_results.append(str(last.get("content")))
@@ -45,9 +47,9 @@ class CallerLLM(MockLLM):
         yield "Sure."
 
 
-def chat(client: TestClient, session_id: str, text: str) -> str:
+def chat(client: TestClient, session_id: str, text: str, history: list[dict[str, str]] | None = None) -> str:
     resp = client.post("/llm/v1/chat/completions", headers={**LLM_HEADERS, "X-DA-Session-Id": session_id},
-                       json={"model": "x", "messages": [{"role": "system", "content": "persona"},
+                       json={"model": "x", "messages": [{"role": "system", "content": "persona"}, *(history or []),
                                                         {"role": "user", "content": text}]})
     assert resp.status_code == 200, resp.text
     return str(resp.json()["choices"][0]["message"]["content"])
@@ -109,6 +111,26 @@ def test_goodbye_check(text: str, expected: bool) -> None:
 ])
 def test_goodbye_language_follows_the_caller(text: str, language: str) -> None:
     assert reply_language(text) == language
+
+
+def test_call_note_stops_greeting_repeats_and_names_the_reply_language(
+        app_factory: Callable[..., TestClient]) -> None:
+    llm = CallerLLM()
+    client = app_factory(llm=llm)
+    s = create_session(client)
+    f = EventFactory(s["session_id"])
+    greeting = [{"role": "user", "content": "[Greet them by saying exactly: \"Hello\"]"},
+                {"role": "assistant", "content": "Hello"}]
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(hello(f, CAPS))
+        recv(ws, "session.welcome")
+        chat(client, s["session_id"], greeting[0]["content"])
+        chat(client, s["session_id"], "Phs.", history=greeting)
+        chat(client, s["session_id"], "你是谁？", history=greeting)
+    first, english, chinese = llm.system_notes
+    assert "开场白已经说过了" not in first and "来电方这句话是英文" in first
+    assert "开场白已经说过了" in english and "来电方这句话是英文，请用英文回答" in english
+    assert "来电方这句话是中文，请用中文回答" in chinese
 
 
 def test_clients_without_the_capability_get_no_call_tools(app_factory: Callable[..., TestClient]) -> None:

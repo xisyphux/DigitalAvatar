@@ -187,7 +187,9 @@ class LLMProxy:
         extra = [{"role": "system", "content": note} for note in (context, motion_note) if note]
         client_tools = action_tools(session) if isinstance(self.llm, ToolCallingLLM) else []
         if client_tools:
-            extra += [{"role": "system", "content": note} for note in action_notes(session)]
+            greeted = any(msg.get("role") == "assistant" for msg in rest[:-1])
+            extra += [{"role": "system", "content": note}
+                      for note in action_notes(session, message_text(rest[-1]), greeted=greeted)]
         if presenter is not None and session is not None:
             extra += [{"role": "system", "content": skills_message(session.skills)},
                       {"role": "system", "content": presenter.context_message()}]
