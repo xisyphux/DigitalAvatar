@@ -40,7 +40,7 @@ scripts/speech_fetch_models.py Qwen3-ASR-0.6B Fun-CosyVoice3-0.5B-2512   # 按 L
 
 - 镜像：`deploy/docker/speech.Dockerfile`，依赖来自 `deploy/docker/speech/requirements{.cuda,}.lock.txt`（`scripts/speech_lock_requirements.sh` 从验证过的本机 venv 冻结，带哈希）。模型只读挂载自 `third_party/speech/models`，镜像里不含权重，也不联网下载。
 - 服务器访问 ModelScope 很慢时，可以在别的机器上运行 `speech_fetch_models.py --dest <目录>`，再 rsync 到 `third_party/speech/models`。
-- 显存：Qwen3-ASR-0.6B 约 1.7 GiB，CosyVoice3 约 3.5 GiB；和 OAC 放同一张卡（默认 GPU1）。
+- 显存：Qwen3-ASR-0.6B 约 1.7 GiB，CosyVoice3 约 3.5 GiB；和 OAC 放同一张卡（默认 GPU1）。通话中与数字人渲染共用 GPU，CosyVoice3 首音从空闲时的约 0.45 s 变为 0.65–0.87 s，数字人开口比用 Edge TTS 晚约 0.5–0.8 s。
 - 不设 `DA_SPEECH_URL` 就回到 SenseVoice + Edge TTS，客户端的录音也不会被使用。
 
 ## 环境变量

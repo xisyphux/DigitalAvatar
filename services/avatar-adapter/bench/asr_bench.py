@@ -79,13 +79,21 @@ class FunAsrNano(Engine):
     default_model = "FunAudioLLM/Fun-ASR-Nano-2512"
 
     def load(self, device: str) -> None:
+        import os
+
         from funasr import AutoModel
 
+        # FUNASR_NANO_CODE: model.py of a github.com/FunAudioLLM/Fun-ASR checkout (funasr's built-in class differs)
         self.model = AutoModel(model=self.source, trust_remote_code=True, device=device, disable_update=True,
-                               log_level="ERROR")
+                               remote_code=os.environ.get("FUNASR_NANO_CODE", "./model.py"), log_level="ERROR")
 
     def transcribe(self, audio: np.ndarray) -> str:
-        result = self.model.generate(input=[audio], cache={}, batch_size=1, disable_pbar=True)
+        import torch
+
+        # its model.py takes a path or a tensor; a numpy array silently becomes None
+        result = self.model.generate(input=[torch.from_numpy(audio)], cache={}, batch_size=1, itn=True,
+                                     disable_pbar=True,
+                                     llm_kwargs={"do_sample": False})
         return result[0]["text"] if result else ""
 
 
