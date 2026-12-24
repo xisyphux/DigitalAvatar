@@ -15,11 +15,15 @@ from handlers.asr.sensevoice import asr_handler_sensevoice as _upstream_asr
 from loguru import logger
 from pydantic import Field
 
+from da_bridge.turn_commit import MERGED, TIMEOUT, turn_gate
+
 _EMPTY_ASR_EVENT = "asr_empty_result"
 _TAG = re.compile(r"<\|(.*?)\|>")
 # SenseVoice tags each result <|language|><|emotion|><|event|><|itn|>; events other than Speech are noise.
 _SPEECH_EVENT = "Speech"
 _INTERJECTIONS = frozenset("嗯啊呃哦额唉诶喔噢哈呀嘿哼")
+# A lone English filler or article: SenseVoice turns a click or breath into "The." while tagging it as Speech.
+_EN_FILLERS = frozenset({"the", "a", "an", "uh", "um", "umm", "hmm", "mm", "ah", "oh", "eh", "er"})
 _PUNCTUATION = re.compile(r"[\s，。！？、,.!?…~]+")
 
 
@@ -28,6 +32,10 @@ class ASREmptySignalConfig(_upstream_asr.ASRConfig):
     use_itn: bool = Field(default=True, description="Punctuation and digits in the transcript.")
     drop_non_speech: bool = Field(
         default=True, description="Treat no-speech, non-Speech events and lone interjections as empty results.")
+    turn_commit_timeout_s: float = Field(
+        default=0.0, ge=0.0,
+        description="Submit a transcript only after VAD confirms its utterance ended (it may still merge it with "
+                    "speech that follows); waits at most this long. 0 = submit at once like upstream.")
 
 
 def is_noise(raw: str, text: str) -> bool:
@@ -36,6 +44,8 @@ def is_noise(raw: str, text: str) -> bool:
     if (tags and tags[0] == "nospeech") or (len(tags) >= 3 and tags[2] != _SPEECH_EVENT):
         return True
     words = _PUNCTUATION.sub("", text)
+    if words.lower() in _EN_FILLERS:
+        return True
     return len(words) <= 2 and all(char in _INTERJECTIONS for char in words)
 
 
@@ -45,6 +55,7 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         self.da_language = "auto"
         self.da_use_itn = True
         self.da_drop_non_speech = True
+        self.da_turn_commit_timeout_s = 0.0
 
     def get_handler_info(self):
         info = super().get_handler_info()
@@ -56,9 +67,11 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         self.da_language = getattr(handler_config, "language", self.da_language)
         self.da_use_itn = getattr(handler_config, "use_itn", self.da_use_itn)
         self.da_drop_non_speech = getattr(handler_config, "drop_non_speech", self.da_drop_non_speech)
+        self.da_turn_commit_timeout_s = getattr(handler_config, "turn_commit_timeout_s", self.da_turn_commit_timeout_s)
 
     def create_context(self, session_context, handler_config=None):
         context = cast(_upstream_asr.ASRContext, super().create_context(session_context, handler_config))
+        context.da_turn_gate = turn_gate(getattr(session_context, "shared_states", None))
         # Upstream records every utterance to dump_talk_audio.pcm; user audio must not be kept on disk.
         dump = context.audio_dump_file
         if dump is not None:
@@ -131,6 +144,21 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
                 )
             return
 
+        if not self._turn_is_final(asr_context, inputs, output_text):
+            return
         output = DataBundle(output_definition)
         output.set_main_data(output_text)
         asr_context.submit_data(output, finish_stream=True)
+
+    def _turn_is_final(self, context, inputs: ChatData, text: str) -> bool:
+        """Waits for VAD's verdict on this utterance; False when it is being resent merged with what followed."""
+        gate = getattr(context, "da_turn_gate", None)
+        if self.da_turn_commit_timeout_s <= 0 or gate is None or inputs.stream_id is None:
+            return True
+        verdict = gate.wait(inputs.stream_id.stream_key_str, self.da_turn_commit_timeout_s)
+        if verdict == MERGED:
+            logger.info(f"ASR result superseded by the continuing utterance, not submitted: {text}")
+            return False
+        if verdict == TIMEOUT:
+            logger.warning(f"No VAD verdict within {self.da_turn_commit_timeout_s:.1f}s; submitting: {text}")
+        return True

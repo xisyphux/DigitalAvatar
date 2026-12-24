@@ -17,6 +17,7 @@ from handlers.vad.silerovad import vad_handler_silero as _upstream_vad
 from loguru import logger
 
 from da_bridge.playback_correlation import WEBEX_DUPLEX_STATE
+from da_bridge.turn_commit import CONFIRMED, MERGED, turn_gate
 
 _EMPTY_ASR_EVENT = "asr_empty_result"
 _UPSTREAM_ROOT = os.path.dirname(os.path.abspath(_upstream_vad.__file__))
@@ -29,6 +30,16 @@ _stall_file = None
 
 def _webex_duplex(context: _upstream_vad.HumanAudioVADContext) -> bool:
     return getattr(getattr(context, "shared_states", None), WEBEX_DUPLEX_STATE, False) is True
+
+
+def _resolve_turn(context: _upstream_vad.HumanAudioVADContext, verdict: str) -> None:
+    """Tells ASR whether the utterance that entered POST_END was complete (see da_bridge.turn_commit)."""
+    key = getattr(context, "da_turn_key", None)
+    gate = getattr(context, "da_turn_gate", None)
+    context.da_turn_key = None
+    if gate is not None and key is not None:
+        gate.resolve(key, verdict)
+        logger.info(f"VAD turn {key}: {verdict}")
 
 
 def _arm_stall_dump() -> None:
@@ -84,7 +95,10 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
         context.da_active_playback_streams: dict[str, ChatStreamIdentity] = {}
         context.da_quiet_logged_at = 0.0
         context.da_mic = _MicStats(time.monotonic())
+        context.da_turn_gate = turn_gate(getattr(session_context, "shared_states", None))
+        context.da_turn_key = None
         start = context._update_status_on_pre_start
+        speaking = context._update_status_on_start
         resume = context._update_status_on_post_end
 
         def update_status_on_pre_start(clip: np.ndarray, timestamp: Optional[int] = None):
@@ -98,15 +112,30 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
                                                    signal_data={"reason": "webex_speech_start"}))
             return audio, extra
 
+        def update_status_on_start(clip: np.ndarray, timestamp: Optional[int] = None):
+            audio, extra = speaking(clip, timestamp)
+            if extra.get("entering_post_end"):
+                # Upstream records the same stream as previous_stream_id right after this returns, but clears it
+                # before reporting the verdict; keep the key that ASR will wait on.
+                streamer = context.data_submitter.get_streamer(ChatDataType.HUMAN_AUDIO) \
+                    if context.data_submitter is not None else None
+                stream = streamer.current_stream if streamer is not None else None
+                context.da_turn_key = stream.identity.stream_key_str if stream is not None else None
+            return audio, extra
+
         def update_status_on_post_end(clip: np.ndarray, timestamp: Optional[int] = None):
             audio, extra = resume(clip, timestamp)
             if extra.get("reconnect_triggered"):
                 # Upstream resumes the turn with the silence counter still past end_delay when the resumed speech was
                 # caught by the energy check rather than the model, ending it again on the next clip.
                 context.silence_length = 0
+                _resolve_turn(context, MERGED)
+            elif extra.get("post_end_timeout") or extra.get("new_speech_no_reconnect"):
+                _resolve_turn(context, CONFIRMED)
             return audio, extra
 
         context._update_status_on_pre_start = update_status_on_pre_start
+        context._update_status_on_start = update_status_on_start
         context._update_status_on_post_end = update_status_on_post_end
         return context
 
@@ -123,6 +152,8 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
     def destroy_context(self, context: HandlerContext) -> None:
         if _STALL_DUMP_S:
             faulthandler.cancel_dump_traceback_later()
+        # Release an ASR result still waiting for this session's last utterance.
+        _resolve_turn(cast(_upstream_vad.HumanAudioVADContext, context), CONFIRMED)
         super().destroy_context(context)
 
     @staticmethod

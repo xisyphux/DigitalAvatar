@@ -300,6 +300,8 @@ def test_mic_input_is_summarised_every_five_seconds(monkeypatch) -> None:
     ("<|zh|><|EMO_UNKNOWN|><|Speech|><|withitn|>啊，嗯", True),
     ("<|nospeech|><|EMO_UNKNOWN|><|Event_UNK|><|woitn|>the", True),
     ("<|en|><|EMO_UNKNOWN|><|Cough|><|woitn|>ok", True),
+    ("<|en|><|EMO_UNKNOWN|><|Speech|><|withitn|>The.", True),
+    ("<|en|><|EMO_UNKNOWN|><|Speech|><|withitn|>The plan is ready.", False),
 ])
 def test_noise_transcripts_are_recognised(raw: str, noise: bool) -> None:
     text = adapted_asr._TAG.sub("", raw).strip()
@@ -338,3 +340,100 @@ def test_sensevoice_does_not_keep_user_audio_on_disk(tmp_path, monkeypatch) -> N
     context = handler.create_context(SimpleNamespace(session_info=SimpleNamespace(session_id="s1")))
     assert context.audio_dump_file is None
     assert not (tmp_path / "dump_talk_audio.pcm").exists()
+
+
+def test_turn_gate_reports_each_utterances_verdict() -> None:
+    from da_bridge.turn_commit import CONFIRMED, MERGED, TIMEOUT, TurnGate
+
+    gate = TurnGate()
+    gate.resolve("a", MERGED)
+    gate.resolve("b", CONFIRMED)
+    assert (gate.wait("a", 1.0), gate.wait("b", 1.0)) == (MERGED, CONFIRMED)
+    assert gate.wait("c", 0.01) == TIMEOUT
+
+
+def _vad_with_stream(stream: ChatStreamIdentity):
+    handler, context = _real_vad_context()
+    streamer = SimpleNamespace(current_stream=SimpleNamespace(identity=stream))
+    context.data_submitter = SimpleNamespace(get_streamer=lambda _type: streamer)
+    return handler, context
+
+
+def _end_utterance(context) -> None:
+    clip = np.zeros(context.clip_size, np.float32)
+    context.speaking_status = SpeakingStatus.START
+    context.silence_length = context.config.end_delay
+    _, extra = context.update_status(0.0, clip, timestamp=0)
+    assert extra.get("entering_post_end")
+    context.last_stream_end_time = 0
+
+
+def test_vad_marks_an_utterance_merged_when_speech_resumes_in_the_monitoring_window() -> None:
+    from da_bridge.turn_commit import MERGED
+
+    stream = ChatStreamIdentity(data_type=ChatDataType.HUMAN_AUDIO, builder_id=1, stream_id=7)
+    _, context = _vad_with_stream(stream)
+    _end_utterance(context)
+    clip = np.zeros(context.clip_size, np.float32)
+    context.current_db = -20.0  # speech by energy
+    extra: dict = {}
+    for index in range(context.config.start_delay // context.clip_size):
+        _, extra = context.update_status(0.0, clip, timestamp=(index + 1) * context.clip_size)
+    assert extra.get("reconnect_triggered")
+    assert context.da_turn_gate.wait(stream.stream_key_str, 0.01) == MERGED
+
+
+def test_vad_confirms_an_utterance_when_the_monitoring_window_passes_in_silence() -> None:
+    from da_bridge.turn_commit import CONFIRMED
+
+    stream = ChatStreamIdentity(data_type=ChatDataType.HUMAN_AUDIO, builder_id=1, stream_id=8)
+    _, context = _vad_with_stream(stream)
+    _end_utterance(context)
+    clip = np.zeros(context.clip_size, np.float32)
+    context.current_db = -90.0
+    extra: dict = {}
+    clips = -(-context.config.post_end_monitor_samples // context.clip_size)  # ceil: the window must fully pass
+    for index in range(clips):
+        _, extra = context.update_status(0.0, clip, timestamp=(index + 1) * context.clip_size)
+    assert extra.get("post_end_timeout")
+    assert context.da_turn_gate.wait(stream.stream_key_str, 0.01) == CONFIRMED
+
+
+@pytest.mark.parametrize(("timeout_s", "verdict", "submitted"), [
+    (2.0, "merged", False),
+    (2.0, "confirmed", True),
+    (0.0, "merged", True),  # disabled: upstream behaviour, submitted at once
+])
+def test_sensevoice_submits_only_confirmed_utterances(monkeypatch, timeout_s, verdict, submitted) -> None:
+    from da_bridge.turn_commit import TurnGate
+
+    class FakeBundle:
+        def __init__(self, _definition) -> None:
+            self.text = None
+
+        def set_main_data(self, text: str) -> None:
+            self.text = text
+
+    stream = ChatStreamIdentity(data_type=ChatDataType.HUMAN_AUDIO, builder_id=1, stream_id=9)
+    gate = TurnGate()
+    gate.resolve(stream.stream_key_str, verdict)
+    handler = adapted_asr.HandlerASREmptySignal()
+    handler.da_turn_commit_timeout_s = timeout_s
+    handler.model = SimpleNamespace(generate=lambda **_kwargs: [{"text": "<|zh|><|NEUTRAL|><|Speech|>嗯，看起来。"}])
+    results: list[str] = []
+    context = SimpleNamespace(
+        audio_slice_context=SimpleNamespace(flush=lambda: None),
+        output_audios=[np.zeros(16000, dtype=np.float32)],
+        audio_dump_file=None,
+        da_turn_gate=gate,
+        emit_signal=lambda _signal: pytest.fail("a recognised result must not emit the empty-result event"),
+        submit_data=lambda bundle, finish_stream: results.append(bundle.text),
+    )
+    inputs = SimpleNamespace(type=ChatDataType.HUMAN_AUDIO, is_last_data=True, stream_id=stream,
+                             data=SimpleNamespace(get_main_data=lambda: np.zeros(512, dtype=np.float32)))
+    monkeypatch.setattr(adapted_asr, "slice_data", lambda *_args: [])
+    monkeypatch.setattr(adapted_asr, "DataBundle", FakeBundle)
+
+    handler.handle(context, inputs, {ChatDataType.HUMAN_TEXT: SimpleNamespace(definition=object())})
+
+    assert results == (["嗯，看起来。"] if submitted else [])
