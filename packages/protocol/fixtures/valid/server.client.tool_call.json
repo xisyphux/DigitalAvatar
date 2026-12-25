@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.11",
+  "type": "client.tool_call",
+  "event_id": "srv-tool-14",
+  "session_id": "sess-example",
+  "seq": 14,
+  "timestamp_ms": 1730000000400,
+  "source": "orchestrator",
+  "payload": {
+    "call_id": "tc-0123456789abcdef",
+    "name": "send_message",
+    "arguments": {"text": "电话：123"}
+  }
+}

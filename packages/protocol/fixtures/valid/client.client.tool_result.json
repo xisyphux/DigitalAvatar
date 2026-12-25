@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.11",
+  "type": "client.tool_result",
+  "event_id": "cli-tool-9",
+  "session_id": "sess-example",
+  "seq": 9,
+  "timestamp_ms": 1730000000500,
+  "source": "desktop-client",
+  "payload": {"call_id": "tc-0123456789abcdef", "ok": true, "content": "Sent to the caller's Webex space."}
+}

@@ -12,13 +12,14 @@ Compatibility rules:
 
 from __future__ import annotations
 
+import json
 import re
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-SCHEMA_VERSION = "1.10"
+SCHEMA_VERSION = "1.11"
 AVATAR_TEXT_STREAM_KEY_PATTERN = r"^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
@@ -40,6 +41,11 @@ MAX_HISTORY_MESSAGE_CHARS = 4_000
 MAX_PROFILE_CHARS = 4_000
 MAX_SHARE_TARGETS = 8
 MAX_SHARE_TARGET_NAME_CHARS = 64
+# Since 1.11: tools the client runs for the LLM, and what they may return.
+MAX_CLIENT_TOOLS = 16
+MAX_CLIENT_TOOL_SCHEMA_CHARS = 4_000
+MAX_CLIENT_TOOL_RESULT_CHARS = 8_000
+MAX_MEETING_ADDRESS_NAMES = 8
 # Since 1.9: a client that can carry out ``client.action_request`` for an action announces it in
 # ``session.hello.capabilities`` as this prefix plus the action name, e.g. ``action.end_call``.
 ACTION_CAPABILITY_PREFIX = "action."
@@ -50,6 +56,8 @@ MotionId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
 # Agent Skills naming rule (agentskills.io): lowercase letters, digits and hyphens.
 SkillName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 SlideNumber = Annotated[int, Field(ge=1, le=MAX_DECK_SLIDES)]
+# Since 1.11: an LLM function name, e.g. ``send_message``.
+ToolName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
 EpochMs = Annotated[int, Field(ge=0)]
 
@@ -186,6 +194,14 @@ class ClientAction(StrEnum):
     STOP_SHARE = "stop_share"
 
 
+class MeetingRole(StrEnum):
+    """Since 1.11: the avatar's role in a meeting session."""
+
+    HOST = "host"
+    COHOST = "cohost"
+    PARTICIPANT = "participant"
+
+
 class ClientActionStatus(StrEnum):
     DONE = "done"
     DENIED = "denied"
@@ -315,6 +331,17 @@ class PresentationVideoStatusPayload(_Model):
     status: Literal["ended", "error"]
 
 
+class ClientToolResultPayload(_Model):
+    call_id: Identifier = Field(description="Echo of client.tool_call.call_id.")
+    ok: bool
+    content: Annotated[str, Field(max_length=MAX_CLIENT_TOOL_RESULT_CHARS)] = Field(
+        default="", description="What the tool found or did (or why it failed); given to the LLM as the tool result.")
+
+
+class MeetingUpdatePayload(_Model):
+    role: MeetingRole
+
+
 class ClientActionResultPayload(_Model):
     request_id: Identifier = Field(description="Echo of client.action_request.request_id.")
     status: ClientActionStatus
@@ -422,6 +449,12 @@ class PresentationFileRequestPayload(_Model):
     max_bytes: Annotated[int, Field(ge=1)]
     upload_url: str = Field(description="PUT the file bytes here with the session token.")
     timeout_ms: Annotated[int, Field(ge=1000, le=600_000)]
+
+
+class ClientToolCallPayload(_Model):
+    call_id: Identifier
+    name: ToolName
+    arguments: dict[str, Any] = Field(default_factory=dict, description="Arguments the LLM gave, as JSON.")
 
 
 class ClientActionRequestPayload(_Model):
@@ -593,6 +626,20 @@ class PresentationWebsitePositionEvent(EventBase):
     payload: PresentationWebsitePositionPayload
 
 
+class ClientToolResult(EventBase):
+    """Since 1.11: the outcome of a client.tool_call; the LLM continues with it."""
+
+    type: Literal["client.tool_result"] = "client.tool_result"
+    payload: ClientToolResultPayload
+
+
+class MeetingUpdate(EventBase):
+    """Since 1.11: the avatar's role in the meeting changed (e.g. it was made cohost)."""
+
+    type: Literal["meeting.update"] = "meeting.update"
+    payload: MeetingUpdatePayload
+
+
 class ClientActionResult(EventBase):
     """Since 1.9: outcome of a client.action_request."""
 
@@ -661,6 +708,13 @@ class PresentationState(EventBase):
     payload: PresentationStatePayload
 
 
+class ClientToolCall(EventBase):
+    """Since 1.11: the LLM called one of the session's client_tools; answer with client.tool_result."""
+
+    type: Literal["client.tool_call"] = "client.tool_call"
+    payload: ClientToolCallPayload
+
+
 class ClientActionRequest(EventBase):
     """Since 1.9: the LLM asked the client to act (e.g. hang up the phone call it is answering)."""
 
@@ -696,7 +750,9 @@ ClientEvent = Annotated[
     | PresentationVideoStatusEvent
     | PresentationWebsiteContentEvent
     | PresentationWebsitePositionEvent
-    | ClientActionResult,
+    | ClientActionResult
+    | ClientToolResult
+    | MeetingUpdate,
     Field(discriminator="type"),
 ]
 
@@ -714,6 +770,7 @@ ServerEvent = Annotated[
     | PresentationFileRequest
     | PresentationState
     | ClientActionRequest
+    | ClientToolCall
     | ErrorEvent
     | SessionClosing,
     Field(discriminator="type"),
@@ -740,6 +797,8 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         PresentationWebsiteContentEvent,
         PresentationWebsitePositionEvent,
         ClientActionResult,
+        ClientToolResult,
+        MeetingUpdate,
     )
 )
 SERVER_EVENT_TYPES: frozenset[str] = frozenset(
@@ -758,6 +817,7 @@ SERVER_EVENT_TYPES: frozenset[str] = frozenset(
         PresentationFileRequest,
         PresentationState,
         ClientActionRequest,
+        ClientToolCall,
         ErrorEvent,
         SessionClosing,
     )
@@ -795,6 +855,44 @@ class ShareTarget(_Model):
         return name.strip()
 
 
+class ClientTool(_Model):
+    """Since 1.11: a tool the client runs for the LLM (send a chat message, look up a calendar, search files...).
+
+    The orchestrator offers it to the LLM like its own tools; a call becomes client.tool_call, and the LLM continues
+    with the client.tool_result content (or a timeout error).
+    """
+
+    name: ToolName
+    description: Annotated[str, Field(min_length=1, max_length=1024)]
+    parameters: dict[str, Any] = Field(
+        default_factory=lambda: {"type": "object", "properties": {}},
+        description="JSON Schema of the arguments; must be an object schema.")
+    preamble: Annotated[str, Field(max_length=64)] = Field(
+        default="", description="Said before the tool runs if nothing was said yet this turn, e.g. 我查一下。")
+    timeout_ms: Annotated[int, Field(ge=1000, le=60_000)] = 20_000
+
+    @field_validator("parameters")
+    @classmethod
+    def _object_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
+        if schema.get("type") != "object":
+            raise ValueError("parameters must be a JSON Schema with type object")
+        if len(json.dumps(schema, ensure_ascii=False)) > MAX_CLIENT_TOOL_SCHEMA_CHARS:
+            raise ValueError(f"parameters schema is longer than {MAX_CLIENT_TOOL_SCHEMA_CHARS} characters")
+        return schema
+
+
+class MeetingContext(_Model):
+    """Since 1.11: the session is a multi-party meeting rather than a two-person conversation.
+
+    The avatar replies only to utterances that address it by one of ``address_names`` and to the client's own
+    instructions (human text starting with ``[主持]``, e.g. agenda transitions); as host or cohost it runs the meeting.
+    """
+
+    role: MeetingRole = MeetingRole.PARTICIPANT
+    address_names: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(
+        default_factory=list, max_length=MAX_MEETING_ADDRESS_NAMES)
+
+
 class CreateSessionRequest(_Model):
     client: ClientInfo
     consent: ConsentPayload = ConsentPayload(camera_upload=False, microphone=True)
@@ -813,6 +911,20 @@ class CreateSessionRequest(_Model):
     share_targets: list[ShareTarget] = Field(
         default_factory=list, max_length=MAX_SHARE_TARGETS,
         description="Since 1.10: what a client that announced action.share can put on screen; names are unique.")
+
+    client_tools: list[ClientTool] = Field(
+        default_factory=list, max_length=MAX_CLIENT_TOOLS,
+        description="Since 1.11: tools this client runs for the LLM; names are unique. A client with client_tools "
+        "handles its skills itself (the PPT presenter is not used).")
+    meeting: MeetingContext | None = Field(default=None, description="Since 1.11: set for a meeting session.")
+
+    @field_validator("client_tools")
+    @classmethod
+    def _unique_tool_names(cls, tools: list[ClientTool]) -> list[ClientTool]:
+        names = [t.name for t in tools]
+        if len(set(names)) != len(names):
+            raise ValueError("client_tools names must be unique")
+        return tools
 
     @field_validator("share_targets")
     @classmethod

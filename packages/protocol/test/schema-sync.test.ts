@@ -6,6 +6,9 @@ import {
   CLIENT_ACTION_STATUSES,
   CLIENT_ACTIONS,
   CLIENT_EVENT_TYPES,
+  MAX_CLIENT_TOOL_RESULT_CHARS,
+  MAX_CLIENT_TOOLS,
+  MEETING_ROLES,
   CLOSE_REASONS,
   ERROR_CODES,
   EVENT_SOURCES,
@@ -66,6 +69,7 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     ["SlideImages", SLIDE_IMAGES],
     ["ClientAction", CLIENT_ACTIONS],
     ["ClientActionStatus", CLIENT_ACTION_STATUSES],
+    ["MeetingRole", MEETING_ROLES],
   ] as const)("enum %s matches", (name, values) => {
     expect([...values].sort()).toEqual(schemaEnum(name));
   });
@@ -81,6 +85,12 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     const defs = schema.$defs as Record<string, { properties: Record<string, { maxItems?: number; maxLength?: number }> }>;
     expect(MAX_HISTORY_MESSAGES).toBe(defs.CreateSessionRequest!.properties.history!.maxItems);
     expect(MAX_HISTORY_MESSAGE_CHARS).toBe(defs.HistoryMessage!.properties.text!.maxLength);
+  });
+
+  it("client tool limits match the schema", () => {
+    const defs = schema.$defs as Record<string, { properties: Record<string, { maxItems?: number; maxLength?: number }> }>;
+    expect(MAX_CLIENT_TOOLS).toBe(defs.CreateSessionRequest!.properties.client_tools!.maxItems);
+    expect(MAX_CLIENT_TOOL_RESULT_CHARS).toBe(defs.ClientToolResultPayload!.properties.content!.maxLength);
   });
 
   it("profile and share target limits match the schema", () => {

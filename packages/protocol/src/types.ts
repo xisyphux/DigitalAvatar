@@ -220,6 +220,19 @@ export interface PresentationFileStatusPayload {
   message?: string;
 }
 
+/** Since 1.11. Outcome of a client.tool_call; the LLM continues with `content`. */
+export interface ClientToolResultPayload {
+  call_id: string;
+  ok: boolean;
+  /** ≤ MAX_CLIENT_TOOL_RESULT_CHARS characters. */
+  content?: string;
+}
+
+/** Since 1.11. The avatar's role in the meeting changed. */
+export interface MeetingUpdatePayload {
+  role: MeetingRole;
+}
+
 /** Since 1.9. Outcome of a client.action_request. */
 export interface ClientActionResultPayload {
   request_id: string;
@@ -320,6 +333,13 @@ export interface ClientActionRequestPayload {
   after_speech?: boolean;
   /** Since 1.10, for `share`: the name of one of the session's share_targets (≤ MAX_SHARE_TARGET_NAME_CHARS). */
   target?: string | null;
+}
+
+/** Since 1.11. The LLM called one of the session's client_tools. */
+export interface ClientToolCallPayload {
+  call_id: string;
+  name: string;
+  arguments?: Record<string, unknown>;
 }
 
 export interface PresentationFileRequestPayload {
@@ -426,6 +446,8 @@ export type PresentationVideoStatusEvent = Event<"presentation.video_status", Pr
 export type PresentationWebsiteContentEvent = Event<"presentation.website_content", PresentationWebsiteContentPayload>;
 export type PresentationWebsitePositionEvent = Event<"presentation.website_position", PresentationWebsitePositionPayload>;
 export type ClientActionResult = Event<"client.action_result", ClientActionResultPayload>;
+export type ClientToolResult = Event<"client.tool_result", ClientToolResultPayload>;
+export type MeetingUpdate = Event<"meeting.update", MeetingUpdatePayload>;
 
 export type SessionWelcome = Event<"session.welcome", WelcomePayload>;
 export type SessionPong = Event<"session.pong", PongPayload>;
@@ -439,6 +461,7 @@ export type AvatarMotionState = Event<"avatar.motion_state", AvatarMotionStatePa
 export type PresentationFileRequest = Event<"presentation.file_request", PresentationFileRequestPayload>;
 export type PresentationState = Event<"presentation.state", PresentationStatePayload>;
 export type ClientActionRequest = Event<"client.action_request", ClientActionRequestPayload>;
+export type ClientToolCall = Event<"client.tool_call", ClientToolCallPayload>;
 export type ErrorEvent = Event<"error", ErrorPayload>;
 export type SessionClosing = Event<"session.closing", ClosingPayload>;
 
@@ -460,7 +483,9 @@ export type ClientEvent =
   | PresentationVideoStatusEvent
   | PresentationWebsiteContentEvent
   | PresentationWebsitePositionEvent
-  | ClientActionResult;
+  | ClientActionResult
+  | ClientToolResult
+  | MeetingUpdate;
 
 export type ServerEvent =
   | SessionWelcome
@@ -476,6 +501,7 @@ export type ServerEvent =
   | PresentationFileRequest
   | PresentationState
   | ClientActionRequest
+  | ClientToolCall
   | ErrorEvent
   | SessionClosing;
 
@@ -498,6 +524,8 @@ export const CLIENT_EVENT_TYPES = [
   "presentation.website_content",
   "presentation.website_position",
   "client.action_result",
+  "client.tool_result",
+  "meeting.update",
 ] as const satisfies readonly ClientEvent["type"][];
 
 export const SERVER_EVENT_TYPES = [
@@ -514,6 +542,7 @@ export const SERVER_EVENT_TYPES = [
   "presentation.file_request",
   "presentation.state",
   "client.action_request",
+  "client.tool_call",
   "error",
   "session.closing",
 ] as const satisfies readonly ServerEvent["type"][];
@@ -541,6 +570,31 @@ export interface HistoryMessage {
   text: string;
 }
 
+/** Since 1.11. The avatar's role in a meeting session. */
+export const MEETING_ROLES = ["host", "cohost", "participant"] as const;
+export type MeetingRole = (typeof MEETING_ROLES)[number];
+
+/** Since 1.11. A tool the client runs for the LLM; a call arrives as client.tool_call. */
+export interface ClientTool {
+  /** `^[a-z][a-z0-9_]{0,63}$`, unique within the request. */
+  name: string;
+  /** ≤ 1024 characters. */
+  description: string;
+  /** JSON Schema of the arguments, `type: "object"` (≤ MAX_CLIENT_TOOL_SCHEMA_CHARS when serialized). */
+  parameters?: Record<string, unknown>;
+  /** Said before the tool runs if nothing was said yet this turn (≤ 64 characters). */
+  preamble?: string;
+  /** How long the orchestrator waits for client.tool_result (1000–60000, default 20000). */
+  timeout_ms?: number;
+}
+
+/** Since 1.11. A multi-party meeting: the avatar answers only when addressed or instructed by its client. */
+export interface MeetingContext {
+  role?: MeetingRole;
+  /** Names that address the avatar (≤ MAX_MEETING_ADDRESS_NAMES, 1–32 characters each). */
+  address_names?: string[];
+}
+
 /** Since 1.10. Something the client can open and share on screen; only its name and use reach the server. */
 export interface ShareTarget {
   /** 1..MAX_SHARE_TARGET_NAME_CHARS characters, unique within the request; trimmed by the server, blank is invalid. */
@@ -566,6 +620,10 @@ export interface CreateSessionRequest {
   profile?: string;
   /** Since 1.10: what a client announcing `action.share` can put on screen (≤ MAX_SHARE_TARGETS). */
   share_targets?: ShareTarget[];
+  /** Since 1.11: tools this client runs for the LLM (≤ MAX_CLIENT_TOOLS); such a client handles its skills itself. */
+  client_tools?: ClientTool[];
+  /** Since 1.11: set for a meeting session. */
+  meeting?: MeetingContext | null;
 }
 
 export interface IceServer {

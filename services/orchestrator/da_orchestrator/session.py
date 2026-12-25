@@ -104,7 +104,8 @@ class Session:
     def __init__(self, session_id: str, settings: Settings, metrics: Metrics,
                  consent: m.ConsentPayload, client: m.ClientInfo,
                  history: Sequence[m.HistoryMessage] = (), *, presentation_auto_resume: bool = False,
-                 profile: str = "", share_targets: Sequence[m.ShareTarget] = ()) -> None:
+                 profile: str = "", share_targets: Sequence[m.ShareTarget] = (),
+                 client_tools: Sequence[m.ClientTool] = (), meeting: m.MeetingContext | None = None) -> None:
         self.id = session_id
         self.settings = settings
         self.metrics = metrics
@@ -172,6 +173,10 @@ class Session:
         # Since 1.10: the user's own profile (an LLM system note) and what the client can share on screen.
         self.profile = profile.strip()
         self.share_targets: list[m.ShareTarget] = list(share_targets)
+        # Since 1.11: tools the client runs for the LLM (waiting calls by call_id), and the meeting it is in.
+        self.client_tools: dict[str, m.ClientTool] = {tool.name: tool for tool in client_tools}
+        self.tool_waiters: dict[str, asyncio.Future[m.ClientToolResultPayload]] = {}
+        self.meeting = meeting
 
         # turns
         self.epoch = 0
@@ -491,19 +496,22 @@ class SessionManager:
 
     async def create(self, client: m.ClientInfo, consent: m.ConsentPayload,
                      history: Sequence[m.HistoryMessage] = (), *, presentation_auto_resume: bool = False,
-                     profile: str = "", share_targets: Sequence[m.ShareTarget] = ()) -> Session:
+                     profile: str = "", share_targets: Sequence[m.ShareTarget] = (),
+                     client_tools: Sequence[m.ClientTool] = (), meeting: m.MeetingContext | None = None) -> Session:
         async with self._lock:
             if len(self._sessions) >= self.settings.max_sessions:
                 raise SessionLimitError(f"session limit {self.settings.max_sessions} reached")
             session = Session(new_id("s"), self.settings, self.metrics, consent, client, history,
                               presentation_auto_resume=presentation_auto_resume, profile=profile,
-                              share_targets=share_targets)
+                              share_targets=share_targets, client_tools=client_tools, meeting=meeting)
             self._sessions[session.id] = session
             self.metrics.set_gauge("sessions_active", len(self._sessions))
             log.info("session created", extra={"session_id": session.id, "platform": client.platform,
                                                "history_messages": len(session.prior_history),
                                                "profile_chars": len(session.profile),
-                                               "share_targets": len(session.share_targets)})
+                                               "share_targets": len(session.share_targets),
+                                               "client_tools": sorted(session.client_tools),
+                                               "meeting_role": session.meeting.role.value if session.meeting else None})
             return session
 
     def get(self, session_id: str) -> Session | None:

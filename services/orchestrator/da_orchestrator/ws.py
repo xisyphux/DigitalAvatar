@@ -349,6 +349,20 @@ class ControlChannel:
         if session.presenter is not None:
             session.presenter.on_website_position(event.payload)
 
+    async def _on_client_tool_result(self, session: Session, event: m.ClientToolResult) -> None:
+        waiter = session.tool_waiters.get(event.payload.call_id)
+        if waiter is None or waiter.done():
+            log.info("late or unknown client tool result ignored", extra={"session_id": session.id})
+            return
+        waiter.set_result(event.payload)
+
+    async def _on_meeting_update(self, session: Session, event: m.MeetingUpdate) -> None:
+        if session.meeting is None:
+            log.info("meeting.update for a session that is not a meeting ignored", extra={"session_id": session.id})
+            return
+        session.meeting = session.meeting.model_copy(update={"role": event.payload.role})
+        log.info("meeting role changed", extra={"session_id": session.id, "role": event.payload.role.value})
+
     async def _on_client_action_result(self, session: Session, event: m.ClientActionResult) -> None:
         payload = event.payload
         action = session.action_requests.get(payload.request_id)

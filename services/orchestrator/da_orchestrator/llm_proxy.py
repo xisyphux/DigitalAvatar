@@ -26,7 +26,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from da_orchestrator.agent import ToolExecutor, run_tool_loop
 from da_orchestrator.auth import Authenticator, AuthError
-from da_orchestrator.client_actions import ClientActionExecutor, action_notes, action_tools
+from da_orchestrator.client_actions import (
+    ClientActionExecutor,
+    action_notes,
+    action_tools,
+    addresses_avatar,
+    client_skills_message,
+)
 from da_orchestrator.config import Settings
 from da_orchestrator.fusion import build_context_message, clock_text, needs_vision
 from da_orchestrator.metrics import Metrics
@@ -63,6 +69,7 @@ class PreparedTurn:
     messages: list[dict[str, Any]]
     used_vision: bool
     suppressed: bool = False  # e.g. expired trigger: answer with silence
+    suppressed_detail: str = "trigger expired or unknown"
     # "agent": skills are active and the model may call presenter tools; "narration": one slide of a talk.
     kind: Literal["chat", "agent", "narration"] = "chat"
     tools: list[dict[str, Any]] | None = None
@@ -175,6 +182,12 @@ class LLMProxy:
             rest[-1] = _replace_text(rest[-1], f"[触发事件] {trigger.instruction}")
             user_text = ""
 
+        # In a meeting the avatar only answers when it is addressed (or instructed by its client).
+        if session is not None and user_text and not addresses_avatar(session, user_text):
+            self.metrics.inc("meeting_utterances_ignored_total")
+            return PreparedTurn(messages=[], used_vision=False, suppressed=True,
+                                suppressed_detail="meeting utterance not addressed to the avatar")
+
         presenter = self._presenter_for(session)
         command = None
         duration_note = None
@@ -199,7 +212,8 @@ class LLMProxy:
         extra = [{"role": "system", "content": note} for note in (context, motion_note) if note]
         if (profile := profile_message(session)) is not None:
             extra.insert(0, profile)
-        client_tools = action_tools(session) if isinstance(self.llm, ToolCallingLLM) else []
+        client_tools = (action_tools(session, reserved=frozenset(t["function"]["name"] for t in TOOLS))
+                        if isinstance(self.llm, ToolCallingLLM) else [])
         if client_tools:
             greeted = any(msg.get("role") == "assistant" for msg in rest[:-1])
             extra += [{"role": "system", "content": note}
@@ -222,14 +236,19 @@ class LLMProxy:
                                 presenter=presenter,
                                 fixed_reply=command.reply if bare and command is not None else None,
                                 avatar_text_stream_key=avatar_text_stream_key)
+        if session is not None and session.client_tools and session.skills:
+            extra.append({"role": "system", "content": client_skills_message(session.skills)})
         if client_tools and session is not None:
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, tools=client_tools,
                                 executor=ClientActionExecutor(session, self.metrics, user_text=user_text))
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
 
     def _presenter_for(self, session: Session | None) -> Presenter | None:
-        """Skill turns: the user enabled skills and the LLM provider can call tools."""
-        if (session is None or self.presentations is None or not self.settings.presentation_enabled
+        """Skill turns: the user enabled skills and the LLM provider can call tools.
+
+        A client with its own tools (protocol 1.11 client_tools) handles its skills itself: no presenter."""
+        if (session is None or session.client_tools or self.presentations is None
+                or not self.settings.presentation_enabled
                 or not session.skills or not isinstance(self.llm, ToolCallingLLM)):
             return None
         return self.presentations.presenter(session)
@@ -283,7 +302,7 @@ class LLMProxy:
                 session.end_turn(turn)
                 await session.emit(m.AssistantTurn, m.TurnPayload(
                     turn_id=turn.turn_id, phase=m.TurnPhase.CANCELLED, elapsed_ms=turn.elapsed_ms(),
-                    detail="trigger expired or unknown",
+                    detail=prepared.suppressed_detail,
                 ))
             return
         queue: asyncio.Queue[object] = asyncio.Queue(maxsize=256)

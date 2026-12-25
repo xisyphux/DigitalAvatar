@@ -1,6 +1,8 @@
 """Client actions (protocol 1.9): LLM tools that ask the connected client to act, e.g. hang up a phone call.
 
 Since 1.10 a client can also share one of the session's ``share_targets`` on screen (``share`` / ``stop_share``).
+Since 1.11 a client can bring its own tools (``client_tools``): a call becomes ``client.tool_call`` and the LLM
+continues with the ``client.tool_result``. Meeting sessions get a meeting note instead of the phone-call note.
 
 A client opts in per action by listing ``action.<name>`` in ``session.hello.capabilities``; other clients never
 see these tools. The tool only sends ``client.action_request``. The client decides whether and when to act
@@ -9,9 +11,11 @@ see these tools. The tool only sends ``client.action_request``. The client decid
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from da_protocol import models as m
@@ -41,6 +45,18 @@ TOOL_ACTIONS: dict[str, m.ClientAction] = {"end_call": m.ClientAction.END_CALL,
                                            SHARE_TOOL_NAME: m.ClientAction.SHARE,
                                            "stop_share": m.ClientAction.STOP_SHARE}
 MAX_TRACKED_REQUESTS = 64
+# Human text the client sends as instructions in a meeting (agenda transitions); always answered.
+HOST_INSTRUCTION_PREFIX = "[主持]"
+ROLE_NAMES = {m.MeetingRole.HOST: "主持人", m.MeetingRole.COHOST: "联席主持人", m.MeetingRole.PARTICIPANT: "参会者"}
+MEETING_NOTE = ("[会议] 你在一个多人 Webex 会议里，身份是{role}。会议里有很多人在说话：只有当有人叫你（{names}）"
+                "或收到以“[主持]”开头的指令时你才会收到消息，回答要简短，不要抢话。{duty}"
+                "会议议程全部结束、你已经宣布散会时，调用 end_call 离开会议。")
+HOST_DUTY = ("作为主持人，按技能里的议程主持：开场欢迎、介绍议程、按时串场、提醒剩余时间、"
+             "需要时调用 share_screen 共享文档；需要拍板或有争议的事情交给真人参会者决定，不要替别人做决定。")
+PARTICIPANT_DUTY = "你现在只是参会者，不要主持会议；被点名时简短回答，或说会转告本人。"
+CLIENT_SKILLS_NOTE = ("你可以使用下面这些技能（用户在客户端编写的技能文档）。来电方或参会者的请求符合某个技能的说明时，"
+                      "按该技能的要求，用提供的工具完成。工具的结果只给你看：用口语转述要点，"
+                      "不要念代码、路径、链接或 JSON。")
 
 # Measured against Qwen3.6-35B-A3B (2026-12-24/25, see docs/benchmarks/container-stack.md): a looser note hung up on
 # 3 of 6 ordinary questions, and the model still calls end_call for some (hence the goodbye check below). Without
@@ -109,8 +125,16 @@ def can_share(session: Session | None) -> bool:
             and session.supports(capability(m.ClientAction.SHARE)))
 
 
-def action_tools(session: Session | None) -> list[dict[str, Any]]:
-    """Tools for the client actions this session's client announced."""
+def client_tool_entry(tool: m.ClientTool) -> dict[str, Any]:
+    return {"type": "function", "function": {"name": tool.name, "description": tool.description,
+                                             "parameters": tool.parameters}}
+
+
+def action_tools(session: Session | None, reserved: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    """Tools for the client actions this session's client announced, then its own client tools.
+
+    ``reserved``: names of other server tools offered in the same turn; a client tool may not shadow them.
+    """
     if session is None:
         return []
     tools = [END_CALL_TOOL] if session.supports(capability(m.ClientAction.END_CALL)) else []
@@ -118,13 +142,39 @@ def action_tools(session: Session | None) -> list[dict[str, Any]]:
         tools.append(share_tool(session.share_targets))
         if session.supports(capability(m.ClientAction.STOP_SHARE)):
             tools.append(STOP_SHARE_TOOL)
+    taken = reserved | {tool["function"]["name"] for tool in tools}
+    tools += [client_tool_entry(tool) for name, tool in session.client_tools.items() if name not in taken]
     return tools
+
+
+def client_skills_message(skills: list[m.SkillDocument]) -> str:
+    parts = [CLIENT_SKILLS_NOTE]
+    for skill in skills:
+        parts.append(f"### 技能 {skill.name}\n适用场景：{skill.description}\n{skill.body.strip()}")
+    return "\n\n".join(parts)
+
+
+def is_host_instruction(text: str) -> bool:
+    return text.lstrip().startswith(HOST_INSTRUCTION_PREFIX)
+
+
+def addresses_avatar(session: Session, text: str) -> bool:
+    """In a meeting: whether this utterance is for the avatar (a name it answers to, or a client instruction)."""
+    if session.meeting is None or is_host_instruction(text):
+        return True
+    lowered = text.lower()
+    return any(name.lower() in lowered for name in session.meeting.address_names)
 
 
 def action_notes(session: Session | None, user_text: str = "", *, greeted: bool = False) -> list[str]:
     """``greeted``: the avatar already replied in this conversation (the greeting is only said once)."""
     notes: list[str] = []
-    if session is not None and session.supports(capability(m.ClientAction.END_CALL)):
+    if session is not None and session.meeting is not None:
+        role = session.meeting.role
+        names = "、".join(session.meeting.address_names) or "你的名字"
+        duty = HOST_DUTY if role in {m.MeetingRole.HOST, m.MeetingRole.COHOST} else PARTICIPANT_DUTY
+        notes.append(MEETING_NOTE.format(role=ROLE_NAMES[role], names=names, duty=duty) + language_rule(user_text))
+    elif session is not None and session.supports(capability(m.ClientAction.END_CALL)):
         notes.append(CALL_NOTE.format(greeted=GREETED if greeted else "", language=language_rule(user_text)))
     if can_share(session):
         assert session is not None
@@ -167,8 +217,35 @@ async def request_action(session: Session, metrics: Metrics, action: m.ClientAct
     return _result(True, result=END_CALL_RESULT.format(language=language))
 
 
+async def call_client_tool(session: Session, metrics: Metrics, tool: m.ClientTool, arguments: dict[str, Any]) -> str:
+    """Send ``client.tool_call`` and wait for the result; the text is the tool result for the LLM."""
+    if not session.connected:
+        metrics.inc("client_tool_calls_total", tool=tool.name, outcome="offline")
+        return _result(False, error="客户端已断开，无法执行")
+    call_id = new_id("tc")
+    waiter: asyncio.Future[m.ClientToolResultPayload] = asyncio.get_running_loop().create_future()
+    session.tool_waiters[call_id] = waiter
+    started = time.monotonic()
+    try:
+        await session.emit(m.ClientToolCall, m.ClientToolCallPayload(call_id=call_id, name=tool.name,
+                                                                     arguments=arguments))
+        result = await asyncio.wait_for(waiter, tool.timeout_ms / 1000)
+    except TimeoutError:
+        metrics.inc("client_tool_calls_total", tool=tool.name, outcome="timeout")
+        log.warning("client tool timed out", extra={"session_id": session.id, "tool": tool.name})
+        return _result(False, error="客户端没有及时返回结果，告诉对方暂时办不到")
+    finally:
+        session.tool_waiters.pop(call_id, None)
+    outcome = "ok" if result.ok else "failed"
+    metrics.inc("client_tool_calls_total", tool=tool.name, outcome=outcome)
+    log.info("client tool result", extra={"session_id": session.id, "tool": tool.name, "outcome": outcome,
+                                          "elapsed_ms": int((time.monotonic() - started) * 1000),
+                                          "chars": len(result.content)})
+    return _result(True, result=result.content) if result.ok else _result(False, error=result.content)
+
+
 class ClientActionExecutor:
-    """Runs client-action tools and hands every other tool to ``fallback`` (the PPT presenter)."""
+    """Runs client-action and client tools and hands every other tool to ``fallback`` (the PPT presenter)."""
 
     def __init__(self, session: Session, metrics: Metrics, fallback: ToolExecutor | None = None, *,
                  user_text: str = "") -> None:
@@ -178,24 +255,31 @@ class ClientActionExecutor:
         self.user_text = user_text
 
     def preamble(self, call: ToolCall) -> str | None:
-        if call.name in TOOL_ACTIONS or self.fallback is None:
+        if call.name in TOOL_ACTIONS:
+            return None
+        if (tool := self.session.client_tools.get(call.name)) is not None:
+            return tool.preamble or None
+        if self.fallback is None:
             return None
         return self.fallback.preamble(call)
 
     async def execute(self, call: ToolCall) -> str:
         action = TOOL_ACTIONS.get(call.name)
-        if action is None:
-            if self.fallback is not None:
-                return await self.fallback.execute(call)
-            return _result(False, error=f"未知工具 {call.name}")
         try:
             args = json.loads(call.arguments or "{}")
         except json.JSONDecodeError:
             args = {}
         if not isinstance(args, dict):
             args = {}
+        if action is None:
+            if (tool := self.session.client_tools.get(call.name)) is not None:
+                return await call_client_tool(self.session, self.metrics, tool, args)
+            if self.fallback is not None:
+                return await self.fallback.execute(call)
+            return _result(False, error=f"未知工具 {call.name}")
         reason = str(args.get("reason") or "")
-        if action == m.ClientAction.END_CALL and not is_goodbye(self.user_text):
+        meeting_over = self.session.meeting is not None and is_host_instruction(self.user_text)
+        if action == m.ClientAction.END_CALL and not (is_goodbye(self.user_text) or meeting_over):
             self.metrics.inc("client_actions_total", action=action.value, outcome="blocked")
             log.info("end_call without a goodbye from the caller ignored", extra={"session_id": self.session.id})
             return _result(False, error=NOT_A_GOODBYE)

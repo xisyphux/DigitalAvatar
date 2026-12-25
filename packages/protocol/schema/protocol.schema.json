@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://digital-avatar.local/schema/protocol.schema.json",
   "title": "DigitalAvatar control protocol",
-  "x-schema-version": "1.10",
+  "x-schema-version": "1.11",
   "x-trigger-token-prefix": "DATRIGGER",
   "x-roots": [
     "ClientEvent",
@@ -20,7 +20,7 @@
     "AssistantTurn": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -136,7 +136,7 @@
       "description": "Since 1.1: ask the avatar to play a preset motion (whole-photo Realita sessions).",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -225,7 +225,7 @@
       "description": "Since 1.1: outcome of a motion request, including motions recognised in the user's speech.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -350,7 +350,7 @@
       "description": "Since 1.2: the avatar reply started / finished / was cut off on the client (paces presentations).",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -423,7 +423,7 @@
     "AvatarTrigger": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -507,7 +507,7 @@
       "description": "Since 1.9: the LLM asked the client to act (e.g. hang up the phone call it is answering).",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -628,7 +628,7 @@
       "description": "Since 1.9: outcome of a client.action_request.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -741,8 +741,10 @@
           "avatar.motion": "#/$defs/AvatarMotion",
           "avatar.playback": "#/$defs/AvatarPlayback",
           "client.action_result": "#/$defs/ClientActionResult",
+          "client.tool_result": "#/$defs/ClientToolResult",
           "consent.update": "#/$defs/ConsentUpdate",
           "control.interrupt": "#/$defs/ControlInterrupt",
+          "meeting.update": "#/$defs/MeetingUpdate",
           "perception.gesture": "#/$defs/PerceptionGesture",
           "perception.pose": "#/$defs/PerceptionPose",
           "perception.presence": "#/$defs/PerceptionPresence",
@@ -813,6 +815,12 @@
         },
         {
           "$ref": "#/$defs/ClientActionResult"
+        },
+        {
+          "$ref": "#/$defs/ClientToolResult"
+        },
+        {
+          "$ref": "#/$defs/MeetingUpdate"
         }
       ]
     },
@@ -834,6 +842,253 @@
         "app_version"
       ],
       "title": "ClientInfo",
+      "type": "object"
+    },
+    "ClientTool": {
+      "description": "Since 1.11: a tool the client runs for the LLM (send a chat message, look up a calendar, search files...).\n\nThe orchestrator offers it to the LLM like its own tools; a call becomes client.tool_call, and the LLM continues\nwith the client.tool_result content (or a timeout error).",
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "description": "JSON Schema of the arguments; must be an object schema.",
+          "title": "Parameters",
+          "type": "object"
+        },
+        "preamble": {
+          "default": "",
+          "description": "Said before the tool runs if nothing was said yet this turn, e.g. 我查一下。",
+          "maxLength": 64,
+          "title": "Preamble",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "default": 20000,
+          "maximum": 60000,
+          "minimum": 1000,
+          "title": "Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "title": "ClientTool",
+      "type": "object"
+    },
+    "ClientToolCall": {
+      "description": "Since 1.11: the LLM called one of the session's client_tools; answer with client.tool_result.",
+      "properties": {
+        "schema_version": {
+          "default": "1.11",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "client.tool_call",
+          "default": "client.tool_call",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ClientToolCallPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ClientToolCall",
+      "type": "object"
+    },
+    "ClientToolCallPayload": {
+      "properties": {
+        "call_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Call Id",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": true,
+          "description": "Arguments the LLM gave, as JSON.",
+          "title": "Arguments",
+          "type": "object"
+        }
+      },
+      "required": [
+        "call_id",
+        "name"
+      ],
+      "title": "ClientToolCallPayload",
+      "type": "object"
+    },
+    "ClientToolResult": {
+      "description": "Since 1.11: the outcome of a client.tool_call; the LLM continues with it.",
+      "properties": {
+        "schema_version": {
+          "default": "1.11",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "client.tool_result",
+          "default": "client.tool_result",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/ClientToolResultPayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "ClientToolResult",
+      "type": "object"
+    },
+    "ClientToolResultPayload": {
+      "properties": {
+        "call_id": {
+          "description": "Echo of client.tool_call.call_id.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Call Id",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "content": {
+          "default": "",
+          "description": "What the tool found or did (or why it failed); given to the LLM as the tool result.",
+          "maxLength": 8000,
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "call_id",
+        "ok"
+      ],
+      "title": "ClientToolResultPayload",
       "type": "object"
     },
     "CloseReason": {
@@ -905,7 +1160,7 @@
     "ConsentStateEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -978,7 +1233,7 @@
     "ConsentUpdate": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1051,7 +1306,7 @@
     "ControlInterrupt": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1124,7 +1379,7 @@
     "ControlInterruptAck": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1236,6 +1491,27 @@
           "maxItems": 8,
           "title": "Share Targets",
           "type": "array"
+        },
+        "client_tools": {
+          "description": "Since 1.11: tools this client runs for the LLM; names are unique. A client with client_tools handles its skills itself (the PPT presenter is not used).",
+          "items": {
+            "$ref": "#/$defs/ClientTool"
+          },
+          "maxItems": 16,
+          "title": "Client Tools",
+          "type": "array"
+        },
+        "meeting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MeetingContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Since 1.11: set for a meeting session."
         }
       },
       "required": [
@@ -1308,7 +1584,7 @@
     "ErrorEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1532,7 +1808,7 @@
     "FusionState": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1851,10 +2127,127 @@
       "title": "InterruptReason",
       "type": "string"
     },
+    "MeetingContext": {
+      "description": "Since 1.11: the session is a multi-party meeting rather than a two-person conversation.\n\nThe avatar replies only to utterances that address it by one of ``address_names`` and to the client's own\ninstructions (human text starting with ``[主持]``, e.g. agenda transitions); as host or cohost it runs the meeting.",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/MeetingRole",
+          "default": "participant"
+        },
+        "address_names": {
+          "items": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Address Names",
+          "type": "array"
+        }
+      },
+      "title": "MeetingContext",
+      "type": "object"
+    },
+    "MeetingRole": {
+      "description": "Since 1.11: the avatar's role in a meeting session.",
+      "enum": [
+        "host",
+        "cohost",
+        "participant"
+      ],
+      "title": "MeetingRole",
+      "type": "string"
+    },
+    "MeetingUpdate": {
+      "description": "Since 1.11: the avatar's role in the meeting changed (e.g. it was made cohost).",
+      "properties": {
+        "schema_version": {
+          "default": "1.11",
+          "pattern": "^\\d+\\.\\d+$",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Idempotency key; duplicates are acknowledged but ignored.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_\\-]+$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Per-sender, per-session monotonically increasing.",
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_ms": {
+          "description": "Sender wall-clock (Unix epoch, ms).",
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/EventSource"
+        },
+        "ack": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Highest contiguous seq received from the peer (piggy-backed ack).",
+          "title": "Ack"
+        },
+        "type": {
+          "const": "meeting.update",
+          "default": "meeting.update",
+          "title": "Type",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/MeetingUpdatePayload"
+        }
+      },
+      "required": [
+        "event_id",
+        "session_id",
+        "seq",
+        "timestamp_ms",
+        "source",
+        "payload"
+      ],
+      "title": "MeetingUpdate",
+      "type": "object"
+    },
+    "MeetingUpdatePayload": {
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/MeetingRole"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "MeetingUpdatePayload",
+      "type": "object"
+    },
     "PerceptionGesture": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1927,7 +2320,7 @@
     "PerceptionPose": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2000,7 +2393,7 @@
     "PerceptionPresence": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2224,7 +2617,7 @@
       "description": "Since 1.2: presenter buttons (next / previous / goto / pause / resume / stop).",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2325,7 +2718,7 @@
       "description": "Since 1.2: the LLM asked to open a deck; the client uploads it if the path is in the user's skills.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2454,7 +2847,7 @@
       "description": "Since 1.2: the client refused or failed a presentation.file_request (success is the REST upload).",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2555,7 +2948,7 @@
       "description": "Since 1.2: deck, current slide and presenter status.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2823,7 +3216,7 @@
       "description": "Since 1.7: end or failure of a local presentation video segment.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2923,7 +3316,7 @@
       "description": "Since 1.7: plain text captured from the current presentation website.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3061,7 +3454,7 @@
       "description": "Since 1.7: completion or failure of scrolling to the current website section.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3193,6 +3586,7 @@
           "avatar.motion_state": "#/$defs/AvatarMotionState",
           "avatar.trigger": "#/$defs/AvatarTrigger",
           "client.action_request": "#/$defs/ClientActionRequest",
+          "client.tool_call": "#/$defs/ClientToolCall",
           "consent.state": "#/$defs/ConsentStateEvent",
           "control.interrupt_ack": "#/$defs/ControlInterruptAck",
           "error": "#/$defs/ErrorEvent",
@@ -3248,6 +3642,9 @@
           "$ref": "#/$defs/ClientActionRequest"
         },
         {
+          "$ref": "#/$defs/ClientToolCall"
+        },
+        {
           "$ref": "#/$defs/ErrorEvent"
         },
         {
@@ -3258,7 +3655,7 @@
     "SessionAck": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3331,7 +3728,7 @@
     "SessionClosing": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3404,7 +3801,7 @@
     "SessionHello": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3510,7 +3907,7 @@
     "SessionPing": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3585,7 +3982,7 @@
     "SessionPong": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3705,7 +4102,7 @@
     "SessionWelcome": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3831,7 +4228,7 @@
       "description": "Since 1.2: the user's skill documents (e.g. \"present this PPT\"); offered to the LLM with its tools.",
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -4044,7 +4441,7 @@
     "VisionFrame": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -4117,7 +4514,7 @@
     "VisionFrameRequest": {
       "properties": {
         "schema_version": {
-          "default": "1.10",
+          "default": "1.11",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"

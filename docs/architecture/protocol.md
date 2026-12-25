@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.10",
+  "schema_version": "1.11",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -72,6 +72,8 @@
 | `presentation.video_status`（1.7） | `video_id`、`status`（ended/error） | 本地视频已播完或无法播放，用同一会话当前的 `video_id` 结束该片段 |
 | `presentation.website_content`（1.7） | `website_id`、`sections[]`（最多 3 段，每段 `title` 1–160 字符、`text` 1–1000 字符） | 对应当前官网讲解提示 ID，发送按页面顺序提取的纯文本。页面加载失败或无法读取时发送空数组 |
 | `client.action_result`（1.9） | `request_id`、`status`（done/denied/failed/unsupported）、`message` | 回复 `client.action_request`，编排器记录日志和指标 |
+| `client.tool_result`（1.11） | `call_id`、`ok`、`content`（≤ 8000 字） | 回复 `client.tool_call`；LLM 拿 `content` 继续这一轮（失败时作为错误） |
+| `meeting.update`（1.11） | `role`（host/cohost/participant） | 会议会话中数字人的角色变了（例如被设为联席主持人），只对带 `meeting` 的会话有效 |
 | `presentation.website_position`（1.7） | `website_id`、`section`（索引 0–2）、`status`（located/unavailable） | 客户端报告当前分段是否滚动定位成功。编排器收到对应的 `located` 后开始该段播报 |
 
 ### 服务端 → 客户端
@@ -90,6 +92,7 @@
 | `presentation.file_request`（1.2） | `request_id`、`path`、`max_bytes`、`upload_url`、`timeout_ms`。LLM 调用 `open_presentation` 时发出；客户端只读取用户技能里写明的路径 |
 | `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message`；`budget_ms`（1.4，讲解限时，未限时不发送）、`elapsed_ms`（1.4，已讲时间，只在 presenting 状态计时，客户端在该状态下本地推进倒计时）、`source_request_id`（1.5，当前 PPT 对应的上传请求 ID）、`video_id`（1.7，播放当前页本地视频时发送）、`website?{id, site, section}`（1.7，官网讲解提示） |
 | `client.action_request`（1.9） | `request_id`、`action`（`end_call`；1.10 起 `share` / `stop_share`）、`reason`、`after_speech`（默认 true：数字人说完当前这句再执行；共享类动作为 false，边说边共享）、`target`（1.10，`share` 时为会话 `share_targets` 中的名称）。LLM 调用对应工具时发出，只发给在 hello 中声明了 `action.<动作>` 的客户端。`end_call` 每个会话只发一次，并且要求来电方这句话里有道别或挂断的说法，否则不发送，并让 LLM 继续回答。`share_screen` 工具只在会话有 `share_targets` 时提供，`target` 不在列表中时不发送 |
+| `client.tool_call`（1.11） | `call_id`、`name`、`arguments`（对象）。LLM 调用会话 `client_tools` 中的工具时发出；编排器等待 `client.tool_result`，超过该工具的 `timeout_ms` 就告诉 LLM 办不到 |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
 
@@ -113,7 +116,7 @@
 
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话。请求体 `client`、`consent`，以及可选的 `history`（1.3）、`presentation_auto_resume`（1.8，默认 `false`）、`profile`（1.10）和 `share_targets`（1.10）。超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
+| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话。请求体 `client`、`consent`，以及可选的 `history`（1.3）、`presentation_auto_resume`（1.8，默认 `false`）、`profile`（1.10）、`share_targets`（1.10）、`client_tools`（1.11）和 `meeting`（1.11）。超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
 | `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。桌面相册默认显式请求 `layout=whole_scene`。省略参数时沿用 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。可选 `voice`、`rate`、`pitch` 指定本次会话的播报声音（见下文）。返回 204，照片随会话关闭或过期释放 |
@@ -187,6 +190,11 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 - `share_targets`：最多 8 项 `{name, description}`，名称 1–64 字，首尾空白会去掉，不能为空也不能重复（否则返回 422），`description` 说明什么时候共享。只有名称和说明发给服务器，具体打开哪个网址或应用由客户端保存。客户端在 hello 中声明 `action.share`（以及 `action.stop_share`）后，LLM 才会得到 `share_screen(target)` 和 `stop_share` 工具，以及一条列出可共享内容的 `[共享屏幕]` 系统消息。
 
 旧版编排器忽略这两个字段。
+
+**客户端工具与会议（1.11）。**
+- `client_tools`：最多 16 个 `{name, description, parameters, preamble?, timeout_ms?}`，由客户端执行，例如发 Webex 消息、查日历、搜索本机代码库。`name` 匹配 `^[a-z][a-z0-9_]{0,63}$` 且不能重复；`parameters` 是 `type: object` 的 JSON Schema（序列化后 ≤ 4000 字）；`preamble` 是工具执行前、这一轮还没说话时先说的一句（如“我查一下。”）；`timeout_ms` 为 1000–60000，默认 20000。编排器把它们和自己的工具一起提供给 LLM（不能覆盖 `end_call`、`share_screen` 等服务器工具），调用时发 `client.tool_call` 并等待 `client.tool_result`。
+- 带 `client_tools` 的会话自己处理技能：技能文档以“客户端技能”系统消息加入每轮请求，不使用 PPT 讲解器。
+- `meeting`：`{role, address_names}`，表示多人会议。编排器只回应提到 `address_names` 中某个名字的话，以及客户端以 `[主持]` 开头发来的指令（例如议程串场）；其他人的发言不回答（返回空回复，指标 `meeting_utterances_ignored_total`）。会话用“[会议]”系统消息代替“[电话]”。角色为 host / cohost 时 LLM 按技能里的议程主持；`[主持]` 指令可以让它调用 `end_call` 离开会议。角色变化用 `meeting.update` 通知。
 
 ## 5. OAC DataChannel（上游格式，客户端直接使用）
 
