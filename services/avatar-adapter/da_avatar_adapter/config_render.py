@@ -174,6 +174,10 @@ def render(template: dict[str, Any], options: RenderOptions) -> dict[str, Any]:
                 handler["speech_url"] = options.speech_url  # its token comes from DA_INTERNAL_LLM_KEY at runtime
             else:
                 handler.pop("speech_url", None)
+    asr = handlers.get("SenseVoice")
+    if isinstance(asr, dict) and asr.get("turn_judge_url"):
+        # Same orchestrator as the LLM bridge (and the same DA_INTERNAL_LLM_KEY at runtime).
+        asr["turn_judge_url"] = options.orchestrator_llm_url.rstrip("/") + "/turn-complete"
     return cfg
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
@@ -148,6 +149,30 @@ class OpenAICompatibleLLM:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    async def binary_probability(self, system: str, user: str, *, timeout_s: float) -> float:
+        """P("1") over P("1") + P("0") for a prompt that asks for one digit; one generated token, no thinking."""
+        body = {"model": self._model, "messages": [{"role": "system", "content": system},
+                                                   {"role": "user", "content": user}],
+                "max_tokens": 1, "temperature": 0, "logprobs": True, "top_logprobs": 5,
+                "chat_template_kwargs": {"enable_thinking": False}}
+        try:
+            resp = await self._client.post("chat/completions", json=body, timeout=timeout_s)
+        except httpx.TimeoutException as exc:
+            raise ProviderError("LLM upstream timeout", timeout=True) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"LLM upstream error: {exc.__class__.__name__}") from exc
+        if resp.status_code >= 400:
+            raise ProviderError(f"LLM upstream HTTP {resp.status_code}: {resp.text[:300]}")
+        try:
+            top = resp.json()["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ProviderError("LLM upstream returned no logprobs") from exc
+        yes = sum(math.exp(t["logprob"]) for t in top if str(t.get("token", "")).strip() == "1")
+        no = sum(math.exp(t["logprob"]) for t in top if str(t.get("token", "")).strip() == "0")
+        if yes + no <= 0:
+            raise ProviderError("LLM answered neither 1 nor 0")
+        return yes / (yes + no)
 
     async def stream_chat_tools(self, messages: Sequence[ChatMessage], *, tools: Sequence[dict[str, Any]],
                                 max_tokens: int, tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:

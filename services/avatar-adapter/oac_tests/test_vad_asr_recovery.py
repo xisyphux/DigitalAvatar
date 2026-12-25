@@ -437,3 +437,83 @@ def test_sensevoice_submits_only_confirmed_utterances(monkeypatch, timeout_s, ve
     handler.handle(context, inputs, {ChatDataType.HUMAN_TEXT: SimpleNamespace(definition=object())})
 
     assert results == (["嗯，看起来。"] if submitted else [])
+
+
+def test_an_utterance_is_confirmed_early_only_before_any_verdict_or_resumed_speech() -> None:
+    from da_bridge.turn_commit import CONFIRMED, MERGED, TurnGate
+
+    gate = TurnGate()
+    assert gate.confirm_early("a") and gate.wait("a", 0.01) == CONFIRMED
+    assert gate.take_early("a") and not gate.take_early("a")  # the VAD stops monitoring once
+    gate.resolve("b", MERGED)
+    assert not gate.confirm_early("b") and gate.wait("b", 0.01) == MERGED
+    gate.note_resumed("c")
+    assert not gate.confirm_early("c") and not gate.take_early("c")
+
+
+def test_vad_ends_the_monitoring_window_of_an_early_confirmed_utterance() -> None:
+    stream = ChatStreamIdentity(data_type=ChatDataType.HUMAN_AUDIO, builder_id=1, stream_id=10)
+    _, context = _vad_with_stream(stream)
+    _end_utterance(context)
+    assert context.da_turn_gate.confirm_early(stream.stream_key_str)
+    clip = np.zeros(context.clip_size, np.float32)
+    context.current_db = -90.0
+    _, extra = context.update_status(0.0, clip, timestamp=context.clip_size)
+    assert extra.get("post_end_timeout") and context.speaking_status == SpeakingStatus.END
+    context.current_db = -20.0  # the caller speaks again: a new turn, not a merge into the answered one
+    for index in range(context.config.start_delay // context.clip_size + 2):
+        _, extra = context.update_status(1.0, clip, timestamp=(index + 2) * context.clip_size)
+        assert not extra.get("reconnect_triggered")
+
+
+def test_speech_in_the_monitoring_window_rules_out_an_early_confirmation() -> None:
+    stream = ChatStreamIdentity(data_type=ChatDataType.HUMAN_AUDIO, builder_id=1, stream_id=11)
+    _, context = _vad_with_stream(stream)
+    _end_utterance(context)
+    clip = np.zeros(context.clip_size, np.float32)
+    context.current_db = -20.0
+    for index in range(2):  # 1024 samples: less than start_delay, so not merged yet
+        _, extra = context.update_status(0.0, clip, timestamp=(index + 1) * context.clip_size)
+    assert not extra.get("reconnect_triggered")
+    assert not context.da_turn_gate.confirm_early(stream.stream_key_str)
+
+
+@pytest.mark.parametrize(("probability", "submitted"), [(0.93, True), (0.6, False), (None, False)])
+def test_sensevoice_submits_a_complete_utterance_without_waiting_for_the_window(monkeypatch, probability,
+                                                                                 submitted) -> None:
+    import time
+
+    from da_bridge.turn_commit import TurnGate
+
+    class FakeBundle:
+        def __init__(self, _definition) -> None:
+            self.text = None
+
+        def set_main_data(self, text: str) -> None:
+            self.text = text
+
+    stream = ChatStreamIdentity(data_type=ChatDataType.HUMAN_AUDIO, builder_id=1, stream_id=12)
+    handler = adapted_asr.HandlerASREmptySignal()
+    handler.da_turn_commit_timeout_s = 0.3  # no VAD verdict arrives in this test
+    asked: list[str] = []
+    handler.da_judge = SimpleNamespace(complete_probability=lambda text: asked.append(text) or probability)
+    raw = "<|zh|><|NEUTRAL|><|Speech|>他明天上午有空吗？"
+    handler.model = SimpleNamespace(generate=lambda **_kwargs: [{"text": raw}])
+    results: list[tuple[str, float]] = []
+    context = SimpleNamespace(
+        audio_slice_context=SimpleNamespace(flush=lambda: None), output_audios=[np.zeros(16000, dtype=np.float32)],
+        audio_dump_file=None, da_turn_gate=TurnGate(), emit_signal=lambda _signal: None,
+        submit_data=lambda bundle, finish_stream: results.append((bundle.text, time.monotonic())),
+    )
+    inputs = SimpleNamespace(type=ChatDataType.HUMAN_AUDIO, is_last_data=True, stream_id=stream,
+                             data=SimpleNamespace(get_main_data=lambda: np.zeros(512, dtype=np.float32)))
+    monkeypatch.setattr(adapted_asr, "slice_data", lambda *_args: [])
+    monkeypatch.setattr(adapted_asr, "DataBundle", FakeBundle)
+
+    started = time.monotonic()
+    handler.handle(context, inputs, {ChatDataType.HUMAN_TEXT: SimpleNamespace(definition=object())})
+
+    assert asked == ["他明天上午有空吗？"] and results[0][0] == "他明天上午有空吗？"
+    waited = results[0][1] - started
+    assert (waited < 0.1) if submitted else (waited >= 0.3)  # otherwise only after the (timed-out) verdict
+    assert context.da_turn_gate.take_early(stream.stream_key_str) is submitted

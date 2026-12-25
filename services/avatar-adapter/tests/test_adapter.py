@@ -264,3 +264,9 @@ def test_speech_url_enables_the_second_asr_pass_and_cloned_voices() -> None:
     assert "speech_url" not in plain["SenseVoice"] and "speech_url" not in plain["Edge_TTS"]
     with pytest.raises(ConfigRenderError):
         render(load_template(), RenderOptions(speech_url="127.0.0.1:8291"))
+
+
+def test_the_turn_judge_follows_the_orchestrator_url() -> None:
+    cfg = render(load_template(), RenderOptions(orchestrator_llm_url="http://10.0.0.5:8100/llm/v1/"))
+    asr = cfg["default"]["chat_engine"]["handler_configs"]["SenseVoice"]
+    assert asr["turn_judge_url"] == "http://10.0.0.5:8100/llm/v1/turn-complete"

@@ -5,6 +5,10 @@ Upstream VAD ends an utterance after ``end_delay`` of silence so ASR can start e
 and resends its audio merged with what follows. Submitting the early transcript right away made the avatar answer
 half a sentence (its first words already played) and then answer again for every merge. ASR now waits here for the
 VAD's verdict on the utterance's HUMAN_AUDIO stream and only submits confirmed transcripts.
+
+The wait costs every reply ``post_end_monitor_samples``. When the transcript is clearly a complete utterance (asked of
+the orchestrator's turn judge), ASR confirms it early unless the VAD already heard the caller resume; the VAD then
+ends its monitoring window at once, so what the caller says next is a new turn rather than a merge.
 """
 
 from __future__ import annotations
@@ -27,6 +31,8 @@ class TurnGate:
     def __init__(self) -> None:
         self._changed = threading.Condition()
         self._verdicts: dict[str, str] = {}
+        self._early: set[str] = set()  # confirmed early by ASR; the VAD has not yet stopped monitoring
+        self._resumed: set[str] = set()  # the VAD heard speech after the utterance ended
 
     def resolve(self, stream_key: str | None, verdict: str) -> None:
         if not stream_key:
@@ -37,12 +43,48 @@ class TurnGate:
                 self._verdicts.pop(next(iter(self._verdicts)))
             self._changed.notify_all()
 
+    def note_resumed(self, stream_key: str | None) -> None:
+        """VAD: the caller seems to be speaking again; this utterance must not be confirmed early."""
+        if not stream_key:
+            return
+        with self._changed:
+            self._resumed.add(stream_key)
+            _trim(self._resumed)
+
+    def confirm_early(self, stream_key: str | None) -> bool:
+        """ASR: the utterance is complete. False if a verdict exists or the caller resumed (then wait as usual)."""
+        if not stream_key:
+            return False
+        with self._changed:
+            if stream_key in self._verdicts or stream_key in self._resumed:
+                return False
+            self._verdicts[stream_key] = CONFIRMED
+            self._early.add(stream_key)
+            _trim(self._early)
+            self._changed.notify_all()
+            return True
+
+    def take_early(self, stream_key: str | None) -> bool:
+        """VAD: whether ASR confirmed this utterance early (once); the VAD should stop monitoring it."""
+        if not stream_key:
+            return False
+        with self._changed:
+            if stream_key not in self._early:
+                return False
+            self._early.discard(stream_key)
+            return True
+
     def wait(self, stream_key: str | None, timeout_s: float) -> str:
         if not stream_key:
             return TIMEOUT
         with self._changed:
             self._changed.wait_for(lambda: stream_key in self._verdicts, timeout=timeout_s)
             return self._verdicts.get(stream_key, TIMEOUT)
+
+
+def _trim(keys: set[str]) -> None:
+    while len(keys) > _MAX_VERDICTS:
+        keys.pop()
 
 
 def turn_gate(shared_states: Any) -> TurnGate | None:

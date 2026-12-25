@@ -26,6 +26,7 @@ from pydantic import Field
 
 from da_bridge.speech_client import SpeechClient, SpeechServiceError
 from da_bridge.turn_commit import MERGED, TIMEOUT, turn_gate
+from da_bridge.turn_judge import TurnJudgeClient
 
 _EMPTY_ASR_EVENT = "asr_empty_result"
 _TAG = re.compile(r"<\|(.*?)\|>")
@@ -49,6 +50,11 @@ class ASREmptySignalConfig(_upstream_asr.ASRConfig):
     speech_url: str = Field(default="", description="Speech service for a second ASR pass; empty = SenseVoice only.")
     speech_token_env: str = Field(default="DA_INTERNAL_LLM_KEY", description="Env var holding the service token.")
     speech_timeout_s: float = Field(default=3.0, gt=0, description="Second pass timeout; SenseVoice text after it.")
+    turn_judge_url: str = Field(
+        default="", description="Orchestrator turn judge (POST /llm/v1/turn-complete); a transcript it rates complete "
+                                "is submitted without waiting for the VAD's monitoring window. Empty disables it.")
+    turn_judge_threshold: float = Field(default=0.85, gt=0, le=1, description="Probability that counts as complete.")
+    turn_judge_timeout_s: float = Field(default=0.5, gt=0, description="The judge's answer after this is ignored.")
 
 
 def is_noise(raw: str, text: str) -> bool:
@@ -70,6 +76,8 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         self.da_drop_non_speech = True
         self.da_turn_commit_timeout_s = 0.0
         self.da_speech: Optional[SpeechClient] = None
+        self.da_judge: Optional[TurnJudgeClient] = None
+        self.da_judge_threshold = 0.85
 
     def get_handler_info(self):
         info = super().get_handler_info()
@@ -87,6 +95,12 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
                                                   getattr(handler_config, "speech_timeout_s", 3.0))
         if self.da_speech is not None:
             logger.info(f"ASR second pass: {self.da_speech.url}")
+        self.da_judge = TurnJudgeClient.from_config(getattr(handler_config, "turn_judge_url", ""),
+                                                    getattr(handler_config, "speech_token_env", "DA_INTERNAL_LLM_KEY"),
+                                                    getattr(handler_config, "turn_judge_timeout_s", 0.5))
+        self.da_judge_threshold = getattr(handler_config, "turn_judge_threshold", self.da_judge_threshold)
+        if self.da_judge is not None:
+            logger.info(f"ASR turn judge: {self.da_judge.url} (threshold {self.da_judge_threshold})")
 
     def create_context(self, session_context, handler_config=None):
         context = cast(_upstream_asr.ASRContext, super().create_context(session_context, handler_config))
@@ -190,7 +204,12 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         gate = getattr(context, "da_turn_gate", None)
         if self.da_turn_commit_timeout_s <= 0 or gate is None or inputs.stream_id is None:
             return True
-        verdict = gate.wait(inputs.stream_id.stream_key_str, self.da_turn_commit_timeout_s)
+        key = inputs.stream_id.stream_key_str
+        if self.da_judge is not None:
+            probability = self.da_judge.complete_probability(text)
+            if probability is not None and probability >= self.da_judge_threshold and gate.confirm_early(key):
+                logger.info(f"Turn complete ({probability:.2f}), not waiting for the pause to pass: {text}")
+        verdict = gate.wait(key, self.da_turn_commit_timeout_s)
         if verdict == MERGED:
             logger.info(f"ASR result superseded by the continuing utterance, not submitted: {text}")
             return False

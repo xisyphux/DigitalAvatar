@@ -25,6 +25,9 @@ _QUIET_MARGIN_DB = 10.0
 _QUIET_LOG_INTERVAL_S = 1.0
 _MIC_LOG_INTERVAL_S = 5.0
 _STALL_DUMP_S = float(os.environ.get("DA_VAD_STALL_DUMP_S") or 0)
+# Speech after the end of an utterance (samples) that rules out confirming it early: a single loud clip may be a
+# breath or a click, upstream merges at start_delay (2048).
+_RESUMED_SAMPLES = 1024
 _stall_file = None
 
 
@@ -124,7 +127,17 @@ class HandlerAudioVADASRRecovery(_upstream_vad.HandlerAudioVAD):
             return audio, extra
 
         def update_status_on_post_end(clip: np.ndarray, timestamp: Optional[int] = None):
+            gate, key = context.da_turn_gate, context.da_turn_key
+            if gate is not None and gate.take_early(key):
+                # ASR already submitted this utterance as complete: end the window on this clip (upstream's timeout
+                # path), so speech that follows starts a new turn instead of merging into an answered one.
+                context.post_end_counter = max(context.post_end_counter,
+                                               context.config.post_end_monitor_samples - context.clip_size)
+                context.post_end_speech_counter = 0
+                logger.info(f"VAD turn {key}: complete, monitoring window ended early")
             audio, extra = resume(clip, timestamp)
+            if gate is not None and context.post_end_speech_counter >= _RESUMED_SAMPLES:
+                gate.note_resumed(key)
             if extra.get("reconnect_triggered"):
                 # Upstream resumes the turn with the silence counter still past end_delay when the resumed speech was
                 # caught by the energy check rather than the model, ending it again on the next clip.
