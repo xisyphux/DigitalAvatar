@@ -317,6 +317,11 @@ class TTSInterruptibleConfig(_upstream_tts.TTSConfig):
         default=0.25, ge=0,
         description="Repeat a reply's first Edge TTS request on a second connection if it has no audio after this "
                     "many seconds, keeping whichever delivers first; 0 disables. Needs persistent connections.")
+    warm_connections: int = Field(
+        default=4, ge=1, le=8,
+        description="Edge TTS connections kept open while a session is active (with hedging; 1 without). A reply's "
+                    "sentences are synthesized in parallel and a slow first one is repeated: with 2 warm, the third "
+                    "request and the hedge waited ~0.4 s for a new connection.")
     speech_url: str = Field(default="", description="Speech service for cloned voices; empty disables them.")
     speech_token_env: str = Field(default="DA_INTERNAL_LLM_KEY", description="Env var holding the service token.")
     speech_timeout_s: float = Field(default=5.0, gt=0, description="Connect timeout for cloned-voice synthesis.")
@@ -360,8 +365,9 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             self.da_pool = None
         if getattr(handler_config, "persistent_connections", True):
             # A hedged first request needs its second connection ready, not a ~0.5 s handshake.
-            self.da_pool = EdgeTTSPool(self.voice, rate=self.rate, pitch=self.pitch,
-                                       warm=2 if self.hedge_after_s > 0 else 1)
+            warm = getattr(handler_config, "warm_connections", 4) if self.hedge_after_s > 0 else 1
+            self.da_pool = EdgeTTSPool(self.voice, rate=self.rate, pitch=self.pitch, warm=warm,
+                                       max_idle=max(3, warm))
         # The first MP3 decode in a process costs ~0.5 s (codec/library init); pay it before the first reply.
         threading.Thread(target=self._warm_up, name="da-tts-warmup", daemon=True).start()
 
