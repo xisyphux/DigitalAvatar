@@ -84,7 +84,7 @@ _CLAIM_ZH_RE = re.compile(
     r"(?:共享|分享|打开|切到|展示|发给|发送|发到|预约|" + _BOOKED + r"|查一下|查查|搜一下|查了一下|查了查|"
     r"看一下(?:他的|机主的)?日历|看了一下(?:他的|机主的)?日历)"
     r"|(?:已经|已|都)[^，,。]{0,24}?(?:共享|分享|打开|发给|发送|发到|发了|预约|" + _BOOKED + r")"
-    r"|(?:接下来|接着|下面|现在|这)[^，,。]{0,6}?(?:是|看|切到|进入|来到)[^，,。]{0,12}?页"
+    r"|(?:接下来|接着|下面|现在|这)[^，,。]{0,6}?(?:是|看|切到|进入|来到)[^，,。]{0,12}?(?:页|设置)"
     r"|找到了|查到了|搜到了|查过了|请看(?:一下)?屏幕|(?:现在|目前)[^，,。]{0,4}?(?:显示|看到)的是)")
 _CLAIM_EN_RE = re.compile(
     r"\b(?:i'll|i will|i'm|i am|let me|i've|i have)\b[^.?!]{0,40}?\b(?:shar|open|send|sent|show|book|schedul)",
@@ -102,7 +102,7 @@ _OFFER_RE = re.compile(
 # What a claim is about, words in the names of the tools that do it (server and client tools alike), and whether the
 # reminder round must call one (showing and looking up only change what the caller sees or hears).
 _CLAIM_KINDS: tuple[tuple[re.Pattern[str], tuple[str, ...], bool], ...] = (
-    (re.compile(r"共享|分享|打开|切到|展示|屏幕|看到的是|显示的是|页|\b(?:shar|open|show)", re.IGNORECASE),
+    (re.compile(r"共享|分享|打开|切到|展示|屏幕|看到的是|显示的是|页|设置|\b(?:shar|open|show)", re.IGNORECASE),
      ("share", "show"), True),
     (re.compile(r"发给|发送|发到|发了|\b(?:send|sent)", re.IGNORECASE), ("send", "message"), False),
     (re.compile(_BOOKED + r"|预约|\b(?:book|schedul)", re.IGNORECASE), ("book", "schedule", "meeting"), False),
