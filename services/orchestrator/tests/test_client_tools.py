@@ -189,3 +189,20 @@ def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory
     assert replies == ["好的，我把设置窗口共享给您。请问您想先看哪一部分？这是常规页。"]
     assert len(llm.reminders) == 1 and "我把设置窗口共享给您" in llm.reminders[0]
     assert "claimed_actions_total 1" in client.get("/metrics").text
+
+
+@pytest.mark.parametrize(("text", "claim"), [
+    ("好的，我把设置窗口共享给您。请问您想先看哪一部分？", "好的，我把设置窗口共享给您。"),
+    ("好的，请看屏幕。我先从常规页开始介绍。", "好的，请看屏幕。"),
+    ("好的，我查一下。好的，找到了。桌面端 config 在 config.ts。", "好的，我查一下。"),
+    ("已经通过 Webex 消息把整体架构发给您了，请查收。", "已经通过 Webex 消息把整体架构发给您了，请查收。"),
+    ("Sure, I'll share my settings window with you now.", "Sure, I'll share my settings window with you now."),
+    ("好的，我可以把设置窗口共享给您，需要吗？", None),
+    ("Would you like me to share the settings window?", None),
+    ("我能帮您约会议，还能在 Webex 上留言。", None),
+    ("这是常规页面，您还想看哪一页？", None),
+])
+def test_claimed_actions_are_told_apart_from_offers(text: str, claim: str | None) -> None:
+    from da_orchestrator.client_actions import claimed_action
+
+    assert claimed_action(text) == claim

@@ -71,9 +71,10 @@ CLAIM_NUDGE = ("[系统提示] 你刚才说了“{clause}”，但这一轮没�
                "如果确实应该这样做，现在就调用对应的工具；如果不该做，就不要调用任何工具。这一步不要说话。")
 _CLAUSE_END_RE = re.compile(r"(?<=[。！？!?；;\n])")
 _CLAIM_ZH_RE = re.compile(
-    r"(?:(?:我|这就|马上|现在|立刻|先|正在|来)[^，,。]{0,16}?(?:共享|分享|打开|切到|展示|发给|发送|发到|预约|约好)"
+    r"(?:(?:我|这就|马上|现在|立刻|先|正在|来)[^，,。]{0,16}?"
+    r"(?:共享|分享|打开|切到|展示|发给|发送|发到|预约|约好|查一下|查查|搜一下|看一下(?:他的|机主的)?日历)"
     r"|(?:已经|已)[^，,。]{0,24}?(?:共享|分享|打开|发给|发送|发到|发了|预约|约好)"
-    r"|请看(?:一下)?屏幕|(?:现在|目前)(?:显示|看到)的是)")
+    r"|找到了|查到了|搜到了|请看(?:一下)?屏幕|(?:现在|目前)(?:显示|看到)的是)")
 _CLAIM_EN_RE = re.compile(
     r"\b(?:i'll|i will|i'm|i am|let me|i've|i have)\b[^.?!]{0,40}?\b(?:shar|open|send|sent|show|book|schedul)",
     re.IGNORECASE)
@@ -85,7 +86,8 @@ _OFFER_RE = re.compile(
 
 
 def claimed_action(text: str) -> str | None:
-    """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do."""
+    """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do: share or
+    open something, send a message, book, or look something up ("我查一下", "找到了")."""
     for clause in _CLAUSE_END_RE.split(text):
         clause = clause.strip()
         if not clause or clause[-1] in "？?" or _OFFER_RE.search(clause):
