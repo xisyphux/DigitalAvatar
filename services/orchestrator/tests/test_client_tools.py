@@ -73,7 +73,7 @@ def test_a_client_tool_that_never_answers_times_out(app_factory: Callable[..., T
     with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
         ws.send_json(hello(f, []))
         recv(ws, "session.welcome")
-        assert chat(client, s["session_id"], "note x") == "好的，我发给您。已经发好了。"
+        assert chat(client, s["session_id"], "note 地址") == "好的，我发给您。已经发好了。"
     assert "没有及时返回结果" in llm.tool_results[0]
 
 
@@ -106,3 +106,15 @@ def test_meeting_avatar_answers_only_when_addressed_and_hosts_after_promotion(
     assert "[会议]" in participant and "参会者" in participant and "[电话]" not in participant
     assert "联席主持人" in host and "按技能里的议程主持" in host
     assert 'meeting_utterances_ignored_total 1' in client.get("/metrics").text
+
+
+def test_a_chinese_preamble_is_skipped_for_an_english_caller(app_factory: Callable[..., TestClient]) -> None:
+    llm = ToolLLM()
+    client = app_factory(llm=llm)
+    s = create_call_session(client, client_tools=[{**SEND, "timeout_ms": 1000}])
+    f = EventFactory(s["session_id"])
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(hello(f, []))
+        recv(ws, "session.welcome")
+        assert chat(client, s["session_id"], "note please send me the number") == "已经发好了。"
+        assert chat(client, s["session_id"], "note 电话号码") == "好的，我发给您。已经发好了。"

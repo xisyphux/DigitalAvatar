@@ -258,6 +258,9 @@ class ClientActionExecutor:
         if call.name in TOOL_ACTIONS:
             return None
         if (tool := self.session.client_tools.get(call.name)) is not None:
+            # A Chinese preamble would be out of place with an English-speaking caller: the model speaks for itself.
+            if reply_language(self.user_text) == "英文" and re.search(r"[\u3400-\u9fff]", tool.preamble):
+                return None
             return tool.preamble or None
         if self.fallback is None:
             return None
