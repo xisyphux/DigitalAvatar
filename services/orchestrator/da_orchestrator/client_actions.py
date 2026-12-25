@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Collection
 from typing import Any
 
 from da_protocol import models as m
@@ -67,7 +68,7 @@ CLIENT_SKILLS_NOTE = ("你可以使用下面这些技能（用户在客户端编
 # Measured 2026-12-25 against Qwen3.6-35B-A3B with five client skills: asked to show the settings window, the model
 # said "好的，我把设置窗口共享给您" without calling the tool in 6 of 12 replays of a real call (and in 7 of 12 after the
 # skill and the tool description were reworded), so a reply that commits to an action gets one silent second chance.
-CLAIM_NUDGE = ("[系统提示] 你刚才说了“{clause}”，但这一轮没有调用任何工具，所以对方那边什么都没有发生。"
+CLAIM_NUDGE = ("[系统提示] 你刚才说了“{clause}”，但这一轮没有调用做这件事的工具，所以对方那边什么都没有发生。"
                "如果确实应该这样做，现在就调用对应的工具；如果不该做，就不要调用任何工具。这一步不要说话。")
 _CLAUSE_END_RE = re.compile(r"(?<=[。！？!?；;\n])")
 _CLAIM_ZH_RE = re.compile(
@@ -85,14 +86,28 @@ _OFFER_RE = re.compile(
     re.IGNORECASE)
 
 
-def claimed_action(text: str) -> str | None:
-    """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do: share or
-    open something, send a message, book, or look something up ("我查一下", "找到了")."""
+# What a claim is about, and words in the names of the tools that do it (server and client tools alike).
+_CLAIM_KINDS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (re.compile(r"共享|分享|打开|切到|展示|屏幕|看到的是|显示的是|\b(?:shar|open|show)", re.IGNORECASE),
+     ("share", "show", "open", "settings")),
+    (re.compile(r"发给|发送|发到|发了|\b(?:send|sent)", re.IGNORECASE), ("send", "message")),
+    (re.compile(r"预约|约好|\b(?:book|schedul)", re.IGNORECASE), ("book", "schedule", "meeting")),
+    (re.compile(r"查|搜|找到|日历"), ("search", "read", "list", "calendar", "check")),
+)
+
+
+def claimed_action(text: str, done: Collection[str] = ()) -> str | None:
+    """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do (share or
+    open something, send a message, book, look something up: "我查一下", "找到了") while no tool of that kind ran this
+    turn; ``done`` are the names of the tools that ran."""
     for clause in _CLAUSE_END_RE.split(text):
         clause = clause.strip()
         if not clause or clause[-1] in "？?" or _OFFER_RE.search(clause):
             continue
-        if _CLAIM_ZH_RE.search(clause) or _CLAIM_EN_RE.search(clause):
+        if not (_CLAIM_ZH_RE.search(clause) or _CLAIM_EN_RE.search(clause)):
+            continue
+        kinds = [words for pattern, words in _CLAIM_KINDS if pattern.search(clause)]
+        if not kinds or any(not any(word in tool for tool in done for word in words) for words in kinds):
             return clause[:80]
     return None
 
@@ -316,11 +331,11 @@ class ClientActionExecutor:
         self.user_text = user_text
         self.closing = closing
 
-    def missed_action(self, spoken: str) -> str | None:
-        """A turn that called no tool but says it is sharing, sending, booking...: remind the model to act."""
+    def missed_action(self, spoken: str, done: Collection[str] = ()) -> str | None:
+        """The turn says it is sharing, sending, booking... but no such tool ran (``done``): remind the model to act."""
         if not (self.session.client_tools or can_share(self.session)):
             return None
-        clause = claimed_action(spoken)
+        clause = claimed_action(spoken, done)
         if clause is None:
             return None
         self.metrics.inc("claimed_actions_total")

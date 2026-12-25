@@ -197,6 +197,7 @@ def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory
     ("好的，我查一下。好的，找到了。桌面端 config 在 config.ts。", "好的，我查一下。"),
     ("已经通过 Webex 消息把整体架构发给您了，请查收。", "已经通过 Webex 消息把整体架构发给您了，请查收。"),
     ("Sure, I'll share my settings window with you now.", "Sure, I'll share my settings window with you now."),
+    ("找到了，配置在 config.ts。我把路径发给你了。", "找到了，配置在 config.ts。"),
     ("好的，我可以把设置窗口共享给您，需要吗？", None),
     ("Would you like me to share the settings window?", None),
     ("我能帮您约会议，还能在 Webex 上留言。", None),
@@ -206,3 +207,12 @@ def test_claimed_actions_are_told_apart_from_offers(text: str, claim: str | None
     from da_orchestrator.client_actions import claimed_action
 
     assert claimed_action(text) == claim
+
+
+def test_a_claim_is_backed_only_by_a_tool_of_its_kind() -> None:
+    from da_orchestrator.client_actions import claimed_action
+
+    text = "好的，我查一下。找到了，配置在 config.ts。我把路径发给你了。"
+    assert claimed_action(text, ["workspace_search"]) == "我把路径发给你了。"  # searched, but sent nothing
+    assert claimed_action(text, ["workspace_search", "send_message"]) is None
+    assert claimed_action("好的，请看屏幕。", ["show_settings_page"]) is None

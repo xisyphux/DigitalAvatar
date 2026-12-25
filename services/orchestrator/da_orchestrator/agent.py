@@ -24,9 +24,9 @@ class ToolExecutor(Protocol):
 
 
 class ActionChecker(Protocol):
-    def missed_action(self, spoken: str) -> str | None:
-        """For a turn that called no tool: a note asking the model to act if ``spoken`` says it is doing something
-        (\"我把窗口共享给您\"), else None."""
+    def missed_action(self, spoken: str, done: Sequence[str]) -> str | None:
+        """A note asking the model to act if ``spoken`` says it is doing something (\"我把窗口共享给您\") that none of
+        the tools in ``done`` did, else None."""
         ...
 
 
@@ -34,13 +34,14 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
                         executor: ToolExecutor, *, max_tokens: int, max_steps: int) -> AsyncIterator[str]:
     """Yield the text to speak. After ``max_steps`` tool rounds the model must answer without tools.
 
-    A turn that says it is doing something but calls no tool gets one silent extra round (``executor.missed_action``):
-    the model is told nothing happened and may call the tool now; whatever it says in that round is dropped.
+    A turn that says it is doing something no tool did gets one silent extra round (``executor.missed_action``): the
+    model is told nothing happened and may call the tool now; whatever it says in that round is dropped.
     """
     history = list(messages)
     last_char = ""
     spoken: list[str] = []
-    acted = repairing = False
+    done: list[str] = []
+    reminded = repairing = False
     for step in range(max_steps + 1):
         final = step == max_steps
         text: list[str] = []
@@ -60,19 +61,20 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             yield item
         if not calls:
             check = getattr(executor, "missed_action", None)
-            note = None if final or acted or repairing or check is None else check("".join(spoken))
+            note = None if final or reminded or check is None else check("".join(spoken), done)
             if note is None:
                 if repairing:
                     log.info("claimed action: the model did not act on the reminder")
                 return
             history += [{"role": "assistant", "content": "".join(text)}, {"role": "user", "content": note}]
-            repairing = True
+            reminded = repairing = True
             continue
         if final:
             return
         if repairing:
             log.info("claimed action: the model acted on the reminder", extra={"tools": [c.name for c in calls]})
-        acted, repairing = True, False
+        repairing = False
+        done += [call.name for call in calls]
         history.append({"role": "assistant", "content": "".join(text),
                         "tool_calls": [call.as_message_entry() for call in calls]})
         for call in calls:
