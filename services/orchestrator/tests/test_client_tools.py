@@ -62,6 +62,7 @@ def test_client_tool_call_waits_for_the_client_result(app_factory: Callable[...,
     assert llm.tool_results == ['{"ok": true, "result": "sent"}']
     assert llm.offered[0] == ["end_call", "send_message"]  # no PPT presenter tools for a client with its own tools
     assert "### 技能 send-message" in llm.system_notes[0] and "[PPT 讲解状态]" not in llm.system_notes[0]
+    assert llm.system_notes[0].endswith("来电方这句话是中文，请用中文回答。")  # after the skills, which pull to Chinese
     assert 'client_tool_calls_total{outcome="ok",tool="send_message"} 1' in client.get("/metrics").text
 
 

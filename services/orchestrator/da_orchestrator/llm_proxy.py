@@ -246,10 +246,13 @@ class LLMProxy:
                                 presenter=presenter,
                                 fixed_reply=command.reply if bare and command is not None else None,
                                 avatar_text_stream_key=avatar_text_stream_key)
-        if session is not None and (session.client_tools or session.meeting is not None) and session.skills:
+        client_skills = session is not None and (session.client_tools or session.meeting is not None) and session.skills
+        if client_skills:
+            assert session is not None
             extra.append({"role": "system", "content": client_skills_message(session.skills)})
-        if session is not None and session.meeting is not None and user_text:
-            # Closest to the utterance: a Chinese agenda and opening otherwise pull replies to English into Chinese.
+        if session is not None and user_text and (client_skills or session.meeting is not None):
+            # Closest to the utterance: Chinese skills, agendas and openings otherwise pull replies to English into
+            # Chinese (the call note's own language rule comes before them).
             extra.append({"role": "system", "content": language_rule(user_text)})
         if client_tools and session is not None:
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, tools=client_tools,
