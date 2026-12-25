@@ -3,7 +3,7 @@
  * Tests check them against `schema/protocol.schema.json` so drift is caught in CI.
  */
 
-export const SCHEMA_VERSION = "1.11";
+export const SCHEMA_VERSION = "1.12";
 export const AVATAR_TEXT_STREAM_KEY_RE = /^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$/;
 export const SCHEMA_MAJOR = 1;
 
@@ -28,6 +28,8 @@ export const MAX_SHARE_TARGET_NAME_CHARS = 64;
 export const MAX_CLIENT_TOOLS = 16;
 export const MAX_CLIENT_TOOL_SCHEMA_CHARS = 4_000;
 export const MAX_CLIENT_TOOL_RESULT_CHARS = 8_000;
+/** Since 1.12. meeting.instruction text. */
+export const MAX_MEETING_INSTRUCTION_CHARS = 1_000;
 export const MAX_MEETING_ADDRESS_NAMES = 8;
 /** Since 1.11. Human text a meeting client sends as an instruction (always answered, e.g. agenda transitions). */
 export const HOST_INSTRUCTION_PREFIX = "[主持]";

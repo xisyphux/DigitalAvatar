@@ -233,6 +233,16 @@ export interface MeetingUpdatePayload {
   role: MeetingRole;
 }
 
+/**
+ * Since 1.12. A hosting instruction (agenda transition), accepted while the avatar is host or cohost; the
+ * orchestrator answers with avatar.trigger. `closing`: the agenda is over and the avatar may leave (end_call).
+ */
+export interface MeetingInstructionPayload {
+  /** 1–MAX_MEETING_INSTRUCTION_CHARS characters. */
+  text: string;
+  closing?: boolean;
+}
+
 /** Since 1.9. Outcome of a client.action_request. */
 export interface ClientActionResultPayload {
   request_id: string;
@@ -448,6 +458,7 @@ export type PresentationWebsitePositionEvent = Event<"presentation.website_posit
 export type ClientActionResult = Event<"client.action_result", ClientActionResultPayload>;
 export type ClientToolResult = Event<"client.tool_result", ClientToolResultPayload>;
 export type MeetingUpdate = Event<"meeting.update", MeetingUpdatePayload>;
+export type MeetingInstruction = Event<"meeting.instruction", MeetingInstructionPayload>;
 
 export type SessionWelcome = Event<"session.welcome", WelcomePayload>;
 export type SessionPong = Event<"session.pong", PongPayload>;
@@ -485,7 +496,8 @@ export type ClientEvent =
   | PresentationWebsitePositionEvent
   | ClientActionResult
   | ClientToolResult
-  | MeetingUpdate;
+  | MeetingUpdate
+  | MeetingInstruction;
 
 export type ServerEvent =
   | SessionWelcome
@@ -526,6 +538,7 @@ export const CLIENT_EVENT_TYPES = [
   "client.action_result",
   "client.tool_result",
   "meeting.update",
+  "meeting.instruction",
 ] as const satisfies readonly ClientEvent["type"][];
 
 export const SERVER_EVENT_TYPES = [

@@ -27,12 +27,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from da_orchestrator.agent import ToolExecutor, run_tool_loop
 from da_orchestrator.auth import Authenticator, AuthError
 from da_orchestrator.client_actions import (
+    HOST_INSTRUCTION_PREFIX,
+    MEETING_CLOSING_TRIGGER,
+    MEETING_TRIGGER_PREFIX,
     ClientActionExecutor,
     action_notes,
     action_tools,
     addresses_avatar,
     client_skills_message,
-    is_host_instruction,
     language_rule,
 )
 from da_orchestrator.config import Settings
@@ -164,6 +166,7 @@ class LLMProxy:
             return PreparedTurn(messages=system + rest, used_vision=False)
 
         user_text = message_text(rest[-1])
+        closing = False
         token_match = m.TRIGGER_TOKEN_RE.search(user_text)
         if token_match:
             trigger = session.consume_trigger(token_match.group(0)) if session else None
@@ -181,7 +184,11 @@ class LLMProxy:
                                     presenter=presenter, token=narration.token, max_chars=narration.max_chars,
                                     avatar_text_stream_key=avatar_text_stream_key)
             self.metrics.inc("triggers_consumed_total", reason=trigger.reason)
-            rest[-1] = _replace_text(rest[-1], f"[触发事件] {trigger.instruction}")
+            if trigger.reason.startswith(MEETING_TRIGGER_PREFIX):
+                rest[-1] = _replace_text(rest[-1], f"{HOST_INSTRUCTION_PREFIX} {trigger.instruction}")
+                closing = trigger.reason == MEETING_CLOSING_TRIGGER
+            else:
+                rest[-1] = _replace_text(rest[-1], f"[触发事件] {trigger.instruction}")
             user_text = ""
 
         # In a meeting the avatar only answers when it is addressed (or instructed by its client).
@@ -231,28 +238,31 @@ class LLMProxy:
             # An executed spoken command must not be repeated by a tool call (it would skip a slide twice). A bare
             # command gets a fixed confirmation: models tend to start narrating (and inventing) the next slide.
             bare = command is not None and len(re.sub(r"\s+", "", user_text)) <= BARE_COMMAND_CHARS
-            executor: ToolExecutor = (ClientActionExecutor(session, self.metrics, presenter, user_text=user_text)
+            executor: ToolExecutor = (ClientActionExecutor(session, self.metrics, presenter, user_text=user_text,
+                                                           closing=closing)
                                       if client_tools else presenter)
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, kind="agent",
                                 tools=None if command is not None else [*TOOLS, *client_tools], executor=executor,
                                 presenter=presenter,
                                 fixed_reply=command.reply if bare and command is not None else None,
                                 avatar_text_stream_key=avatar_text_stream_key)
-        if session is not None and session.client_tools and session.skills:
+        if session is not None and (session.client_tools or session.meeting is not None) and session.skills:
             extra.append({"role": "system", "content": client_skills_message(session.skills)})
-        if session is not None and session.meeting is not None and user_text and not is_host_instruction(user_text):
+        if session is not None and session.meeting is not None and user_text:
             # Closest to the utterance: a Chinese agenda and opening otherwise pull replies to English into Chinese.
             extra.append({"role": "system", "content": language_rule(user_text)})
         if client_tools and session is not None:
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, tools=client_tools,
-                                executor=ClientActionExecutor(session, self.metrics, user_text=user_text))
+                                executor=ClientActionExecutor(session, self.metrics, user_text=user_text,
+                                                              closing=closing))
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
 
     def _presenter_for(self, session: Session | None) -> Presenter | None:
         """Skill turns: the user enabled skills and the LLM provider can call tools.
 
-        A client with its own tools (protocol 1.11 client_tools) handles its skills itself: no presenter."""
-        if (session is None or session.client_tools or self.presentations is None
+        A client with its own tools (protocol 1.11 client_tools) handles its skills itself, and a meeting's skills
+        are its client's agenda: no presenter."""
+        if (session is None or session.client_tools or session.meeting is not None or self.presentations is None
                 or not self.settings.presentation_enabled
                 or not session.skills or not isinstance(self.llm, ToolCallingLLM)):
             return None

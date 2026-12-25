@@ -15,6 +15,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
 from da_orchestrator.auth import Authenticator, AuthError
+from da_orchestrator.client_actions import MEETING_CLOSING_TRIGGER, MEETING_TRIGGER, is_hosting
 from da_orchestrator.config import Settings
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.motions import MotionRouter
@@ -362,6 +363,18 @@ class ControlChannel:
             return
         session.meeting = session.meeting.model_copy(update={"role": event.payload.role})
         log.info("meeting role changed", extra={"session_id": session.id, "role": event.payload.role.value})
+
+    async def _on_meeting_instruction(self, session: Session, event: m.MeetingInstruction) -> None:
+        if not is_hosting(session):
+            self.metrics.inc("meeting_instructions_total", outcome="not_hosting")
+            log.info("meeting.instruction while the avatar does not host ignored", extra={"session_id": session.id})
+            return
+        reason = MEETING_CLOSING_TRIGGER if event.payload.closing else MEETING_TRIGGER
+        trigger = session.create_directed_trigger(reason, event.payload.text)
+        self.metrics.inc("meeting_instructions_total", outcome="accepted")
+        await session.emit(m.AvatarTrigger, m.TriggerPayload(
+            trigger_id=trigger.trigger_id, token=trigger.token, reason=reason, expires_at_ms=trigger.expires_at_ms,
+        ))
 
     async def _on_client_action_result(self, session: Session, event: m.ClientActionResult) -> None:
         payload = event.payload

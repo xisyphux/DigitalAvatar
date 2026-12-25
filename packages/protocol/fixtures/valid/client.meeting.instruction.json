@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.12",
+  "type": "meeting.instruction",
+  "event_id": "cli-meet-11",
+  "session_id": "sess-example",
+  "seq": 11,
+  "timestamp_ms": 1730000000700,
+  "source": "desktop-client",
+  "payload": {"text": "第 1 项「项目进展」的时间到了。请用一两句话串场，进入第 2 项「下周计划」（10 分钟）。", "closing": false}
+}

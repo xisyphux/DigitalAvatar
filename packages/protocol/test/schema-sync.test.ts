@@ -8,6 +8,7 @@ import {
   CLIENT_EVENT_TYPES,
   MAX_CLIENT_TOOL_RESULT_CHARS,
   MAX_CLIENT_TOOLS,
+  MAX_MEETING_INSTRUCTION_CHARS,
   MEETING_ROLES,
   CLOSE_REASONS,
   ERROR_CODES,
@@ -91,6 +92,7 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     const defs = schema.$defs as Record<string, { properties: Record<string, { maxItems?: number; maxLength?: number }> }>;
     expect(MAX_CLIENT_TOOLS).toBe(defs.CreateSessionRequest!.properties.client_tools!.maxItems);
     expect(MAX_CLIENT_TOOL_RESULT_CHARS).toBe(defs.ClientToolResultPayload!.properties.content!.maxLength);
+    expect(MAX_MEETING_INSTRUCTION_CHARS).toBe(defs.MeetingInstructionPayload!.properties.text!.maxLength);
   });
 
   it("profile and share target limits match the schema", () => {

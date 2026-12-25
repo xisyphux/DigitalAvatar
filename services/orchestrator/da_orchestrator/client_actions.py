@@ -45,8 +45,13 @@ TOOL_ACTIONS: dict[str, m.ClientAction] = {"end_call": m.ClientAction.END_CALL,
                                            SHARE_TOOL_NAME: m.ClientAction.SHARE,
                                            "stop_share": m.ClientAction.STOP_SHARE}
 MAX_TRACKED_REQUESTS = 64
-# Human text the client sends as instructions in a meeting (agenda transitions); always answered.
+# A client's hosting instruction (meeting.instruction, delivered as a trigger) is shown to the LLM with this prefix.
 HOST_INSTRUCTION_PREFIX = "[主持]"
+MEETING_TRIGGER_PREFIX = "meeting:"
+MEETING_TRIGGER = "meeting:instruction"
+MEETING_CLOSING_TRIGGER = "meeting:closing"
+HOSTING_ROLES = frozenset({m.MeetingRole.HOST, m.MeetingRole.COHOST})
+HOST_ADDRESS_NAME = "主持人"
 ROLE_NAMES = {m.MeetingRole.HOST: "主持人", m.MeetingRole.COHOST: "联席主持人", m.MeetingRole.PARTICIPANT: "参会者"}
 MEETING_NOTE = ("[会议] {language}你在一个多人 Webex 会议里，身份是{role}。会议里有很多人在说话："
                 "只有当有人叫你（{names}）或收到以“[主持]”开头的指令时你才会收到消息。回答要简短，直接回应这句话，"
@@ -156,15 +161,36 @@ def client_skills_message(skills: list[m.SkillDocument]) -> str:
 
 
 def is_host_instruction(text: str) -> bool:
+    """A user message the proxy built from a meeting.instruction trigger (participants cannot produce one)."""
     return text.lstrip().startswith(HOST_INSTRUCTION_PREFIX)
 
 
+def is_hosting(session: Session | None) -> bool:
+    return session is not None and session.meeting is not None and session.meeting.role in HOSTING_ROLES
+
+
+def meeting_names(session: Session) -> list[str]:
+    """Names the avatar answers to in its meeting; "主持人" only while it hosts (otherwise it means the real host)."""
+    assert session.meeting is not None
+    names = [n for n in session.meeting.address_names if n != HOST_ADDRESS_NAME]
+    return [*names, HOST_ADDRESS_NAME] if is_hosting(session) else names
+
+
+def _named(name: str, lowered: str) -> bool:
+    name = name.strip().lower()
+    if not name:
+        return False
+    if name.isascii():  # a whole word: "Tom" must not match "tomorrow"
+        return re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", lowered) is not None
+    return name in lowered
+
+
 def addresses_avatar(session: Session, text: str) -> bool:
-    """In a meeting: whether this utterance is for the avatar (a name it answers to, or a client instruction)."""
-    if session.meeting is None or is_host_instruction(text):
+    """In a meeting: whether this utterance is for the avatar (it says a name the avatar answers to)."""
+    if session.meeting is None:
         return True
     lowered = text.lower()
-    return any(name.lower() in lowered for name in session.meeting.address_names)
+    return any(_named(name, lowered) for name in meeting_names(session))
 
 
 def action_notes(session: Session | None, user_text: str = "", *, greeted: bool = False) -> list[str]:
@@ -172,8 +198,8 @@ def action_notes(session: Session | None, user_text: str = "", *, greeted: bool 
     notes: list[str] = []
     if session is not None and session.meeting is not None:
         role = session.meeting.role
-        names = "、".join(session.meeting.address_names) or "你的名字"
-        duty = HOST_DUTY if role in {m.MeetingRole.HOST, m.MeetingRole.COHOST} else PARTICIPANT_DUTY
+        names = "、".join(meeting_names(session)) or "你的名字"
+        duty = HOST_DUTY if role in HOSTING_ROLES else PARTICIPANT_DUTY
         language = "" if is_host_instruction(user_text) else language_rule(user_text)
         notes.append(MEETING_NOTE.format(language=language, role=ROLE_NAMES[role], names=names, duty=duty))
     elif session is not None and session.supports(capability(m.ClientAction.END_CALL)):
@@ -250,11 +276,13 @@ class ClientActionExecutor:
     """Runs client-action and client tools and hands every other tool to ``fallback`` (the PPT presenter)."""
 
     def __init__(self, session: Session, metrics: Metrics, fallback: ToolExecutor | None = None, *,
-                 user_text: str = "") -> None:
+                 user_text: str = "", closing: bool = False) -> None:
+        """``closing``: this turn answers the client's closing meeting instruction (the avatar may leave)."""
         self.session = session
         self.metrics = metrics
         self.fallback = fallback
         self.user_text = user_text
+        self.closing = closing
 
     def preamble(self, call: ToolCall) -> str | None:
         if call.name in TOOL_ACTIONS:
@@ -283,7 +311,7 @@ class ClientActionExecutor:
                 return await self.fallback.execute(call)
             return _result(False, error=f"未知工具 {call.name}")
         reason = str(args.get("reason") or "")
-        meeting_over = self.session.meeting is not None and is_host_instruction(self.user_text)
+        meeting_over = self.closing and is_hosting(self.session)
         if action == m.ClientAction.END_CALL and not (is_goodbye(self.user_text) or meeting_over):
             self.metrics.inc("client_actions_total", action=action.value, outcome="blocked")
             log.info("end_call without a goodbye from the caller ignored", extra={"session_id": self.session.id})

@@ -19,7 +19,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-SCHEMA_VERSION = "1.11"
+SCHEMA_VERSION = "1.12"
 AVATAR_TEXT_STREAM_KEY_PATTERN = r"^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
@@ -45,6 +45,8 @@ MAX_SHARE_TARGET_NAME_CHARS = 64
 MAX_CLIENT_TOOLS = 16
 MAX_CLIENT_TOOL_SCHEMA_CHARS = 4_000
 MAX_CLIENT_TOOL_RESULT_CHARS = 8_000
+# Since 1.12: a meeting.instruction's text.
+MAX_MEETING_INSTRUCTION_CHARS = 1000
 MAX_MEETING_ADDRESS_NAMES = 8
 # Since 1.9: a client that can carry out ``client.action_request`` for an action announces it in
 # ``session.hello.capabilities`` as this prefix plus the action name, e.g. ``action.end_call``.
@@ -340,6 +342,12 @@ class ClientToolResultPayload(_Model):
 
 class MeetingUpdatePayload(_Model):
     role: MeetingRole
+
+
+class MeetingInstructionPayload(_Model):
+    text: Annotated[str, Field(min_length=1, max_length=MAX_MEETING_INSTRUCTION_CHARS)] = Field(
+        description="What the avatar should do now as host (open, move to the next agenda item, remind...).")
+    closing: bool = Field(default=False, description="The agenda is over: in this turn the avatar may end_call.")
 
 
 class ClientActionResultPayload(_Model):
@@ -640,6 +648,16 @@ class MeetingUpdate(EventBase):
     payload: MeetingUpdatePayload
 
 
+class MeetingInstruction(EventBase):
+    """Since 1.12: the client's hosting instruction (agenda transition); only while the avatar is host or cohost.
+
+    The orchestrator answers with avatar.trigger; the client injects its token like any trigger. Instructions never
+    travel as human text, which OpenAvatarChat filters and any participant could imitate."""
+
+    type: Literal["meeting.instruction"] = "meeting.instruction"
+    payload: MeetingInstructionPayload
+
+
 class ClientActionResult(EventBase):
     """Since 1.9: outcome of a client.action_request."""
 
@@ -752,7 +770,8 @@ ClientEvent = Annotated[
     | PresentationWebsitePositionEvent
     | ClientActionResult
     | ClientToolResult
-    | MeetingUpdate,
+    | MeetingUpdate
+    | MeetingInstruction,
     Field(discriminator="type"),
 ]
 
@@ -799,6 +818,7 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         ClientActionResult,
         ClientToolResult,
         MeetingUpdate,
+        MeetingInstruction,
     )
 )
 SERVER_EVENT_TYPES: frozenset[str] = frozenset(

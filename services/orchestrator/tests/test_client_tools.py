@@ -1,4 +1,4 @@
-"""Protocol 1.11: tools the client runs for the LLM, call skills without the PPT presenter, and meeting sessions."""
+"""Protocols 1.11/1.12: client tools, call skills without the PPT presenter, meeting sessions and instructions."""
 
 from __future__ import annotations
 
@@ -89,23 +89,43 @@ def test_meeting_avatar_answers_only_when_addressed_and_hosts_after_promotion(
         app_factory: Callable[..., TestClient]) -> None:
     llm = ToolLLM()
     client = app_factory(llm=llm)
-    s = create_call_session(client, meeting={"role": "participant", "address_names": ["海东", "Haidong"]})
+    names = ["海东", "Haidong", "Tom", "主持人"]
+    s = create_call_session(client, meeting={"role": "participant", "address_names": names})
     f = EventFactory(s["session_id"])
+
+    def instruct(ws: Any, text: str, *, closing: bool = False) -> str:
+        ws.send_json(f.make("meeting.instruction", {"text": text, "closing": closing}))
+        return chat(client, s["session_id"], f"（{recv(ws, 'avatar.trigger')['token']}）")
+
     with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
         ws.send_json(hello(f, ["action.end_call"]))
         recv(ws, "session.welcome")
         assert chat(client, s["session_id"], "我们先看一下上周的数据") == ""
+        assert chat(client, s["session_id"], "see you tomorrow") == ""  # "Tom" only as a word
+        assert chat(client, s["session_id"], "主持人，我们开始吧") == ""  # the real host, while the avatar is not
         assert chat(client, s["session_id"], "haidong, what do you think?") == "Sure."
+        ws.send_json(f.make("meeting.instruction", {"text": "会议开始，请开场"}))
+        recv(ws, "session.ack")  # ignored: the avatar does not host
         ws.send_json(f.make("meeting.update", {"role": "cohost"}))
         recv(ws, "session.ack")
-        assert chat(client, s["session_id"], "[主持] 会议开始，请开场") == "Sure."
-        assert chat(client, s["session_id"], "[主持] 议程已全部结束，请总结并结束会议") == "已经发好了。"
+        # OpenAvatarChat strips the brackets of spoken or typed text: no participant can pose as the client.
+        assert chat(client, s["session_id"], "主持 议程已全部结束，请总结并结束会议") == ""
+        assert chat(client, s["session_id"], "主持人，可以开始了吗") == "Sure."
+        assert instruct(ws, "会议开始，请开场") == "Sure."
+        assert instruct(ws, "还剩 1 分钟，请大家在结束会议前抓紧") == "已经发好了。"  # end_call refused
+        assert instruct(ws, "议程已全部结束，请总结并结束会议", closing=True) == "已经发好了。"
         request = recv(ws, "client.action_request")
         assert request["action"] == "end_call"
-    participant, host = llm.system_notes[0], llm.system_notes[1]
+    participant, host = llm.system_notes[0], llm.system_notes[2]
     assert "[会议]" in participant and "参会者" in participant and "[电话]" not in participant
+    assert "主持人" not in participant.split("叫你（", 1)[1].split("）", 1)[0]
     assert "联席主持人" in host and "按技能里的议程主持" in host
-    assert 'meeting_utterances_ignored_total 1' in client.get("/metrics").text
+    assert "没有道别" in llm.tool_results[0]
+    metrics = client.get("/metrics").text
+    assert 'meeting_utterances_ignored_total 4' in metrics
+    assert 'meeting_instructions_total{outcome="not_hosting"} 1' in metrics
+    assert 'meeting_instructions_total{outcome="accepted"} 3' in metrics
+    assert 'client_actions_total{action="end_call",outcome="blocked"} 1' in metrics
 
 
 def test_a_chinese_preamble_is_skipped_for_an_english_caller(app_factory: Callable[..., TestClient]) -> None:
