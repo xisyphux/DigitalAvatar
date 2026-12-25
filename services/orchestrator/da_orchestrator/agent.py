@@ -12,8 +12,8 @@ from da_orchestrator.providers import ProviderError, ToolCall, ToolCallingLLM
 log = logging.getLogger(__name__)
 
 _SENTENCE_END = "。！？；，、,.!?;…"
-# After a reminder made the model act, it described a settings page a second time (it had already described it before
-# the call): it is told what the caller has already heard.
+# Text spoken in the same step as a tool call is heard before the tool runs; Qwen3.6 then often said it again after the
+# result (a settings page described twice). The next step is told what the caller has already heard.
 SPOKEN_NOTE = ("[系统提示] 工具已经执行。你在调用工具前已经对对方说过：“{spoken}”。"
                "不要重复已经说过的内容，只补充工具结果带来的新信息；如果没有新内容，就不要再说话。")
 # Out of tool rounds, Qwen3.6 with tool_choice "none" sometimes answered nothing at all (the caller heard "我查一下。"
@@ -109,7 +109,6 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             continue
         if final:
             return
-        acted_on_reminder = repairing
         if repairing:
             log.info("claimed action: the model acted on the reminder", extra={"tools": [c.name for c in calls]})
         repairing = False
@@ -125,5 +124,5 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             result = await executor.execute(call)
             log.info("tool call", extra={"tool": call.name, "step": step, "result_chars": len(result)})
             history.append({"role": "tool", "tool_call_id": call.id, "content": result})
-        if acted_on_reminder and spoken:
+        if spoken:
             history.append({"role": "user", "content": SPOKEN_NOTE.format(spoken="".join(spoken)[-300:])})
