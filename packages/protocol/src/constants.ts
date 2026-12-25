@@ -3,7 +3,7 @@
  * Tests check them against `schema/protocol.schema.json` so drift is caught in CI.
  */
 
-export const SCHEMA_VERSION = "1.9";
+export const SCHEMA_VERSION = "1.10";
 export const AVATAR_TEXT_STREAM_KEY_RE = /^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$/;
 export const SCHEMA_MAJOR = 1;
 
@@ -20,6 +20,10 @@ export const TRIGGER_TOKEN_RE = new RegExp(TRIGGER_TOKEN_PATTERN);
 export const MAX_FRAME_BASE64_CHARS = 700_000;
 export const MAX_HISTORY_MESSAGES = 200;
 export const MAX_HISTORY_MESSAGE_CHARS = 4_000;
+/** Since 1.10. CreateSessionRequest.profile and share_targets limits. */
+export const MAX_PROFILE_CHARS = 4_000;
+export const MAX_SHARE_TARGETS = 8;
+export const MAX_SHARE_TARGET_NAME_CHARS = 64;
 
 export const IDENTIFIER_RE = /^[A-Za-z0-9_-]{1,64}$/;
 

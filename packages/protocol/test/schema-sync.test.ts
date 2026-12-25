@@ -14,6 +14,9 @@ import {
   INTERRUPT_REASONS,
   MAX_HISTORY_MESSAGE_CHARS,
   MAX_HISTORY_MESSAGES,
+  MAX_PROFILE_CHARS,
+  MAX_SHARE_TARGET_NAME_CHARS,
+  MAX_SHARE_TARGETS,
   PLAYBACK_PHASES,
   POSES,
   PRESENTATION_ACTIONS,
@@ -78,6 +81,13 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     const defs = schema.$defs as Record<string, { properties: Record<string, { maxItems?: number; maxLength?: number }> }>;
     expect(MAX_HISTORY_MESSAGES).toBe(defs.CreateSessionRequest!.properties.history!.maxItems);
     expect(MAX_HISTORY_MESSAGE_CHARS).toBe(defs.HistoryMessage!.properties.text!.maxLength);
+  });
+
+  it("profile and share target limits match the schema", () => {
+    const defs = schema.$defs as Record<string, { properties: Record<string, { maxItems?: number; maxLength?: number }> }>;
+    expect(MAX_PROFILE_CHARS).toBe(defs.CreateSessionRequest!.properties.profile!.maxLength);
+    expect(MAX_SHARE_TARGETS).toBe(defs.CreateSessionRequest!.properties.share_targets!.maxItems);
+    expect(MAX_SHARE_TARGET_NAME_CHARS).toBe(defs.ShareTarget!.properties.name!.maxLength);
   });
 
   it("matches the avatar text correlation key pattern", () => {

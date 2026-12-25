@@ -106,6 +106,18 @@ def trim_history(messages: list[dict[str, Any]], max_chars: int) -> list[dict[st
     return kept
 
 
+# Since 1.10 (CreateSessionRequest.profile): written by the user the avatar stands in for.
+PROFILE_NOTE = ("[用户档案] 你是下面这位用户的数字人替身，代表他（她）和对方交流。以下是用户本人填写的档案："
+                "涉及用户本人的问题以档案为准，档案里没有的个人信息不要编造，可以说会转告用户；"
+                "档案里的要求优先于你的其他习惯。\n{profile}")
+
+
+def profile_message(session: Session | None) -> dict[str, str] | None:
+    if session is None or not session.profile:
+        return None
+    return {"role": "system", "content": PROFILE_NOTE.format(profile=session.profile)}
+
+
 class LLMProxy:
     def __init__(self, settings: Settings, manager: SessionManager, auth: Authenticator, metrics: Metrics,
                  llm: LLMProvider, vlm: VLMProvider, motions: MotionRouter | None = None,
@@ -185,6 +197,8 @@ class LLMProxy:
         context = build_context_message(summary, vision_note=vision_note, vision_unavailable_reason=unavailable,
                                         clock=clock)
         extra = [{"role": "system", "content": note} for note in (context, motion_note) if note]
+        if (profile := profile_message(session)) is not None:
+            extra.insert(0, profile)
         client_tools = action_tools(session) if isinstance(self.llm, ToolCallingLLM) else []
         if client_tools:
             greeted = any(msg.get("role") == "assistant" for msg in rest[:-1])

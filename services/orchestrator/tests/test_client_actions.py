@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -8,7 +9,7 @@ from da_orchestrator.client_actions import ClientActionExecutor, is_goodbye, rep
 from da_orchestrator.providers import ToolCall
 from da_orchestrator.providers.llm import MockLLM
 from fastapi.testclient import TestClient
-from orch_helpers import INTERNAL_KEY, EventFactory, create_session
+from orch_helpers import CLIENT_TOKEN, INTERNAL_KEY, EventFactory, create_session
 
 LLM_HEADERS = {"Authorization": f"Bearer {INTERNAL_KEY}"}
 CAPS = ["action.end_call"]
@@ -164,3 +165,106 @@ async def test_executor_passes_other_tools_to_the_presenter(app_factory: Callabl
     assert executor.preamble(ToolCall("2", "end_call", "{}")) is None
     offline = await executor.execute(ToolCall("2", "end_call", "{}"))  # no WS connection: nothing to send to
     assert '"ok": false' in offline and not session.requested_actions
+
+
+class SharerLLM(CallerLLM):
+    """Shares whatever the caller asks to "show", stops on "done"; records the tool calls it was offered."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.share_enums: list[list[str]] = []
+
+    async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+        share = next((t for t in tools if t["function"]["name"] == "share_screen"), None)
+        if share is not None:
+            self.share_enums.append(share["function"]["parameters"]["properties"]["target"]["enum"])
+        last = messages[-1]
+        text = str(last.get("content", ""))
+        if last.get("role") != "tool" and text.startswith("show ") and share is not None:
+            self.offered.append([str(t["function"]["name"]) for t in tools])
+            self.system_notes.append("\n".join(str(m["content"]) for m in messages if m.get("role") == "system"))
+            yield ToolCall("call_s", "share_screen", json.dumps({"target": text[5:]}))
+            return
+        if last.get("role") != "tool" and text == "done":
+            self.offered.append([str(t["function"]["name"]) for t in tools])
+            yield ToolCall("call_x", "stop_share", "{}")
+            return
+        async for piece in super().stream_chat_tools(messages, tools=tools, max_tokens=max_tokens,
+                                                     tool_choice=tool_choice):
+            yield piece
+
+
+def create_call_session(client: TestClient, **fields: Any) -> dict[str, Any]:
+    body = {"client": {"platform": "webex-bridge", "app_version": "0.1"},
+            "consent": {"camera_upload": False, "microphone": True}, **fields}
+    resp = client.post("/v1/sessions", headers={"Authorization": f"Bearer {CLIENT_TOKEN}"}, json=body)
+    assert resp.status_code == 201, resp.text
+    return resp.json()  # type: ignore[no-any-return]
+
+
+TARGETS = [{"name": "Webex 官网", "description": "来电方想了解 Webex"}, {"name": "周报"}]
+
+
+def test_share_targets_become_a_share_tool_and_requests(app_factory: Callable[..., TestClient]) -> None:
+    llm = SharerLLM()
+    client = app_factory(llm=llm)
+    s = create_call_session(client, share_targets=TARGETS)
+    f = EventFactory(s["session_id"])
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(hello(f, [*CAPS, "action.share", "action.stop_share"]))
+        recv(ws, "session.welcome")
+        assert chat(client, s["session_id"], "show Webex 官网") == "Goodbye, have a nice day."
+        first = recv(ws, "client.action_request")
+        assert (first["action"], first["target"], first["after_speech"]) == ("share", "Webex 官网", False)
+        ws.send_json(f.make("client.action_result", {"request_id": first["request_id"], "status": "done"}))
+        recv(ws, "session.ack")
+        assert chat(client, s["session_id"], "show 周报") == "Goodbye, have a nice day."  # switching is allowed
+        assert recv(ws, "client.action_request")["target"] == "周报"
+        assert chat(client, s["session_id"], "show 网银密码") == "I can take messages."
+        assert chat(client, s["session_id"], "done") == "Goodbye, have a nice day."
+        stop = recv(ws, "client.action_request")
+        assert stop["action"] == "stop_share" and stop.get("target") is None
+    assert llm.offered[0] == ["end_call", "share_screen", "stop_share"]
+    assert llm.share_enums[0] == ["Webex 官网", "周报"]
+    assert "- Webex 官网：来电方想了解 Webex" in llm.system_notes[0] and "- 周报：" in llm.system_notes[0]
+    assert "只能选：Webex 官网、周报" in llm.tool_results[2]
+    metrics = client.get("/metrics").text
+    assert 'client_actions_total{action="share",outcome="requested"} 2' in metrics
+    assert 'client_actions_total{action="share",outcome="done"} 1' in metrics
+    assert 'client_actions_total{action="share",outcome="unknown_target"} 1' in metrics
+
+
+def test_no_share_tool_without_targets_or_capability(app_factory: Callable[..., TestClient]) -> None:
+    llm = SharerLLM()
+    client = app_factory(llm=llm)
+    for fields, caps in (({}, ["action.share", "action.stop_share"]), ({"share_targets": TARGETS}, CAPS)):
+        s = create_call_session(client, **fields)
+        f = EventFactory(s["session_id"])
+        with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+            ws.send_json(hello(f, caps))
+            recv(ws, "session.welcome")
+            chat(client, s["session_id"], "show 周报")
+    assert llm.share_enums == []
+
+
+def test_profile_is_a_system_note_in_every_request(app_factory: Callable[..., TestClient]) -> None:
+    llm = CallerLLM()
+    client = app_factory(llm=llm)
+    s = create_call_session(client, profile="姓名：席海东\n职位：工程师")
+    f = EventFactory(s["session_id"])
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(hello(f, CAPS))
+        recv(ws, "session.welcome")
+        chat(client, s["session_id"], "你是谁？")
+        chat(client, s["session_id"], "他在做什么项目？")
+    assert all("[用户档案]" in note and "姓名：席海东\n职位：工程师" in note for note in llm.system_notes)
+    assert len(llm.system_notes) == 2
+
+
+def test_duplicate_share_target_names_are_rejected(app_factory: Callable[..., TestClient]) -> None:
+    client = app_factory()
+    resp = client.post("/v1/sessions", headers={"Authorization": f"Bearer {CLIENT_TOKEN}"},
+                       json={"client": {"platform": "t", "app_version": "1"},
+                             "share_targets": [{"name": "a"}, {"name": "a"}]})
+    assert resp.status_code == 422

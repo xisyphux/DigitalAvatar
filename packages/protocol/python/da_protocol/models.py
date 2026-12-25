@@ -16,9 +16,9 @@ import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-SCHEMA_VERSION = "1.9"
+SCHEMA_VERSION = "1.10"
 AVATAR_TEXT_STREAM_KEY_PATTERN = r"^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
@@ -36,6 +36,10 @@ MAX_DECK_SLIDES = 300
 MAX_TALK_BUDGET_MS = 3 * 3600 * 1000
 MAX_HISTORY_MESSAGES = 200
 MAX_HISTORY_MESSAGE_CHARS = 4_000
+# Since 1.10: what the client tells the LLM about the user the avatar stands in for, and what it may share.
+MAX_PROFILE_CHARS = 4_000
+MAX_SHARE_TARGETS = 8
+MAX_SHARE_TARGET_NAME_CHARS = 64
 # Since 1.9: a client that can carry out ``client.action_request`` for an action announces it in
 # ``session.hello.capabilities`` as this prefix plus the action name, e.g. ``action.end_call``.
 ACTION_CAPABILITY_PREFIX = "action."
@@ -177,6 +181,9 @@ class ClientAction(StrEnum):
     """Since 1.9: things the LLM may ask the client to do (only if the client announced the capability)."""
 
     END_CALL = "end_call"
+    # Since 1.10: share one of the client's CreateSessionRequest.share_targets on screen, and stop sharing.
+    SHARE = "share"
+    STOP_SHARE = "stop_share"
 
 
 class ClientActionStatus(StrEnum):
@@ -423,6 +430,8 @@ class ClientActionRequestPayload(_Model):
     reason: Annotated[str, Field(max_length=256)] = Field(default="", description="Why the LLM asked, for logs.")
     after_speech: bool = Field(
         default=True, description="Carry the action out once the avatar has finished speaking its current reply.")
+    target: Annotated[str, Field(max_length=MAX_SHARE_TARGET_NAME_CHARS)] | None = Field(
+        default=None, description="Since 1.10, for share: the name of one of the session's share_targets.")
 
 
 class SlideSummary(_Model):
@@ -768,6 +777,16 @@ class HistoryMessage(_Model):
     text: Annotated[str, Field(min_length=1, max_length=MAX_HISTORY_MESSAGE_CHARS)]
 
 
+class ShareTarget(_Model):
+    """Since 1.10: something the client can put on screen when asked (a web page or an app it opens and shares).
+
+    Only the name and when to use it reach the server; what is opened stays on the client.
+    """
+
+    name: Annotated[str, Field(min_length=1, max_length=MAX_SHARE_TARGET_NAME_CHARS)]
+    description: Annotated[str, Field(max_length=256)] = Field(default="", description="When to share it.")
+
+
 class CreateSessionRequest(_Model):
     client: ClientInfo
     consent: ConsentPayload = ConsentPayload(camera_upload=False, microphone=True)
@@ -780,6 +799,20 @@ class CreateSessionRequest(_Model):
         description="Since 1.3: earlier turns of a conversation saved on the client, oldest first. The orchestrator "
         "puts the newest of them (DA_HISTORY_CONTEXT_CHARS) before the live dialogue in every LLM request.",
     )
+    profile: Annotated[str, Field(max_length=MAX_PROFILE_CHARS)] = Field(
+        default="", description="Since 1.10: the user the avatar stands in for, written by that user (name, role, "
+        "what callers may be told, rules). Added to every LLM request of the session.")
+    share_targets: list[ShareTarget] = Field(
+        default_factory=list, max_length=MAX_SHARE_TARGETS,
+        description="Since 1.10: what a client that announced action.share can put on screen; names are unique.")
+
+    @field_validator("share_targets")
+    @classmethod
+    def _unique_share_names(cls, targets: list[ShareTarget]) -> list[ShareTarget]:
+        names = [t.name.strip() for t in targets]
+        if len(set(names)) != len(names):
+            raise ValueError("share_targets names must be unique")
+        return targets
 
 
 class IceServer(_Model):

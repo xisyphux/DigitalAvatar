@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.10",
+  "type": "client.action_request",
+  "event_id": "srv-action-13",
+  "session_id": "sess-example",
+  "seq": 13,
+  "timestamp_ms": 1730000000300,
+  "source": "orchestrator",
+  "payload": {
+    "request_id": "act-fedcba9876543210",
+    "action": "share",
+    "reason": "The caller wants to see the product page.",
+    "after_speech": false,
+    "target": "Webex 官网"
+  }
+}

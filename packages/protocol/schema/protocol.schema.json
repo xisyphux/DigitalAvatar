@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://digital-avatar.local/schema/protocol.schema.json",
   "title": "DigitalAvatar control protocol",
-  "x-schema-version": "1.9",
+  "x-schema-version": "1.10",
   "x-trigger-token-prefix": "DATRIGGER",
   "x-roots": [
     "ClientEvent",
@@ -20,7 +20,7 @@
     "AssistantTurn": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -136,7 +136,7 @@
       "description": "Since 1.1: ask the avatar to play a preset motion (whole-photo Realita sessions).",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -225,7 +225,7 @@
       "description": "Since 1.1: outcome of a motion request, including motions recognised in the user's speech.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -350,7 +350,7 @@
       "description": "Since 1.2: the avatar reply started / finished / was cut off on the client (paces presentations).",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -423,7 +423,7 @@
     "AvatarTrigger": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -496,7 +496,9 @@
     "ClientAction": {
       "description": "Since 1.9: things the LLM may ask the client to do (only if the client announced the capability).",
       "enum": [
-        "end_call"
+        "end_call",
+        "share",
+        "stop_share"
       ],
       "title": "ClientAction",
       "type": "string"
@@ -505,7 +507,7 @@
       "description": "Since 1.9: the LLM asked the client to act (e.g. hang up the phone call it is answering).",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -599,6 +601,20 @@
           "description": "Carry the action out once the avatar has finished speaking its current reply.",
           "title": "After Speech",
           "type": "boolean"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Since 1.10, for share: the name of one of the session's share_targets.",
+          "title": "Target"
         }
       },
       "required": [
@@ -612,7 +628,7 @@
       "description": "Since 1.9: outcome of a client.action_request.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -889,7 +905,7 @@
     "ConsentStateEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -962,7 +978,7 @@
     "ConsentUpdate": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1035,7 +1051,7 @@
     "ControlInterrupt": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1108,7 +1124,7 @@
     "ControlInterruptAck": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1204,6 +1220,22 @@
           "maxItems": 200,
           "title": "History",
           "type": "array"
+        },
+        "profile": {
+          "default": "",
+          "description": "Since 1.10: the user the avatar stands in for, written by that user (name, role, what callers may be told, rules). Added to every LLM request of the session.",
+          "maxLength": 4000,
+          "title": "Profile",
+          "type": "string"
+        },
+        "share_targets": {
+          "description": "Since 1.10: what a client that announced action.share can put on screen; names are unique.",
+          "items": {
+            "$ref": "#/$defs/ShareTarget"
+          },
+          "maxItems": 8,
+          "title": "Share Targets",
+          "type": "array"
         }
       },
       "required": [
@@ -1276,7 +1308,7 @@
     "ErrorEvent": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1500,7 +1532,7 @@
     "FusionState": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1822,7 +1854,7 @@
     "PerceptionGesture": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1895,7 +1927,7 @@
     "PerceptionPose": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -1968,7 +2000,7 @@
     "PerceptionPresence": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2192,7 +2224,7 @@
       "description": "Since 1.2: presenter buttons (next / previous / goto / pause / resume / stop).",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2293,7 +2325,7 @@
       "description": "Since 1.2: the LLM asked to open a deck; the client uploads it if the path is in the user's skills.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2422,7 +2454,7 @@
       "description": "Since 1.2: the client refused or failed a presentation.file_request (success is the REST upload).",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2523,7 +2555,7 @@
       "description": "Since 1.2: deck, current slide and presenter status.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2791,7 +2823,7 @@
       "description": "Since 1.7: end or failure of a local presentation video segment.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -2891,7 +2923,7 @@
       "description": "Since 1.7: plain text captured from the current presentation website.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3029,7 +3061,7 @@
       "description": "Since 1.7: completion or failure of scrolling to the current website section.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3226,7 +3258,7 @@
     "SessionAck": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3299,7 +3331,7 @@
     "SessionClosing": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3372,7 +3404,7 @@
     "SessionHello": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3478,7 +3510,7 @@
     "SessionPing": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3553,7 +3585,7 @@
     "SessionPong": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3673,7 +3705,7 @@
     "SessionWelcome": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3743,6 +3775,29 @@
       "title": "SessionWelcome",
       "type": "object"
     },
+    "ShareTarget": {
+      "description": "Since 1.10: something the client can put on screen when asked (a web page or an app it opens and shares).\n\nOnly the name and when to use it reach the server; what is opened stays on the client.",
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "description": "When to share it.",
+          "maxLength": 256,
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ShareTarget",
+      "type": "object"
+    },
     "SkillDocument": {
       "description": "An Agent Skills style document (``SKILL.md``): front-matter name/description plus Markdown body.",
       "properties": {
@@ -3775,7 +3830,7 @@
       "description": "Since 1.2: the user's skill documents (e.g. \"present this PPT\"); offered to the LLM with its tools.",
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -3988,7 +4043,7 @@
     "VisionFrame": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"
@@ -4061,7 +4116,7 @@
     "VisionFrameRequest": {
       "properties": {
         "schema_version": {
-          "default": "1.9",
+          "default": "1.10",
           "pattern": "^\\d+\\.\\d+$",
           "title": "Schema Version",
           "type": "string"

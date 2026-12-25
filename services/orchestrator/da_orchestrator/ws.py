@@ -351,7 +351,7 @@ class ControlChannel:
 
     async def _on_client_action_result(self, session: Session, event: m.ClientActionResult) -> None:
         payload = event.payload
-        action = next((a for a, rid in session.requested_actions.items() if rid == payload.request_id), None)
+        action = session.action_requests.get(payload.request_id)
         if action is None:
             log.info("result for an unknown client action ignored", extra={"session_id": session.id})
             return

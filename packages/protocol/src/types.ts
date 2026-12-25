@@ -89,7 +89,8 @@ export const SLIDE_IMAGES = ["pending", "ready", "unavailable"] as const;
 export type SlideImages = (typeof SLIDE_IMAGES)[number];
 
 /** Since 1.9. Actions the LLM may ask a client to carry out (see ACTION_CAPABILITY_PREFIX). */
-export const CLIENT_ACTIONS = ["end_call"] as const;
+/** share / stop_share since 1.10. */
+export const CLIENT_ACTIONS = ["end_call", "share", "stop_share"] as const;
 export type ClientAction = (typeof CLIENT_ACTIONS)[number];
 
 export const CLIENT_ACTION_STATUSES = ["done", "denied", "failed", "unsupported"] as const;
@@ -317,6 +318,8 @@ export interface ClientActionRequestPayload {
   reason?: string;
   /** Carry the action out once the avatar has finished speaking its current reply (default true). */
   after_speech?: boolean;
+  /** Since 1.10, for `share`: the name of one of the session's share_targets (≤ MAX_SHARE_TARGET_NAME_CHARS). */
+  target?: string | null;
 }
 
 export interface PresentationFileRequestPayload {
@@ -538,6 +541,14 @@ export interface HistoryMessage {
   text: string;
 }
 
+/** Since 1.10. Something the client can open and share on screen; only its name and use reach the server. */
+export interface ShareTarget {
+  /** 1..MAX_SHARE_TARGET_NAME_CHARS characters, unique within the request. */
+  name: string;
+  /** When to share it, ≤ 256 characters. */
+  description?: string;
+}
+
 export interface CreateSessionRequest {
   /** Since 1.8. Resume PPT narration once an interrupting question's answer plays out. */
   presentation_auto_resume?: boolean;
@@ -548,6 +559,13 @@ export interface CreateSessionRequest {
    * The orchestrator puts the newest of them before the live dialogue in every LLM request.
    */
   history?: HistoryMessage[];
+  /**
+   * Since 1.10: the user the avatar stands in for, written by that user (≤ MAX_PROFILE_CHARS). Added to every LLM
+   * request of the session.
+   */
+  profile?: string;
+  /** Since 1.10: what a client announcing `action.share` can put on screen (≤ MAX_SHARE_TARGETS). */
+  share_targets?: ShareTarget[];
 }
 
 export interface IceServer {

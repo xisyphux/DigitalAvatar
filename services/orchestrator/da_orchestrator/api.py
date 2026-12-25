@@ -143,6 +143,7 @@ class Api:
             try:
                 session = await self.manager.create(
                     body.client, body.consent, body.history, presentation_auto_resume=body.presentation_auto_resume,
+                    profile=body.profile, share_targets=body.share_targets,
                 )
             except SessionLimitError as exc:
                 self.metrics.inc("sessions_rejected_total", reason="limit")

@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": "1.9",
+  "schema_version": "1.10",
   "type": "perception.gesture",
   "event_id": "c-01HZY...",
   "session_id": "s_abc123",
@@ -55,7 +55,7 @@
 
 | type | payload 要点 | 处理 |
 | --- | --- | --- |
-| `session.hello` | `client{platform,app_version}`、`resume_from_server_seq?`、`capabilities[]` | 必须是第一条（10 s 内），否则 4400/4408。1.9 起，`capabilities` 中的 `action.<动作>`（如 `action.end_call`）表示客户端能执行该动作，编排器只给这样的会话提供对应的 LLM 工具 |
+| `session.hello` | `client{platform,app_version}`、`resume_from_server_seq?`、`capabilities[]` | 必须是第一条（10 s 内），否则 4400/4408。1.9 起，`capabilities` 中的 `action.<动作>`（如 `action.end_call`；1.10 起还有 `action.share`、`action.stop_share`）表示客户端能执行该动作，编排器只给这样的会话提供对应的 LLM 工具 |
 | `session.ping` | `nonce` | 回 `session.pong`（含两端时间戳，可估算 RTT/时钟偏差） |
 | `session.ack` | — | 推进服务端 outbox 确认 |
 | `consent.update` | `camera_upload`、`microphone` | 回 `consent.state`；撤销摄像头授权会立即清空帧缓存 |
@@ -89,7 +89,7 @@
 | `avatar.motion_state`（1.1） | `motion`、`accepted`、`origin`（`client` 按钮 / `voice` 语音识别）、`reason`、`ref_event_id?`。同一会话两次动作至少间隔 1.5 s |
 | `presentation.file_request`（1.2） | `request_id`、`path`、`max_bytes`、`upload_url`、`timeout_ms`。LLM 调用 `open_presentation` 时发出；客户端只读取用户技能里写明的路径 |
 | `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message`；`budget_ms`（1.4，讲解限时，未限时不发送）、`elapsed_ms`（1.4，已讲时间，只在 presenting 状态计时，客户端在该状态下本地推进倒计时）、`source_request_id`（1.5，当前 PPT 对应的上传请求 ID）、`video_id`（1.7，播放当前页本地视频时发送）、`website?{id, site, section}`（1.7，官网讲解提示） |
-| `client.action_request`（1.9） | `request_id`、`action`（`end_call`）、`reason`、`after_speech`（默认 true：数字人说完当前这句再执行）。LLM 调用对应工具时发出，只发给在 hello 中声明了 `action.<动作>` 的客户端。`end_call` 还要求来电方这句话里有道别或挂断的说法，否则不发送，并让 LLM 继续回答 |
+| `client.action_request`（1.9） | `request_id`、`action`（`end_call`；1.10 起 `share` / `stop_share`）、`reason`、`after_speech`（默认 true：数字人说完当前这句再执行；共享类动作为 false，边说边共享）、`target`（1.10，`share` 时为会话 `share_targets` 中的名称）。LLM 调用对应工具时发出，只发给在 hello 中声明了 `action.<动作>` 的客户端。`end_call` 每个会话只发一次，并且要求来电方这句话里有道别或挂断的说法，否则不发送，并让 LLM 继续回答。`share_screen` 工具只在会话有 `share_targets` 时提供，`target` 不在列表中时不发送 |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
 
@@ -113,7 +113,7 @@
 
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话。请求体 `client`、`consent`，以及可选的 `history`（1.3）和 `presentation_auto_resume`（1.8，默认 `false`）。超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
+| `POST /v1/sessions` | `Bearer <客户端访问令牌>` | 创建会话。请求体 `client`、`consent`，以及可选的 `history`（1.3）、`presentation_auto_resume`（1.8，默认 `false`）、`profile`（1.10）和 `share_targets`（1.10）。超出 `DA_MAX_SESSIONS` 返回 429 `SESSION_LIMIT`。返回 `session_id`、`session_token`（JWT，默认 900 s）、`ws_url`、`avatar{offer_url, webrtc_id, ice_servers, send_camera_video}`、`limits` |
 | `GET /v1/sessions/{id}` | `Bearer <会话 JWT>` | 会话状态 |
 | `DELETE /v1/sessions/{id}` | `Bearer <会话 JWT>` | 关闭会话（客户端退出时必须调用） |
 | `PUT /v1/sessions/{id}/avatar/portrait` | `Bearer <会话 JWT>` | 首个 offer 前上传一张 JPEG/PNG，请求体 ≤5 MiB。桌面相册默认显式请求 `layout=whole_scene`。省略参数时沿用 `framing=auto`、`layout=full`、`renderer=flashhead`。`framing=manual` 接收客户端选定的方形画面，可与 `layout=overlay` 叠加。`layout=scene` 接收整图及可选的 `face_region`，也可请求 `renderer=painting`。可选 `voice`、`rate`、`pitch` 指定本次会话的播报声音（见下文）。返回 204，照片随会话关闭或过期释放 |
@@ -181,6 +181,12 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 相册导入、选图和轮播在客户端本地进行。前端先请求用户确认，才会发送本地重新编码的照片。`PORTRAIT_AVATAR_UNAVAILABLE` 表示引擎未启用照片角色，`INVALID_AVATAR_PORTRAIT` 表示无法解码或超出图片尺寸要求。
 
 **继续已保存的对话（1.3）。** 对话记录只保存在客户端（桌面端侧边栏，见 [desktop README](../../apps/desktop/README.md#对话保存侧边栏)）。继续一个对话时，客户端在 `POST /v1/sessions` 中附带 `history`：按时间顺序的 `[{role, text}]`，`role` 只能是 `user` / `assistant`（出现 `system` 等其他值返回 422），最多 200 条，每条 1–4000 字。编排器把触发令牌替换为 `[触发事件]`，只保留最新的 `DA_HISTORY_CONTEXT_CHARS` 字（默认 6000，0 表示忽略），保存在会话内存中；之后该会话每轮 LLM 请求的消息为：系统提示 → 感知/技能等上下文 → `history` → OAC 发来的本次实时对话。技能轮次（PPT 讲解）把 `history` 与实时对话一起按 `DA_PRESENTATION_HISTORY_CHARS` 截断。会话关闭即丢弃。旧版编排器忽略该字段（模型不会看到之前的内容）。
+
+**用户档案与共享内容（1.10）。** 档案和共享内容都保存在客户端（Webex 客户端的“数字人设置”窗口），每次 `POST /v1/sessions` 时附带：
+- `profile`：数字人所代表的用户本人填写的档案（姓名、职位、可以告诉对方的信息、回答要求等），纯文本，最多 4000 字。编排器在该会话每轮 LLM 请求的上下文最前面加一条 `[用户档案]` 系统消息；PPT 逐页讲解不加。
+- `share_targets`：最多 8 项 `{name, description}`，名称 1–64 字且不能重复（重复返回 422），`description` 说明什么时候共享。只有名称和说明发给服务器，具体打开哪个网址或应用由客户端保存。客户端在 hello 中声明 `action.share`（以及 `action.stop_share`）后，LLM 才会得到 `share_screen(target)` 和 `stop_share` 工具，以及一条列出可共享内容的 `[共享屏幕]` 系统消息。
+
+旧版编排器忽略这两个字段。
 
 ## 5. OAC DataChannel（上游格式，客户端直接使用）
 
