@@ -10,6 +10,10 @@ The pool therefore keeps a few connections open, keeps one warm (with ``speech.c
 while at least one session is active, and retries once on a fresh connection when a reused one turns
 out to be dead. All network I/O runs on one private event loop thread; ``synthesize`` is a blocking,
 thread-safe call for the TTS worker threads.
+
+Connections use IPv4 unless ``DA_EDGE_TTS_IP_FAMILY`` says otherwise ("auto" or "ipv6"). The service name
+resolves to IPv6 first, and from the GPU host (2026-12-25) the TLS handshake over IPv6 took 2.6-2.7 s against
+0.14 s over IPv4; a call then opened 29 connections at ~2.85 s each and the median first audio was 0.9 s.
 """
 
 from __future__ import annotations
@@ -17,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import os
+import socket
 import ssl
 import threading
 import time
@@ -32,6 +38,16 @@ from edge_tts.drm import DRM
 from loguru import logger
 
 _OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3"
+_IP_FAMILIES = {"auto": 0, "ipv4": socket.AF_INET, "ipv6": socket.AF_INET6}
+
+
+def ip_family(value: Optional[str] = None) -> int:
+    """Address family for the Edge TTS connections: ``DA_EDGE_TTS_IP_FAMILY`` (ipv4 by default)."""
+    name = (value if value is not None else os.environ.get("DA_EDGE_TTS_IP_FAMILY", "ipv4")).strip().lower()
+    if name not in _IP_FAMILIES:
+        logger.warning(f"DigitalAvatar TTS: unknown DA_EDGE_TTS_IP_FAMILY {name!r}, using ipv4")
+        name = "ipv4"
+    return _IP_FAMILIES[name]
 _MAX_SSML_BYTES = 4096
 _CLOSED_TYPES = (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED,
                  aiohttp.WSMsgType.ERROR)
@@ -123,6 +139,7 @@ class EdgeTTSPool:
         self._http: Optional[aiohttp.ClientSession] = None
         self._tasks: Set["asyncio.Task[None]"] = set()
         self._ssl = ssl.create_default_context(cafile=certifi.where())
+        self._family = ip_family()
         self.connects = 0  # diagnostics/tests: websocket handshakes so far
         self.hedges = 0  # repeated requests, and how many of them delivered first
         self.hedge_wins = 0
@@ -344,7 +361,8 @@ class EdgeTTSPool:
     async def _connect_edge(self) -> EdgeSocket:
         if self._http is None or self._http.closed:
             self._http = aiohttp.ClientSession(
-                trust_env=True, timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=None))
+                connector=aiohttp.TCPConnector(family=self._family), trust_env=True,
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=None))
 
         def url() -> str:
             return (f"{WSS_URL}&ConnectionId={_comm.connect_id()}&Sec-MS-GEC={DRM.generate_sec_ms_gec()}"

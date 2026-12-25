@@ -271,3 +271,13 @@ def test_pool_serves_concurrent_requests_on_separate_connections(make_pool) -> N
     assert len(service.sockets) == 3
     assert pool.idle_count() == 2
     assert _wait_for(lambda: sum(s.closed for s in service.sockets) == 1), "surplus connection closed"
+
+
+def test_connections_use_ipv4_unless_configured(monkeypatch) -> None:
+    import socket
+
+    from da_bridge.edge_tts_pool import ip_family
+
+    monkeypatch.delenv("DA_EDGE_TTS_IP_FAMILY", raising=False)
+    assert ip_family() == socket.AF_INET
+    assert ip_family("auto") == 0 and ip_family("IPv6") == socket.AF_INET6 and ip_family("bogus") == socket.AF_INET
