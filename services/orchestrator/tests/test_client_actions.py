@@ -262,9 +262,23 @@ def test_profile_is_a_system_note_in_every_request(app_factory: Callable[..., Te
     assert len(llm.system_notes) == 2
 
 
-def test_duplicate_share_target_names_are_rejected(app_factory: Callable[..., TestClient]) -> None:
+@pytest.mark.parametrize("targets", [[{"name": "a"}, {"name": "a "}], [{"name": "  "}]])
+def test_duplicate_or_blank_share_target_names_are_rejected(app_factory: Callable[..., TestClient],
+                                                            targets: list[dict[str, str]]) -> None:
     client = app_factory()
     resp = client.post("/v1/sessions", headers={"Authorization": f"Bearer {CLIENT_TOKEN}"},
-                       json={"client": {"platform": "t", "app_version": "1"},
-                             "share_targets": [{"name": "a"}, {"name": "a"}]})
+                       json={"client": {"platform": "t", "app_version": "1"}, "share_targets": targets})
     assert resp.status_code == 422
+
+
+def test_share_target_names_are_trimmed_so_the_llm_can_pick_them(app_factory: Callable[..., TestClient]) -> None:
+    llm = SharerLLM()
+    client = app_factory(llm=llm)
+    s = create_call_session(client, share_targets=[{"name": " 周报 "}])
+    f = EventFactory(s["session_id"])
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(hello(f, ["action.share", "action.stop_share"]))
+        recv(ws, "session.welcome")
+        chat(client, s["session_id"], "show 周报")
+        assert recv(ws, "client.action_request")["target"] == "周报"
+    assert llm.share_enums and all(enum == ["周报"] for enum in llm.share_enums)

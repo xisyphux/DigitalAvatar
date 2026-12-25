@@ -184,7 +184,7 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 
 **用户档案与共享内容（1.10）。** 档案和共享内容都保存在客户端（Webex 客户端的“数字人设置”窗口），每次 `POST /v1/sessions` 时附带：
 - `profile`：数字人所代表的用户本人填写的档案（姓名、职位、可以告诉对方的信息、回答要求等），纯文本，最多 4000 字。编排器在该会话每轮 LLM 请求的上下文最前面加一条 `[用户档案]` 系统消息；PPT 逐页讲解不加。
-- `share_targets`：最多 8 项 `{name, description}`，名称 1–64 字且不能重复（重复返回 422），`description` 说明什么时候共享。只有名称和说明发给服务器，具体打开哪个网址或应用由客户端保存。客户端在 hello 中声明 `action.share`（以及 `action.stop_share`）后，LLM 才会得到 `share_screen(target)` 和 `stop_share` 工具，以及一条列出可共享内容的 `[共享屏幕]` 系统消息。
+- `share_targets`：最多 8 项 `{name, description}`，名称 1–64 字，首尾空白会去掉，不能为空也不能重复（否则返回 422），`description` 说明什么时候共享。只有名称和说明发给服务器，具体打开哪个网址或应用由客户端保存。客户端在 hello 中声明 `action.share`（以及 `action.stop_share`）后，LLM 才会得到 `share_screen(target)` 和 `stop_share` 工具，以及一条列出可共享内容的 `[共享屏幕]` 系统消息。
 
 旧版编排器忽略这两个字段。
 

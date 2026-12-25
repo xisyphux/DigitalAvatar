@@ -3779,6 +3779,7 @@
       "description": "Since 1.10: something the client can put on screen when asked (a web page or an app it opens and shares).\n\nOnly the name and when to use it reach the server; what is opened stays on the client.",
       "properties": {
         "name": {
+          "description": "Trimmed; the LLM's share_screen target must match it exactly.",
           "maxLength": 64,
           "minLength": 1,
           "title": "Name",

@@ -543,7 +543,7 @@ export interface HistoryMessage {
 
 /** Since 1.10. Something the client can open and share on screen; only its name and use reach the server. */
 export interface ShareTarget {
-  /** 1..MAX_SHARE_TARGET_NAME_CHARS characters, unique within the request. */
+  /** 1..MAX_SHARE_TARGET_NAME_CHARS characters, unique within the request; trimmed by the server, blank is invalid. */
   name: string;
   /** When to share it, ≤ 256 characters. */
   description?: string;

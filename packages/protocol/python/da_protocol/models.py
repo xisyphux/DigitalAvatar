@@ -783,8 +783,16 @@ class ShareTarget(_Model):
     Only the name and when to use it reach the server; what is opened stays on the client.
     """
 
-    name: Annotated[str, Field(min_length=1, max_length=MAX_SHARE_TARGET_NAME_CHARS)]
+    name: Annotated[str, Field(min_length=1, max_length=MAX_SHARE_TARGET_NAME_CHARS)] = Field(
+        description="Trimmed; the LLM's share_screen target must match it exactly.")
     description: Annotated[str, Field(max_length=256)] = Field(default="", description="When to share it.")
+
+    @field_validator("name")
+    @classmethod
+    def _trimmed_name(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("share target name is blank")
+        return name.strip()
 
 
 class CreateSessionRequest(_Model):
@@ -809,7 +817,7 @@ class CreateSessionRequest(_Model):
     @field_validator("share_targets")
     @classmethod
     def _unique_share_names(cls, targets: list[ShareTarget]) -> list[ShareTarget]:
-        names = [t.name.strip() for t in targets]
+        names = [t.name for t in targets]
         if len(set(names)) != len(names):
             raise ValueError("share_targets names must be unique")
         return targets
