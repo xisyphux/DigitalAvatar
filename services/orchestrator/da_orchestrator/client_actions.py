@@ -84,7 +84,7 @@ _CLAIM_ZH_RE = re.compile(
     r"(?:共享|分享|打开|切到|展示|发给|发送|发到|预约|" + _BOOKED + r"|查一下|查查|搜一下|查了一下|查了查|"
     r"看一下(?:他的|机主的)?日历|看了一下(?:他的|机主的)?日历)"
     r"|(?:已经|已|都)[^，,。]{0,24}?(?:共享|分享|打开|发给|发送|发到|发了|预约|" + _BOOKED + r")"
-    r"|(?:接下来|下面|现在|这)[^，,。]{0,6}?(?:是|看|切到|进入|来到)[^，,。]{0,12}?页"
+    r"|(?:接下来|接着|下面|现在|这)[^，,。]{0,6}?(?:是|看|切到|进入|来到)[^，,。]{0,12}?页"
     r"|找到了|查到了|搜到了|查过了|请看(?:一下)?屏幕|(?:现在|目前)[^，,。]{0,4}?(?:显示|看到)的是)")
 _CLAIM_EN_RE = re.compile(
     r"\b(?:i'll|i will|i'm|i am|let me|i've|i have)\b[^.?!]{0,40}?\b(?:shar|open|send|sent|show|book|schedul)",
@@ -303,6 +303,16 @@ def action_notes(session: Session | None, user_text: str = "", *, greeted: bool 
     return notes
 
 
+QUIET_TOOLS = frozenset({"end_settings_tour"})
+
+
+def _ok(result: str) -> bool:
+    try:
+        return bool(json.loads(result).get("ok"))
+    except (ValueError, AttributeError):
+        return False
+
+
 def _result(ok: bool, **fields: Any) -> str:
     return json.dumps({"ok": ok, **fields}, ensure_ascii=False)
 
@@ -379,6 +389,11 @@ class ClientActionExecutor:
         self.fallback = fallback
         self.user_text = user_text
         self.closing = closing
+
+    def quiet_after(self, call: ToolCall, result: str) -> bool:
+        """Whether a successful call's result tells the caller nothing new (it showed a page, started or stopped a
+        share): after a turn that already spoke, the model is not asked for more words."""
+        return (call.name in QUIET_TOOLS or call.name.startswith(("show_", "share_", "stop_"))) and _ok(result)
 
     def missed_action(self, spoken: str, done: Collection[str] = ()) -> Reminder | None:
         """The turn says it is sharing, sending, booking... but no such tool ran (``done``): make the model act."""

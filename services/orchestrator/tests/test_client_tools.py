@@ -189,10 +189,10 @@ def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory
         asking.join(10)
         # An offer is not a claim: no reminder.
         assert chat(client, s["session_id"], "可以吗") == "我可以把设置窗口共享给您，需要吗？"
-    assert replies == ["好的，我把设置窗口共享给您。请问您想先看哪一部分？这是常规页。"]
+    # The page is on screen and the caller already heard about it: no second description.
+    assert replies == ["好的，我把设置窗口共享给您。请问您想先看哪一部分？"] and llm.after_tool == []
     assert len(llm.reminders) == 1 and "我把设置窗口共享给您" in llm.reminders[0]
     assert llm.offered == [["required", "show_settings_page"]]  # only a tool that shares, and it must call one
-    assert "请问您想先看哪一部分？" in llm.after_tool[0]  # told what the caller already heard, not to repeat it
     assert "claimed_actions_total 1" in client.get("/metrics").text
 
 
@@ -288,3 +288,41 @@ def test_a_tool_result_that_arrives_after_an_interruption_reaches_the_next_turn(
     assert "[已生效的操作]" in llm.system_notes[0]
     assert "show_settings_page：对方现在看到的是常规页" in llm.system_notes[0]
     assert "[已生效的操作]" not in llm.system_notes[1]  # told once
+
+
+async def test_after_a_tool_the_model_hears_what_was_said_or_stays_quiet() -> None:
+    from da_orchestrator.agent import run_tool_loop
+
+    seen: list[str] = []
+
+    class SpeakThenAct:
+        async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                    tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+            last = str(messages[-1].get("content", ""))
+            seen.append(last)
+            if last.startswith("[系统提示] 工具已经执行"):
+                yield "已经发好了。"
+                return
+            yield "这是常规页，可以设置代接状态和来电白名单。"
+            yield ToolCall("c1", tool_name, "{}")
+
+    class Executor:
+        def preamble(self, call: ToolCall) -> str | None:
+            return None
+
+        async def execute(self, call: ToolCall) -> str:
+            return '{"ok": true, "result": "done"}'
+
+        def quiet_after(self, call: ToolCall, result: str) -> bool:
+            return call.name == "show_settings_page"
+
+    tool_name = "show_settings_page"
+    tools = [{"type": "function", "function": {"name": tool_name, "parameters": {"type": "object"}}}]
+    spoken = [x async for x in run_tool_loop(SpeakThenAct(), [{"role": "user", "content": "看设置"}], tools,  # type: ignore[arg-type]
+                                             Executor(), max_tokens=100, max_steps=3)]
+    assert "".join(spoken) == "这是常规页，可以设置代接状态和来电白名单。" and len(seen) == 1  # no second model step
+    tool_name, seen[:] = "send_message", []
+    tools[0]["function"]["name"] = tool_name
+    spoken = [x async for x in run_tool_loop(SpeakThenAct(), [{"role": "user", "content": "发给我"}], tools,  # type: ignore[arg-type]
+                                             Executor(), max_tokens=100, max_steps=3)]
+    assert "可以设置代接状态和来电白名单" in seen[1] and "".join(spoken).endswith("已经发好了。")

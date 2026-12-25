@@ -12,6 +12,8 @@ from da_orchestrator.providers import ProviderError, ToolCall, ToolCallingLLM
 log = logging.getLogger(__name__)
 
 _SENTENCE_END = "。！？；，、,.!?;…"
+# A turn that already said this much needs no words after a tool whose result is only "done" (showing a page).
+QUIET_AFTER_CHARS = 20
 # Text spoken in the same step as a tool call is heard before the tool runs; Qwen3.6 then often said it again after the
 # result (a settings page described twice). The next step is told what the caller has already heard.
 SPOKEN_NOTE = ("[系统提示] 工具已经执行。你在调用工具前已经对对方说过：“{spoken}”。"
@@ -116,6 +118,7 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
         done += [call.name for call in calls]
         history.append({"role": "assistant", "content": "".join(text),
                         "tool_calls": [call.as_message_entry() for call in calls]})
+        results: list[str] = []
         for call in calls:
             note = executor.preamble(call)
             if note and not last_char:
@@ -124,5 +127,12 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             result = await executor.execute(call)
             log.info("tool call", extra={"tool": call.name, "step": step, "result_chars": len(result)})
             history.append({"role": "tool", "tool_call_id": call.id, "content": result})
+            results.append(result)
+        quiet = getattr(executor, "quiet_after", None)
+        if (quiet is not None and len("".join(spoken).strip()) >= QUIET_AFTER_CHARS
+                and all(quiet(call, result) for call, result in zip(calls, results, strict=True))):
+            # Qwen3.6 described a settings page again after showing it, even when told it had said it already.
+            log.info("tool step needs no more words", extra={"tools": [c.name for c in calls]})
+            return
         if spoken:
             history.append({"role": "user", "content": SPOKEN_NOTE.format(spoken="".join(spoken)[-300:])})
