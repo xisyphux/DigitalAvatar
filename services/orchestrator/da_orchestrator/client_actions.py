@@ -48,8 +48,9 @@ MAX_TRACKED_REQUESTS = 64
 # Human text the client sends as instructions in a meeting (agenda transitions); always answered.
 HOST_INSTRUCTION_PREFIX = "[主持]"
 ROLE_NAMES = {m.MeetingRole.HOST: "主持人", m.MeetingRole.COHOST: "联席主持人", m.MeetingRole.PARTICIPANT: "参会者"}
-MEETING_NOTE = ("[会议] 你在一个多人 Webex 会议里，身份是{role}。会议里有很多人在说话：只有当有人叫你（{names}）"
-                "或收到以“[主持]”开头的指令时你才会收到消息，回答要简短，不要抢话。{duty}"
+MEETING_NOTE = ("[会议] {language}你在一个多人 Webex 会议里，身份是{role}。会议里有很多人在说话："
+                "只有当有人叫你（{names}）或收到以“[主持]”开头的指令时你才会收到消息。回答要简短，直接回应这句话，"
+                "开场之后不要再重复自我介绍或整个议程。{duty}"
                 "会议议程全部结束、你已经宣布散会时，调用 end_call 离开会议。")
 HOST_DUTY = ("作为主持人，按技能里的议程主持：开场欢迎、介绍议程、按时串场、提醒剩余时间、"
              "需要时调用 share_screen 共享文档；需要拍板或有争议的事情交给真人参会者决定，不要替别人做决定。")
@@ -173,7 +174,8 @@ def action_notes(session: Session | None, user_text: str = "", *, greeted: bool 
         role = session.meeting.role
         names = "、".join(session.meeting.address_names) or "你的名字"
         duty = HOST_DUTY if role in {m.MeetingRole.HOST, m.MeetingRole.COHOST} else PARTICIPANT_DUTY
-        notes.append(MEETING_NOTE.format(role=ROLE_NAMES[role], names=names, duty=duty) + language_rule(user_text))
+        language = "" if is_host_instruction(user_text) else language_rule(user_text)
+        notes.append(MEETING_NOTE.format(language=language, role=ROLE_NAMES[role], names=names, duty=duty))
     elif session is not None and session.supports(capability(m.ClientAction.END_CALL)):
         notes.append(CALL_NOTE.format(greeted=GREETED if greeted else "", language=language_rule(user_text)))
     if can_share(session):
