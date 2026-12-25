@@ -32,6 +32,8 @@ from da_orchestrator.client_actions import (
     action_tools,
     addresses_avatar,
     client_skills_message,
+    is_host_instruction,
+    language_rule,
 )
 from da_orchestrator.config import Settings
 from da_orchestrator.fusion import build_context_message, clock_text, needs_vision
@@ -238,6 +240,9 @@ class LLMProxy:
                                 avatar_text_stream_key=avatar_text_stream_key)
         if session is not None and session.client_tools and session.skills:
             extra.append({"role": "system", "content": client_skills_message(session.skills)})
+        if session is not None and session.meeting is not None and user_text and not is_host_instruction(user_text):
+            # Closest to the utterance: a Chinese agenda and opening otherwise pull replies to English into Chinese.
+            extra.append({"role": "system", "content": language_rule(user_text)})
         if client_tools and session is not None:
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, tools=client_tools,
                                 executor=ClientActionExecutor(session, self.metrics, user_text=user_text))
