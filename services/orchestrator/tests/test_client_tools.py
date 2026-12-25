@@ -160,6 +160,7 @@ class ClaimLLM(ToolLLM):
             yield "这是常规页。"
         elif text.startswith("[系统提示]"):
             self.reminders.append(text)
+            self.offered.append([tool_choice, *(str(t["function"]["name"]) for t in tools)])
             yield "好的，我现在调用工具。"  # must not be spoken
             yield ToolCall("call_s", "show_settings_page", '{"section": "general"}')
         elif "可以吗" in text:
@@ -188,6 +189,7 @@ def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory
         assert chat(client, s["session_id"], "可以吗") == "我可以把设置窗口共享给您，需要吗？"
     assert replies == ["好的，我把设置窗口共享给您。请问您想先看哪一部分？这是常规页。"]
     assert len(llm.reminders) == 1 and "我把设置窗口共享给您" in llm.reminders[0]
+    assert llm.offered == [["required", "show_settings_page"]]  # only a tool that shares, and it must call one
     assert "claimed_actions_total 1" in client.get("/metrics").text
 
 
@@ -206,14 +208,15 @@ def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory
 def test_claimed_actions_are_told_apart_from_offers(text: str, claim: str | None) -> None:
     from da_orchestrator.client_actions import claimed_action
 
-    assert claimed_action(text) == claim
+    found = claimed_action(text)
+    assert (found.clause if found else None) == claim
 
 
 def test_a_claim_is_backed_only_by_a_tool_of_its_kind() -> None:
     from da_orchestrator.client_actions import claimed_action
 
     text = "好的，我查一下。找到了，配置在 config.ts。我把路径发给你了。"
-    assert claimed_action(text, ["workspace_search"]) == "我把路径发给你了。"  # searched, but sent nothing
+    assert claimed_action(text, ["workspace_search"]) == ("我把路径发给你了。", ("send", "message"))  # sent nothing
     assert claimed_action(text, ["workspace_search", "send_message"]) is None
     assert claimed_action("好的，请看屏幕。", ["show_settings_page"]) is None
 

@@ -17,11 +17,11 @@ import logging
 import re
 import time
 from collections.abc import Collection
-from typing import Any
+from typing import Any, NamedTuple
 
 from da_protocol import models as m
 
-from da_orchestrator.agent import ToolExecutor
+from da_orchestrator.agent import Reminder, ToolExecutor
 from da_orchestrator.metrics import Metrics
 from da_orchestrator.providers import ToolCall
 from da_orchestrator.session import Session, new_id
@@ -69,7 +69,7 @@ CLIENT_SKILLS_NOTE = ("你可以使用下面这些技能（用户在客户端编
 # said "好的，我把设置窗口共享给您" without calling the tool in 6 of 12 replays of a real call (and in 7 of 12 after the
 # skill and the tool description were reworded), so a reply that commits to an action gets one silent second chance.
 CLAIM_NUDGE = ("[系统提示] 你刚才说了“{clause}”，但这一轮没有调用做这件事的工具，所以对方那边什么都没有发生。"
-               "如果确实应该这样做，现在就调用对应的工具；如果不该做，就不要调用任何工具。这一步不要说话。")
+               "现在调用对应的工具把它做到。这一步不要说话。")
 _CLAUSE_END_RE = re.compile(r"(?<=[。！？!?；;\n])")
 _CLAIM_ZH_RE = re.compile(
     r"(?:(?:我|这就|马上|现在|立刻|先|正在|来)[^，,。]{0,16}?"
@@ -89,14 +89,20 @@ _OFFER_RE = re.compile(
 # What a claim is about, and words in the names of the tools that do it (server and client tools alike).
 _CLAIM_KINDS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"共享|分享|打开|切到|展示|屏幕|看到的是|显示的是|\b(?:shar|open|show)", re.IGNORECASE),
-     ("share", "show", "open", "settings")),
+     ("share", "show")),
     (re.compile(r"发给|发送|发到|发了|\b(?:send|sent)", re.IGNORECASE), ("send", "message")),
     (re.compile(r"预约|约好|\b(?:book|schedul)", re.IGNORECASE), ("book", "schedule", "meeting")),
     (re.compile(r"查|搜|找到|日历"), ("search", "read", "list", "calendar", "check")),
 )
 
 
-def claimed_action(text: str, done: Collection[str] = ()) -> str | None:
+class Claim(NamedTuple):
+    clause: str
+    # A tool whose name contains one of these words does what the clause says (empty: any tool might).
+    tool_words: tuple[str, ...]
+
+
+def claimed_action(text: str, done: Collection[str] = ()) -> Claim | None:
     """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do (share or
     open something, send a message, book, look something up: "我查一下", "找到了") while no tool of that kind ran this
     turn; ``done`` are the names of the tools that ran."""
@@ -107,8 +113,9 @@ def claimed_action(text: str, done: Collection[str] = ()) -> str | None:
         if not (_CLAIM_ZH_RE.search(clause) or _CLAIM_EN_RE.search(clause)):
             continue
         kinds = [words for pattern, words in _CLAIM_KINDS if pattern.search(clause)]
-        if not kinds or any(not any(word in tool for tool in done for word in words) for words in kinds):
-            return clause[:80]
+        missing = [words for words in kinds if not any(word in tool for tool in done for word in words)]
+        if not kinds or missing:
+            return Claim(clause[:80], tuple(word for words in missing for word in words))
     return None
 
 # Measured against Qwen3.6-35B-A3B (2026-12-24/25, see docs/benchmarks/container-stack.md): a looser note hung up on
@@ -331,16 +338,17 @@ class ClientActionExecutor:
         self.user_text = user_text
         self.closing = closing
 
-    def missed_action(self, spoken: str, done: Collection[str] = ()) -> str | None:
-        """The turn says it is sharing, sending, booking... but no such tool ran (``done``): remind the model to act."""
+    def missed_action(self, spoken: str, done: Collection[str] = ()) -> Reminder | None:
+        """The turn says it is sharing, sending, booking... but no such tool ran (``done``): make the model act."""
         if not (self.session.client_tools or can_share(self.session)):
             return None
-        clause = claimed_action(spoken, done)
-        if clause is None:
+        claim = claimed_action(spoken, done)
+        if claim is None:
             return None
         self.metrics.inc("claimed_actions_total")
-        log.info("reply claims an action without a tool call", extra={"session_id": self.session.id, "clause": clause})
-        return CLAIM_NUDGE.format(clause=clause)
+        log.info("reply claims an action without a tool call",
+                 extra={"session_id": self.session.id, "clause": claim.clause})
+        return Reminder(CLAIM_NUDGE.format(clause=claim.clause), claim.tool_words)
 
     def preamble(self, call: ToolCall) -> str | None:
         if call.name in TOOL_ACTIONS:
