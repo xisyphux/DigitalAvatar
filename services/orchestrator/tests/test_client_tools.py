@@ -216,3 +216,31 @@ def test_a_claim_is_backed_only_by_a_tool_of_its_kind() -> None:
     assert claimed_action(text, ["workspace_search"]) == "我把路径发给你了。"  # searched, but sent nothing
     assert claimed_action(text, ["workspace_search", "send_message"]) is None
     assert claimed_action("好的，请看屏幕。", ["show_settings_page"]) is None
+
+
+async def test_out_of_tool_rounds_the_model_answers_without_tools() -> None:
+    from da_orchestrator.agent import FINAL_NOTE, run_tool_loop
+
+    seen: list[tuple[int, str]] = []
+
+    class SearchForever:
+        async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                    tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+            seen.append((len(tools), str(messages[-1].get("content", ""))))
+            if tools:
+                yield ToolCall(f"c{len(seen)}", "workspace_search", "{}")
+            else:
+                yield "没查到具体的文件。"
+
+    class Executor:
+        def preamble(self, call: ToolCall) -> str | None:
+            return "我查一下。"
+
+        async def execute(self, call: ToolCall) -> str:
+            return "no matches"
+
+    tool = {"type": "function", "function": {"name": "workspace_search", "parameters": {"type": "object"}}}
+    spoken = [piece async for piece in run_tool_loop(SearchForever(), [{"role": "user", "content": "config 在哪"}],  # type: ignore[arg-type]
+                                                     [tool], Executor(), max_tokens=100, max_steps=2)]
+    assert "".join(spoken) == "我查一下。没查到具体的文件。"
+    assert seen[-1] == (0, FINAL_NOTE)

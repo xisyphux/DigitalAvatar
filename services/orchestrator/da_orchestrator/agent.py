@@ -11,6 +11,10 @@ from da_orchestrator.providers import ToolCall, ToolCallingLLM
 log = logging.getLogger(__name__)
 
 _SENTENCE_END = "。！？；，、,.!?;…"
+# Out of tool rounds, Qwen3.6 with tool_choice "none" sometimes answered nothing at all (the caller heard "我查一下。"
+# and then silence): the last round gets no tools and this note.
+FINAL_NOTE = ("[系统提示 / System] 不能再调用工具了。现在直接回答对方（用对方说话的语言）："
+              "根据工具查到的内容回答；查不到就如实说没查到，不要猜。")
 
 
 class ToolExecutor(Protocol):
@@ -44,9 +48,11 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
     reminded = repairing = False
     for step in range(max_steps + 1):
         final = step == max_steps
+        if final and step > 0:
+            history.append({"role": "user", "content": FINAL_NOTE})
         text: list[str] = []
         calls: list[ToolCall] = []
-        async for item in llm.stream_chat_tools(history, tools=tools, max_tokens=max_tokens,
+        async for item in llm.stream_chat_tools(history, tools=[] if final else tools, max_tokens=max_tokens,
                                                 tool_choice="none" if final else "auto"):
             if isinstance(item, ToolCall):
                 calls.append(item)
