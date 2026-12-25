@@ -353,7 +353,10 @@ class ControlChannel:
     async def _on_client_tool_result(self, session: Session, event: m.ClientToolResult) -> None:
         waiter = session.tool_waiters.get(event.payload.call_id)
         if waiter is None or waiter.done():
-            log.info("late or unknown client tool result ignored", extra={"session_id": session.id})
+            if session.note_late_tool_result(event.payload.call_id, event.payload.ok, event.payload.content):
+                log.info("late client tool result kept for the next turn", extra={"session_id": session.id})
+            else:
+                log.info("unknown client tool result ignored", extra={"session_id": session.id})
             return
         waiter.set_result(event.payload)
 

@@ -151,12 +151,14 @@ class ClaimLLM(ToolLLM):
     def __init__(self) -> None:
         super().__init__()
         self.reminders: list[str] = []
+        self.after_tool: list[str] = []
 
     async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
                                 tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
         last = messages[-1]
         text = str(last.get("content", ""))
-        if last.get("role") == "tool":
+        if last.get("role") == "tool" or "工具已经执行" in text:
+            self.after_tool.append(text)
             yield "这是常规页。"
         elif text.startswith("[系统提示]"):
             self.reminders.append(text)
@@ -190,6 +192,7 @@ def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory
     assert replies == ["好的，我把设置窗口共享给您。请问您想先看哪一部分？这是常规页。"]
     assert len(llm.reminders) == 1 and "我把设置窗口共享给您" in llm.reminders[0]
     assert llm.offered == [["required", "show_settings_page"]]  # only a tool that shares, and it must call one
+    assert "请问您想先看哪一部分？" in llm.after_tool[0]  # told what the caller already heard, not to repeat it
     assert "claimed_actions_total 1" in client.get("/metrics").text
 
 
@@ -201,9 +204,14 @@ def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory
     ("Sure, I'll share my settings window with you now.", "Sure, I'll share my settings window with you now."),
     ("找到了，配置在 config.ts。我把路径发给你了。", "找到了，配置在 config.ts。"),
     ("好的，我可以把设置窗口共享给您，需要吗？", None),
+    ("好的，那我再给您看看剩下的部分。接下来是技能页面，这里可以管理工具。", "接下来是技能页面，这里可以管理工具。"),
+    ("我查了一下我们的数字人项目代码，没有这个人。", "我查了一下我们的数字人项目代码，没有这个人。"),
+    ("是的！那我现在就把会议给您约上，马上发邀请。", "那我现在就把会议给您约上，马上发邀请。"),
     ("Would you like me to share the settings window?", None),
     ("我能帮您约会议，还能在 Webex 上留言。", None),
-    ("这是常规页面，您还想看哪一页？", None),
+    ("这是常规页面，您还想看哪一页？", "这是常规页面，您还想看哪一页？"),  # shown only if a tool showed it
+    ("如果您想看，我就把设置窗口共享给您。", None),
+    ("那会议和留言都安排好了，还有其他事需要我帮忙吗？", "那会议和留言都安排好了，还有其他事需要我帮忙吗？"),
 ])
 def test_claimed_actions_are_told_apart_from_offers(text: str, claim: str | None) -> None:
     from da_orchestrator.client_actions import claimed_action
@@ -216,7 +224,8 @@ def test_a_claim_is_backed_only_by_a_tool_of_its_kind() -> None:
     from da_orchestrator.client_actions import claimed_action
 
     text = "好的，我查一下。找到了，配置在 config.ts。我把路径发给你了。"
-    assert claimed_action(text, ["workspace_search"]) == ("我把路径发给你了。", ("send", "message"))  # sent nothing
+    sent_nothing = ("我把路径发给你了。", ("send", "message"), False)
+    assert claimed_action(text, ["workspace_search"]) == sent_nothing
     assert claimed_action(text, ["workspace_search", "send_message"]) is None
     assert claimed_action("好的，请看屏幕。", ["show_settings_page"]) is None
 
@@ -247,3 +256,33 @@ async def test_out_of_tool_rounds_the_model_answers_without_tools() -> None:
                                                      [tool], Executor(), max_tokens=100, max_steps=2)]
     assert "".join(spoken) == "我查一下。没查到具体的文件。"
     assert seen[-1] == (0, FINAL_NOTE)
+
+
+def test_booking_and_sending_claims_are_reminded_without_forcing_a_call() -> None:
+    from da_orchestrator.client_actions import claimed_action
+
+    booked = claimed_action("那会议和留言都安排好了，还有别的事吗？好的。", ["send_message"])
+    assert booked is not None and "book" in booked.tool_words and not booked.force
+    shown = claimed_action("接下来是技能页面。")
+    assert shown is not None and shown.force
+
+
+def test_a_tool_result_that_arrives_after_an_interruption_reaches_the_next_turn(
+        app_factory: Callable[..., TestClient]) -> None:
+    llm = ToolLLM()
+    client = app_factory(llm=llm)
+    s = create_call_session(client, client_tools=[SEND])
+    f = EventFactory(s["session_id"])
+    session = client.app.state.manager.get(s["session_id"])  # type: ignore[attr-defined]
+    session.remember_abandoned_tool("tc-late", "show_settings_page")
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(hello(f, []))
+        recv(ws, "session.welcome")
+        late = {"call_id": "tc-late", "ok": True, "content": "对方现在看到的是常规页"}
+        ws.send_json(f.make("client.tool_result", late))
+        recv(ws, "session.ack")
+        chat(client, s["session_id"], "你继续")
+        chat(client, s["session_id"], "然后呢")
+    assert "[已生效的操作]" in llm.system_notes[0]
+    assert "show_settings_page：对方现在看到的是常规页" in llm.system_notes[0]
+    assert "[已生效的操作]" not in llm.system_notes[1]  # told once

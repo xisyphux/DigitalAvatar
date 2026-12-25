@@ -176,6 +176,9 @@ class Session:
         # Since 1.11: tools the client runs for the LLM (waiting calls by call_id), and the meeting it is in.
         self.client_tools: dict[str, m.ClientTool] = {tool.name: tool for tool in client_tools}
         self.tool_waiters: dict[str, asyncio.Future[m.ClientToolResultPayload]] = {}
+        # Calls nobody waits for any more (turn interrupted or timed out) and what the late ones did, for the next turn.
+        self.abandoned_tools: dict[str, str] = {}
+        self.late_tool_results: list[str] = []
         self.meeting = meeting
 
         # turns
@@ -373,6 +376,22 @@ class Session:
             return None
         finally:
             self._frame_waiters.pop(request_id, None)
+
+    # ------------------------------------------------------------------ client tools
+
+    def remember_abandoned_tool(self, call_id: str, name: str) -> None:
+        self.abandoned_tools[call_id] = name
+        while len(self.abandoned_tools) > 16:
+            self.abandoned_tools.pop(next(iter(self.abandoned_tools)))
+
+    def note_late_tool_result(self, call_id: str, ok: bool, content: str) -> bool:
+        """A result for an abandoned call: kept (if it succeeded) for the next turn's context. False if unknown."""
+        name = self.abandoned_tools.pop(call_id, None)
+        if name is None:
+            return False
+        if ok:
+            self.late_tool_results = [*self.late_tool_results, f"{name}：{content.strip()[:300]}"][-4:]
+        return True
 
     # ------------------------------------------------------------------ triggers
 

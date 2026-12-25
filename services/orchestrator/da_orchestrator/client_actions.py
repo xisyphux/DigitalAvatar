@@ -61,6 +61,10 @@ MEETING_NOTE = ("[会议] {language}你在一个多人 Webex 会议里，身份�
 HOST_DUTY = ("作为主持人，按技能里的议程主持：开场欢迎、介绍议程、按时串场、提醒剩余时间、"
              "需要时调用 share_screen 共享文档；需要拍板或有争议的事情交给真人参会者决定，不要替别人做决定。")
 PARTICIPANT_DUTY = "你现在只是参会者，不要主持会议；被点名时简短回答，或说会转告本人。"
+# 2026-12-25: the caller interrupted while show_settings_page was sharing the window; its result arrived after the
+# turn was cancelled and the model never learned the window was on screen.
+LATE_TOOLS_NOTE = ("[已生效的操作] 刚才的回答被打断（或等工具超时）后，下面这些工具其实已经执行完，"
+                   "对方那边已经生效：\n{lines}\n回答时以此为准（例如窗口已经在共享），不要说没做；需要时接着上次的进度继续。")
 CLIENT_SKILLS_NOTE = ("你可以使用下面这些技能（用户在客户端编写的技能文档）。来电方或参会者的请求符合某个技能的说明时，"
                       "按该技能的要求，用提供的工具完成。要做的事（共享、打开、发送、预约）必须在这一轮调用工具才算做了："
                       "不要只说“我把……共享给您”“我发给您了”却不调用；工具没有返回成功，就不能说已经做好。"
@@ -69,30 +73,40 @@ CLIENT_SKILLS_NOTE = ("你可以使用下面这些技能（用户在客户端编
 # said "好的，我把设置窗口共享给您" without calling the tool in 6 of 12 replays of a real call (and in 7 of 12 after the
 # skill and the tool description were reworded), so a reply that commits to an action gets one silent second chance.
 CLAIM_NUDGE = ("[系统提示] 你刚才说了“{clause}”，但这一轮没有调用做这件事的工具，所以对方那边什么都没有发生。"
-               "现在调用对应的工具把它做到。这一步不要说话。")
+               "现在调用对应的工具把它做到（发消息、预约前对方必须已经明确同意，否则不要调用）。这一步不要说话。")
 _CLAUSE_END_RE = re.compile(r"(?<=[。！？!?；;\n])")
+# 2026-12-25 call with Tyrion Qu: "接下来是技能页面" (no page shown), "我查了一下我们的数字人项目代码" (nothing
+# searched)
+# and "那我现在就把会议给您约上" / "会议和留言都安排好了" (nothing booked) slipped through the first version.
+_BOOKED = r"约上|约好|订上|订好|定好|安排好|安排上|预约好"
 _CLAIM_ZH_RE = re.compile(
     r"(?:(?:我|这就|马上|现在|立刻|先|正在|来)[^，,。]{0,16}?"
-    r"(?:共享|分享|打开|切到|展示|发给|发送|发到|预约|约好|查一下|查查|搜一下|看一下(?:他的|机主的)?日历)"
-    r"|(?:已经|已)[^，,。]{0,24}?(?:共享|分享|打开|发给|发送|发到|发了|预约|约好)"
-    r"|找到了|查到了|搜到了|请看(?:一下)?屏幕|(?:现在|目前)(?:显示|看到)的是)")
+    r"(?:共享|分享|打开|切到|展示|发给|发送|发到|预约|" + _BOOKED + r"|查一下|查查|搜一下|查了一下|查了查|"
+    r"看一下(?:他的|机主的)?日历|看了一下(?:他的|机主的)?日历)"
+    r"|(?:已经|已|都)[^，,。]{0,24}?(?:共享|分享|打开|发给|发送|发到|发了|预约|" + _BOOKED + r")"
+    r"|(?:接下来|下面|现在|这)就?(?:是|看|来看|切到|进入|来到)[^，,。]{0,12}?页"
+    r"|找到了|查到了|搜到了|查过了|请看(?:一下)?屏幕|(?:现在|目前)(?:显示|看到)的是)")
 _CLAIM_EN_RE = re.compile(
     r"\b(?:i'll|i will|i'm|i am|let me|i've|i have)\b[^.?!]{0,40}?\b(?:shar|open|send|sent|show|book|schedul)",
     re.IGNORECASE)
+_PART_END_RE = re.compile(r"(?<=[，,])")
+# A condition makes the rest of its sentence hypothetical ("如果您想看，我就把窗口共享给您").
+_CONDITION_RE = re.compile(r"如果|要是|假如|的话|\bif\b", re.IGNORECASE)
 # An offer or a question ("我可以把设置窗口共享给您吗？") commits to nothing.
 _OFFER_RE = re.compile(
-    r"可以|可不可以|能不能|能否|要不要|需不需要|需要我|是否|想不想|如果|的话|吗|呢"
+    r"我可以|可以帮|可以把|可以给|可不可以|能不能|能否|要不要|需不需要|需要我|是否|想不想|如果|的话|吗|呢"
     r"|\b(?:can|could|would|shall|if|do you)\b",
     re.IGNORECASE)
 
 
-# What a claim is about, and words in the names of the tools that do it (server and client tools alike).
-_CLAIM_KINDS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
-    (re.compile(r"共享|分享|打开|切到|展示|屏幕|看到的是|显示的是|\b(?:shar|open|show)", re.IGNORECASE),
-     ("share", "show")),
-    (re.compile(r"发给|发送|发到|发了|\b(?:send|sent)", re.IGNORECASE), ("send", "message")),
-    (re.compile(r"预约|约好|\b(?:book|schedul)", re.IGNORECASE), ("book", "schedule", "meeting")),
-    (re.compile(r"查|搜|找到|日历"), ("search", "read", "list", "calendar", "check")),
+# What a claim is about, words in the names of the tools that do it (server and client tools alike), and whether the
+# reminder round must call one (showing and looking up only change what the caller sees or hears).
+_CLAIM_KINDS: tuple[tuple[re.Pattern[str], tuple[str, ...], bool], ...] = (
+    (re.compile(r"共享|分享|打开|切到|展示|屏幕|看到的是|显示的是|页|\b(?:shar|open|show)", re.IGNORECASE),
+     ("share", "show"), True),
+    (re.compile(r"发给|发送|发到|发了|\b(?:send|sent)", re.IGNORECASE), ("send", "message"), False),
+    (re.compile(_BOOKED + r"|预约|\b(?:book|schedul)", re.IGNORECASE), ("book", "schedule", "meeting"), False),
+    (re.compile(r"查|搜|找到|日历"), ("search", "read", "list", "calendar", "check"), True),
 )
 
 
@@ -100,22 +114,37 @@ class Claim(NamedTuple):
     clause: str
     # A tool whose name contains one of these words does what the clause says (empty: any tool might).
     tool_words: tuple[str, ...]
+    force: bool = True
 
 
 def claimed_action(text: str, done: Collection[str] = ()) -> Claim | None:
     """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do (share or
     open something, send a message, book, look something up: "我查一下", "找到了") while no tool of that kind ran this
     turn; ``done`` are the names of the tools that ran."""
-    for clause in _CLAUSE_END_RE.split(text):
-        clause = clause.strip()
-        if not clause or clause[-1] in "？?" or _OFFER_RE.search(clause):
+    for sentence in _CLAUSE_END_RE.split(text):
+        sentence = sentence.strip()
+        part = _claim_part(sentence) if sentence else None
+        if part is None:
             continue
-        if not (_CLAIM_ZH_RE.search(clause) or _CLAIM_EN_RE.search(clause)):
-            continue
-        kinds = [words for pattern, words in _CLAIM_KINDS if pattern.search(clause)]
-        missing = [words for words in kinds if not any(word in tool for tool in done for word in words)]
+        kinds = [(words, force) for pattern, words, force in _CLAIM_KINDS if pattern.search(part)]
+        missing = [(words, force) for words, force in kinds
+                   if not any(word in tool for tool in done for word in words)]
         if not kinds or missing:
-            return Claim(clause[:80], tuple(word for words in missing for word in words))
+            return Claim(sentence[:80], tuple(word for words, _ in missing for word in words),
+                         all(force for _, force in missing))
+    return None
+
+
+def _claim_part(sentence: str) -> str | None:
+    """The comma-separated part of ``sentence`` that claims an action, skipping questions, offers and conditions."""
+    for part in _PART_END_RE.split(sentence):
+        part = part.strip()
+        if _CONDITION_RE.search(part):
+            return None
+        if not part or part[-1] in "？?" or _OFFER_RE.search(part):
+            continue
+        if _CLAIM_ZH_RE.search(part) or _CLAIM_EN_RE.search(part):
+            return part
     return None
 
 # Measured against Qwen3.6-35B-A3B (2026-12-24/25, see docs/benchmarks/container-stack.md): a looser note hung up on
@@ -205,6 +234,15 @@ def action_tools(session: Session | None, reserved: frozenset[str] = frozenset()
     taken = reserved | {tool["function"]["name"] for tool in tools}
     tools += [client_tool_entry(tool) for name, tool in session.client_tools.items() if name not in taken]
     return tools
+
+
+def late_tool_message(session: Session) -> str | None:
+    """Results of tool calls whose turn was interrupted or gave up waiting; taken once, for the next turn."""
+    if not session.late_tool_results:
+        return None
+    lines = "\n".join(f"- {line}" for line in session.late_tool_results)
+    session.late_tool_results.clear()
+    return LATE_TOOLS_NOTE.format(lines=lines)
 
 
 def client_skills_message(skills: list[m.SkillDocument]) -> str:
@@ -315,7 +353,11 @@ async def call_client_tool(session: Session, metrics: Metrics, tool: m.ClientToo
     except TimeoutError:
         metrics.inc("client_tool_calls_total", tool=tool.name, outcome="timeout")
         log.warning("client tool timed out", extra={"session_id": session.id, "tool": tool.name})
+        session.remember_abandoned_tool(call_id, tool.name)
         return _result(False, error="客户端没有及时返回结果，告诉对方暂时办不到")
+    except asyncio.CancelledError:
+        session.remember_abandoned_tool(call_id, tool.name)  # the caller interrupted the turn; the tool still runs
+        raise
     finally:
         session.tool_waiters.pop(call_id, None)
     outcome = "ok" if result.ok else "failed"
@@ -348,7 +390,7 @@ class ClientActionExecutor:
         self.metrics.inc("claimed_actions_total")
         log.info("reply claims an action without a tool call",
                  extra={"session_id": self.session.id, "clause": claim.clause})
-        return Reminder(CLAIM_NUDGE.format(clause=claim.clause), claim.tool_words)
+        return Reminder(CLAIM_NUDGE.format(clause=claim.clause), claim.tool_words, claim.force)
 
     def preamble(self, call: ToolCall) -> str | None:
         if call.name in TOOL_ACTIONS:

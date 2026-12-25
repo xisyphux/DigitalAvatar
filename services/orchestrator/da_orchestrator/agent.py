@@ -12,6 +12,10 @@ from da_orchestrator.providers import ProviderError, ToolCall, ToolCallingLLM
 log = logging.getLogger(__name__)
 
 _SENTENCE_END = "。！？；，、,.!?;…"
+# After a reminder made the model act, it described a settings page a second time (it had already described it before
+# the call): it is told what the caller has already heard.
+SPOKEN_NOTE = ("[系统提示] 工具已经执行。你在调用工具前已经对对方说过：“{spoken}”。"
+               "不要重复已经说过的内容，只补充工具结果带来的新信息；如果没有新内容，就不要再说话。")
 # Out of tool rounds, Qwen3.6 with tool_choice "none" sometimes answered nothing at all (the caller heard "我查一下。"
 # and then silence): the last round gets no tools and this note.
 FINAL_NOTE = ("[系统提示 / System] 不能再调用工具了。现在直接回答对方（用对方说话的语言）："
@@ -31,8 +35,11 @@ class ToolExecutor(Protocol):
 @dataclass(frozen=True)
 class Reminder:
     note: str
-    # The reminder round may only call (and must call) a tool whose name contains one of these words, if any is offered.
+    # The reminder round may only call a tool whose name contains one of these words (if any is offered); with
+    # ``force`` it must call one. Showing or looking something up is forced; sending and booking act for the owner,
+    # so the model may still decide not to.
     tool_words: tuple[str, ...] = ()
+    force: bool = True
 
     def tools(self, offered: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         """The offered tools that can do the claimed thing (never one that stops or ends something)."""
@@ -98,10 +105,11 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             history += [{"role": "assistant", "content": "".join(text)}, {"role": "user", "content": reminder.note}]
             reminded = repairing = True
             able = reminder.tools(tools)
-            round_tools, choice = (able, "required") if able else (tools, "auto")
+            round_tools, choice = (able, "required" if reminder.force else "auto") if able else (tools, "auto")
             continue
         if final:
             return
+        acted_on_reminder = repairing
         if repairing:
             log.info("claimed action: the model acted on the reminder", extra={"tools": [c.name for c in calls]})
         repairing = False
@@ -117,3 +125,5 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             result = await executor.execute(call)
             log.info("tool call", extra={"tool": call.name, "step": step, "result_chars": len(result)})
             history.append({"role": "tool", "tool_call_id": call.id, "content": result})
+        if acted_on_reminder and spoken:
+            history.append({"role": "user", "content": SPOKEN_NOTE.format(spoken="".join(spoken)[-300:])})

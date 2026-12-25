@@ -36,6 +36,7 @@ from da_orchestrator.client_actions import (
     addresses_avatar,
     client_skills_message,
     language_rule,
+    late_tool_message,
 )
 from da_orchestrator.config import Settings
 from da_orchestrator.fusion import build_context_message, clock_text, needs_vision
@@ -221,6 +222,8 @@ class LLMProxy:
         extra = [{"role": "system", "content": note} for note in (context, motion_note) if note]
         if (profile := profile_message(session)) is not None:
             extra.insert(0, profile)
+        if session is not None and (late := late_tool_message(session)) is not None:
+            extra.append({"role": "system", "content": late})
         client_tools = (action_tools(session, reserved=frozenset(t["function"]["name"] for t in TOOLS))
                         if isinstance(self.llm, ToolCallingLLM) else [])
         if client_tools:
