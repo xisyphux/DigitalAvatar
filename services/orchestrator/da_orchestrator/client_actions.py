@@ -61,8 +61,38 @@ HOST_DUTY = ("作为主持人，按技能里的议程主持：开场欢迎、介
              "需要时调用 share_screen 共享文档；需要拍板或有争议的事情交给真人参会者决定，不要替别人做决定。")
 PARTICIPANT_DUTY = "你现在只是参会者，不要主持会议；被点名时简短回答，或说会转告本人。"
 CLIENT_SKILLS_NOTE = ("你可以使用下面这些技能（用户在客户端编写的技能文档）。来电方或参会者的请求符合某个技能的说明时，"
-                      "按该技能的要求，用提供的工具完成。工具的结果只给你看：用口语转述要点，"
-                      "不要念代码、路径、链接或 JSON。")
+                      "按该技能的要求，用提供的工具完成。要做的事（共享、打开、发送、预约）必须在这一轮调用工具才算做了："
+                      "不要只说“我把……共享给您”“我发给您了”却不调用；工具没有返回成功，就不能说已经做好。"
+                      "工具的结果只给你看：用口语转述要点，不要念代码、路径、链接或 JSON。")
+# Measured 2026-12-25 against Qwen3.6-35B-A3B with five client skills: asked to show the settings window, the model
+# said "好的，我把设置窗口共享给您" without calling the tool in 6 of 12 replays of a real call (and in 7 of 12 after the
+# skill and the tool description were reworded), so a reply that commits to an action gets one silent second chance.
+CLAIM_NUDGE = ("[系统提示] 你刚才说了“{clause}”，但这一轮没有调用任何工具，所以对方那边什么都没有发生。"
+               "如果确实应该这样做，现在就调用对应的工具；如果不该做，就不要调用任何工具。这一步不要说话。")
+_CLAUSE_END_RE = re.compile(r"(?<=[。！？!?；;\n])")
+_CLAIM_ZH_RE = re.compile(
+    r"(?:(?:我|这就|马上|现在|立刻|先|正在|来)[^，,。]{0,16}?(?:共享|分享|打开|切到|展示|发给|发送|发到|预约|约好)"
+    r"|(?:已经|已)[^，,。]{0,24}?(?:共享|分享|打开|发给|发送|发到|发了|预约|约好)"
+    r"|请看(?:一下)?屏幕|(?:现在|目前)(?:显示|看到)的是)")
+_CLAIM_EN_RE = re.compile(
+    r"\b(?:i'll|i will|i'm|i am|let me|i've|i have)\b[^.?!]{0,40}?\b(?:shar|open|send|sent|show|book|schedul)",
+    re.IGNORECASE)
+# An offer or a question ("我可以把设置窗口共享给您吗？") commits to nothing.
+_OFFER_RE = re.compile(
+    r"可以|可不可以|能不能|能否|要不要|需不需要|需要我|是否|想不想|如果|的话|吗|呢"
+    r"|\b(?:can|could|would|shall|if|do you)\b",
+    re.IGNORECASE)
+
+
+def claimed_action(text: str) -> str | None:
+    """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do."""
+    for clause in _CLAUSE_END_RE.split(text):
+        clause = clause.strip()
+        if not clause or clause[-1] in "？?" or _OFFER_RE.search(clause):
+            continue
+        if _CLAIM_ZH_RE.search(clause) or _CLAIM_EN_RE.search(clause):
+            return clause[:80]
+    return None
 
 # Measured against Qwen3.6-35B-A3B (2026-12-24/25, see docs/benchmarks/container-stack.md): a looser note hung up on
 # 3 of 6 ordinary questions, and the model still calls end_call for some (hence the goodbye check below). Without
@@ -283,6 +313,17 @@ class ClientActionExecutor:
         self.fallback = fallback
         self.user_text = user_text
         self.closing = closing
+
+    def missed_action(self, spoken: str) -> str | None:
+        """A turn that called no tool but says it is sharing, sending, booking...: remind the model to act."""
+        if not (self.session.client_tools or can_share(self.session)):
+            return None
+        clause = claimed_action(spoken)
+        if clause is None:
+            return None
+        self.metrics.inc("claimed_actions_total")
+        log.info("reply claims an action without a tool call", extra={"session_id": self.session.id, "clause": clause})
+        return CLAIM_NUDGE.format(clause=clause)
 
     def preamble(self, call: ToolCall) -> str | None:
         if call.name in TOOL_ACTIONS:

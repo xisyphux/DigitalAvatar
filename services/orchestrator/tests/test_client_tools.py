@@ -139,3 +139,53 @@ def test_a_chinese_preamble_is_skipped_for_an_english_caller(app_factory: Callab
         recv(ws, "session.welcome")
         assert chat(client, s["session_id"], "note please send me the number") == "已经发好了。"
         assert chat(client, s["session_id"], "note 电话号码") == "好的，我发给您。已经发好了。"
+
+
+SHOW = {"name": "show_settings_page", "description": "Show a settings page", "timeout_ms": 3000,
+        "parameters": {"type": "object", "properties": {"section": {"type": "string"}}, "required": ["section"]}}
+
+
+class ClaimLLM(ToolLLM):
+    """Like Qwen3.6 now and then: says it is sharing the settings window without calling the tool."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reminders: list[str] = []
+
+    async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+        last = messages[-1]
+        text = str(last.get("content", ""))
+        if last.get("role") == "tool":
+            yield "这是常规页。"
+        elif text.startswith("[系统提示]"):
+            self.reminders.append(text)
+            yield "好的，我现在调用工具。"  # must not be spoken
+            yield ToolCall("call_s", "show_settings_page", '{"section": "general"}')
+        elif "可以吗" in text:
+            yield "我可以把设置窗口共享给您，需要吗？"
+        else:
+            yield "好的，我把设置窗口共享给您。"
+            yield "请问您想先看哪一部分？"
+
+
+def test_a_reply_that_claims_an_action_gets_one_silent_chance_to_act(app_factory: Callable[..., TestClient]) -> None:
+    llm = ClaimLLM()
+    client = app_factory(llm=llm)
+    s = create_call_session(client, client_tools=[SHOW])
+    f = EventFactory(s["session_id"])
+    replies: list[str] = []
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        ws.send_json(hello(f, ["action.end_call"]))
+        recv(ws, "session.welcome")
+        asking = threading.Thread(target=lambda: replies.append(chat(client, s["session_id"], "给我看看你的设置")))
+        asking.start()
+        call = recv(ws, "client.tool_call")
+        assert (call["name"], call["arguments"]) == ("show_settings_page", {"section": "general"})
+        ws.send_json(f.make("client.tool_result", {"call_id": call["call_id"], "ok": True, "content": "常规页"}))
+        asking.join(10)
+        # An offer is not a claim: no reminder.
+        assert chat(client, s["session_id"], "可以吗") == "我可以把设置窗口共享给您，需要吗？"
+    assert replies == ["好的，我把设置窗口共享给您。请问您想先看哪一部分？这是常规页。"]
+    assert len(llm.reminders) == 1 and "我把设置窗口共享给您" in llm.reminders[0]
+    assert "claimed_actions_total 1" in client.get("/metrics").text

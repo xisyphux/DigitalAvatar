@@ -23,11 +23,24 @@ class ToolExecutor(Protocol):
         ...
 
 
+class ActionChecker(Protocol):
+    def missed_action(self, spoken: str) -> str | None:
+        """For a turn that called no tool: a note asking the model to act if ``spoken`` says it is doing something
+        (\"我把窗口共享给您\"), else None."""
+        ...
+
+
 async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]], tools: Sequence[dict[str, Any]],
                         executor: ToolExecutor, *, max_tokens: int, max_steps: int) -> AsyncIterator[str]:
-    """Yield the text to speak. After ``max_steps`` tool rounds the model must answer without tools."""
+    """Yield the text to speak. After ``max_steps`` tool rounds the model must answer without tools.
+
+    A turn that says it is doing something but calls no tool gets one silent extra round (``executor.missed_action``):
+    the model is told nothing happened and may call the tool now; whatever it says in that round is dropped.
+    """
     history = list(messages)
     last_char = ""
+    spoken: list[str] = []
+    acted = repairing = False
     for step in range(max_steps + 1):
         final = step == max_steps
         text: list[str] = []
@@ -37,15 +50,29 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             if isinstance(item, ToolCall):
                 calls.append(item)
                 continue
-            if not item:
+            if not item or repairing:
                 continue
             if not text and last_char and last_char not in _SENTENCE_END:
                 yield "。"  # keep TTS from gluing text spoken before and after a tool call
             text.append(item)
+            spoken.append(item)
             last_char = item.rstrip()[-1:] or last_char
             yield item
-        if not calls or final:
+        if not calls:
+            check = getattr(executor, "missed_action", None)
+            note = None if final or acted or repairing or check is None else check("".join(spoken))
+            if note is None:
+                if repairing:
+                    log.info("claimed action: the model did not act on the reminder")
+                return
+            history += [{"role": "assistant", "content": "".join(text)}, {"role": "user", "content": note}]
+            repairing = True
+            continue
+        if final:
             return
+        if repairing:
+            log.info("claimed action: the model acted on the reminder", extra={"tools": [c.name for c in calls]})
+        acted, repairing = True, False
         history.append({"role": "assistant", "content": "".join(text),
                         "tool_calls": [call.as_message_entry() for call in calls]})
         for call in calls:
