@@ -407,6 +407,8 @@ def test_failures_questions_and_recent_actions_are_not_held() -> None:
 
     for text in ("抱歉，我没能共享成功。", "请先开启权限，开启后我再把窗口共享给您。", "我把窗口共享给您，可以吗？",
                  "如果您想看，我把窗口共享给您。",
+                 "可以，请您先在 Webex 里共享屏幕。", "您先共享，我就能看到您的屏幕了。",
+                 "您可以直接把文件发给他。", "I'd need you to share your screen.",
                  "I couldn't share the window.", "我查一下。", "没问题，他明天有空。"):
         assert passes(text), text
     for text in ("没问题，我把窗口共享给您。", "找到了，在 config.ts。", "已经发给您了。",

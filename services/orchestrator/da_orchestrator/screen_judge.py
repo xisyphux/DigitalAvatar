@@ -32,6 +32,10 @@ _ABOUT_SCREEN_RE = re.compile(
     re.IGNORECASE)
 
 
+def may_be_about_screen(user_text: str) -> bool:
+    return bool(_ABOUT_SCREEN_RE.search(user_text))
+
+
 async def needs_look(llm: object, user_text: str, last_reply: str = "") -> bool:
     if isinstance(llm, BinaryJudgeLLM):
         try:
@@ -41,4 +45,4 @@ async def needs_look(llm: object, user_text: str, last_reply: str = "") -> bool:
             return probability >= THRESHOLD
         except ProviderError as exc:
             log.warning("screen judge failed: %s", exc)
-    return bool(_ABOUT_SCREEN_RE.search(user_text))
+    return may_be_about_screen(user_text)

@@ -106,7 +106,7 @@ _CONDITION_RE = re.compile(r"如果|要是|假如|的话|(?<!稍)后[，,]?(?:�
                            re.IGNORECASE)
 # An offer or a question ("我可以把设置窗口共享给您吗？") commits to nothing.
 _OFFER_RE = re.compile(
-    r"我可以|可以帮|可以把|可以给|可不可以|能不能|能否|要不要|需不需要|需要我|是否|想不想|如果|的话|吗|呢"
+    r"我可以|可以帮|可以把|可以给|可不可以|能不能|能否|要不要|需不需要|需要我|是否|想不想|如果|的话|吗|呢|就能|就可以|才能"
     r"|\b(?:can|could|would|shall|if|do you)\b",
     re.IGNORECASE)
 # "没能共享成功" / "I couldn't share it" is the truth about a failure, not a claim.
@@ -126,7 +126,10 @@ _SEES_RE = re.compile(r"(?:我|画面|屏幕|PPT)[^，,。]{0,6}?看(?:到|见|�
 # What the other party shares is not something the avatar did.
 _CALLER_SHARES_RE = re.compile(r"(?:您|你|对方|来电方)(?:正在|现在|刚才|当前|所|这边|那边)*"
                                r"(?:共享|分享|展示)(?:的|给我)?"
-                               r"|\byou(?:['’]re|\s+are|\s+just)?\s+shar\w+", re.IGNORECASE)
+                               r"|\byou(?:['’]re|\s+are|\s+just|\s+to|\s+can|\s+could)?\s+shar\w+", re.IGNORECASE)
+# "请您先在 Webex 里共享屏幕" asks the caller to act.
+_REQUEST_RE = re.compile(r"(?:(?:请|麻烦)(?:您|你|对方|先|在|把|重新|共享)|(?:您|你)(?:可以|能|需要|得|先|直接)(?!看))"
+                         r"(?!.*我)")
 
 
 # What a claim is about, words in the names of the tools that do it (server and client tools alike), and whether the
@@ -192,7 +195,8 @@ def _claim_part(sentence: str) -> str | None:
         part = part.strip()
         if _CONDITION_RE.search(part):
             return None
-        if not part or part[-1] in "？?" or _OFFER_RE.search(part) or _DENIAL_RE.search(part):
+        if (not part or part[-1] in "？?" or _OFFER_RE.search(part) or _DENIAL_RE.search(part)
+                or _REQUEST_RE.search(part)):
             continue
         own = _CALLER_SHARES_RE.sub("", part)
         if _SEES_RE.search(part) or _CLAIM_ZH_RE.search(own) or _CLAIM_EN_RE.search(own):
@@ -295,6 +299,11 @@ def can_view(session: Session | None) -> bool:
     asked the avatar anything."""
     return (session is not None and session.consent.shared_screen and session.meeting is None
             and session.supports(m.SHARED_SCREEN_CAPABILITY))
+
+
+def is_display_tool(name: str) -> bool:
+    """Puts something of the avatar's own on the caller's screen."""
+    return name.startswith(("show_", "share_"))
 
 
 def share_tool(targets: list[m.ShareTarget]) -> dict[str, Any]:
@@ -523,7 +532,8 @@ class ClientActionExecutor:
     def quiet_after(self, call: ToolCall, result: str) -> bool:
         """Whether a successful call's result tells the caller nothing new (it showed a page, started or stopped a
         share): after a turn that already spoke, the model is not asked for more words."""
-        return (call.name in QUIET_TOOLS or call.name.startswith(("show_", "share_", "stop_"))) and _ok(result)
+        quiet = call.name in QUIET_TOOLS or is_display_tool(call.name) or call.name.startswith("stop_")
+        return quiet and _ok(result)
 
     def missed_action(self, spoken: str, done: Collection[str] = ()) -> Reminder | None:
         """The turn says it is sharing, sending, booking... but no such tool ran (``done``): make the model act."""

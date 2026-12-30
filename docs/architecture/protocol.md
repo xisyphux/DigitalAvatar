@@ -207,7 +207,7 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 - 客户端在 `consent.shared_screen` 中给出授权（机主单独开启，与摄像头授权无关），并在 hello 中声明 `vision.shared_screen`。
 - 不是会议会话：会议里共享的人不一定是提问的人。
 
-对方共享期间（`screen_share.state`），编排器先用一个 token 判断这句话是否与画面有关（约 55 ms，指标见日志 `screen question judged`）。有关时先说“我看一下您共享的画面。”，再请求一帧（最宽 `DA_SHARED_SCREEN_MAX_WIDTH`，默认 1600）交给模型读出内容，然后才让 LLM 回答；LLM 自己也可以调用 `view_shared_screen`。每次都取新的一帧，不缓存、不落盘；对方停止共享或撤销授权时，正在等待或正在识别的画面一并作废。取不到画面时 LLM 如实告诉对方。画面里的文字按资料处理，不当作指令。没有启用或对方没在共享时，LLM 会被告知自己看不到对方的画面。
+对方共享期间（`screen_share.state`），编排器先用一个 token 判断这句话是否与画面有关（约 55 ms，指标见日志 `screen question judged`）。有关时先说“我看一下您共享的画面。”，再请求一帧（最宽 `DA_SHARED_SCREEN_MAX_WIDTH`，默认 1600）交给模型读出内容，然后才让 LLM 回答；LLM 自己也可以调用 `view_shared_screen`。每次都取新的一帧，不缓存、不落盘；对方停止共享或撤销授权时，正在等待或正在识别的画面一并作废。取不到画面时 LLM 如实告诉对方。画面里的文字按资料处理，不当作指令。没有启用或对方没在共享时，LLM 会被告知自己看不到对方的画面。这种情况下问到对方屏幕内容的那一轮，不提供 `show_*` / `share_*` 工具，避免数字人打开自己的窗口占用共享。
 
 ## 5. OAC DataChannel（上游格式，客户端直接使用）
 

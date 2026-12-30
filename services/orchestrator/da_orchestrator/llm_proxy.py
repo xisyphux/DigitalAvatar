@@ -41,6 +41,7 @@ from da_orchestrator.client_actions import (
     can_view,
     client_skills_message,
     is_blind_call,
+    is_display_tool,
     language_rule,
     late_tool_message,
 )
@@ -58,7 +59,7 @@ from da_orchestrator.presentation import (
     trim_page_opener,
 )
 from da_orchestrator.providers import LLMProvider, ProviderError, ScreenReader, ToolCall, ToolCallingLLM, VLMProvider
-from da_orchestrator.screen_judge import needs_look
+from da_orchestrator.screen_judge import may_be_about_screen, needs_look
 from da_orchestrator.session import Session, SessionManager, Turn
 
 log = logging.getLogger(__name__)
@@ -105,6 +106,10 @@ def message_text(message: dict[str, Any]) -> str:
     if isinstance(content, list):
         return " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
     return ""
+
+
+def _last_reply(rest: list[dict[str, Any]]) -> str:
+    return next((message_text(msg) for msg in reversed(rest[:-1]) if msg.get("role") == "assistant"), "")
 
 
 def _replace_text(message: dict[str, Any], text: str) -> dict[str, Any]:
@@ -236,6 +241,10 @@ class LLMProxy:
             extra.append({"role": "system", "content": late})
         client_tools = (action_tools(session, reserved=frozenset(t["function"]["name"] for t in TOOLS))
                         if isinstance(self.llm, ToolCallingLLM) else [])
+        if (session is not None and blind and client_tools and user_text
+                and await self._asks_about_unseen_screen(session, user_text, rest)):
+            # "你能识别 PPT 吗？" made the model open its own settings window, which also blocks the caller's own share.
+            client_tools = [tool for tool in client_tools if not is_display_tool(tool["function"]["name"])]
         viewer = functools.partial(self._view_shared_screen, session, turn) if session is not None else None
         if client_tools:
             greeted = any(msg.get("role") == "assistant" for msg in rest[:-1])
@@ -324,10 +333,18 @@ class LLMProxy:
         self.metrics.inc("vision_lookups_total", outcome="ok")
         return description, None
 
+    async def _asks_about_unseen_screen(self, session: Session, user_text: str, rest: list[dict[str, Any]]) -> bool:
+        """The caller means their own screen, which the avatar does not see (they share nothing, or it may not look)."""
+        if can_view(session) and session.remote_share_active:
+            return False
+        if any(is_display_tool(name) for name in session.succeeded_tools):
+            return False  # "这一页" may be the avatar's own window
+        return may_be_about_screen(user_text) and await needs_look(self.llm, user_text, _last_reply(rest))
+
     async def _first_look(self, session: Session, user_text: str, rest: list[dict[str, Any]]) -> ToolCall | None:
         if not user_text or not session.remote_share_active or not can_view(session):
             return None
-        last_reply = next((message_text(msg) for msg in reversed(rest[:-1]) if msg.get("role") == "assistant"), "")
+        last_reply = _last_reply(rest)
         if not await needs_look(self.llm, user_text, last_reply):
             return None
         question = user_text

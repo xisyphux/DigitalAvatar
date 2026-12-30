@@ -234,6 +234,28 @@ def test_the_avatar_looks_before_it_answers_a_question_about_the_screen(
         assert len(vlm.asked) == 1 and len(llm.judged) == 2
 
 
+def test_a_question_about_an_unseen_screen_does_not_open_the_avatars_own_window(
+        app_factory: Callable[..., TestClient]) -> None:
+    class Judge(LookingLLM):
+        async def binary_probability(self, system: str, user: str, *, timeout_s: float) -> float:
+            return 0.1 if "你的" in user else 0.9
+
+    llm = Judge()
+    client = app_factory(llm=llm, vlm=Reader())
+    show = {"name": "show_settings_page", "description": "Show it", "timeout_ms": 3000,
+            "parameters": {"type": "object", "properties": {}}}
+    s = start(client, client_tools=[show])
+    session = client.app.state.manager.get(s["session_id"])  # type: ignore[attr-defined]
+    f = EventFactory(s["session_id"])
+    with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+        greet(ws, f)
+        for text in ("你能识别PPT内容吗？", "把你的设置页面共享给我看看", "今天星期几？"):
+            chat(client, s["session_id"], text)
+        session.succeeded_tools["show_settings_page"] = 0.0
+        chat(client, s["session_id"], "这一页讲什么？")
+    assert ["show_settings_page" in names for names in llm.offered] == [False, True, True, True]
+
+
 async def test_the_screen_goes_to_the_chat_llm_without_thinking() -> None:
     sent: list[dict[str, Any]] = []
 
