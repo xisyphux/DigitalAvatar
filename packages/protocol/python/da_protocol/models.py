@@ -19,7 +19,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-SCHEMA_VERSION = "1.12"
+SCHEMA_VERSION = "1.13"
 AVATAR_TEXT_STREAM_KEY_PATTERN = r"^[A-Za-z0-9_-]{1,96}:stream_[0-9]+_[0-9]+$"
 SCHEMA_MAJOR = 1
 _SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
@@ -51,6 +51,8 @@ MAX_MEETING_ADDRESS_NAMES = 8
 # Since 1.9: a client that can carry out ``client.action_request`` for an action announces it in
 # ``session.hello.capabilities`` as this prefix plus the action name, e.g. ``action.end_call``.
 ACTION_CAPABILITY_PREFIX = "action."
+# Since 1.13: a client that can send a frame of the screen the other party shares with it announces this.
+SHARED_SCREEN_CAPABILITY = "vision.shared_screen"
 
 Identifier = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
 # Preset avatar motion id, e.g. ``raise_hand`` (the avatar engine publishes the available set per session).
@@ -187,6 +189,14 @@ class SlideImages(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class FrameSource(StrEnum):
+    """Since 1.13: what a vision frame shows."""
+
+    CAMERA = "camera"
+    # What the other party of the call shares on screen (a PPT, a window).
+    SHARED_SCREEN = "shared_screen"
+
+
 class ClientAction(StrEnum):
     """Since 1.9: things the LLM may ask the client to do (only if the client announced the capability)."""
 
@@ -249,6 +259,9 @@ class PingPayload(_Model):
 class ConsentPayload(_Model):
     camera_upload: bool = Field(description="User allows sampled camera frames to be uploaded for VLM.")
     microphone: bool = True
+    shared_screen: bool = Field(
+        default=False, description="Since 1.13: the avatar's owner allows it to look at what the other party shares, "
+                                   "one frame per question.")
 
 
 class GesturePayload(_Model):
@@ -278,6 +291,11 @@ class FramePayload(_Model):
     height: Annotated[int, Field(ge=16, le=1920)]
     captured_at_ms: EpochMs
     data_b64: Annotated[str, Field(min_length=4, max_length=MAX_FRAME_BASE64_CHARS)]
+    source: FrameSource = Field(default=FrameSource.CAMERA, description="Since 1.13; echo of the request's source.")
+
+
+class ScreenSharePayload(_Model):
+    active: bool = Field(description="Whether the other party is sharing its screen right now.")
 
 
 class InterruptPayload(_Model):
@@ -390,6 +408,7 @@ class SessionLimits(_Model):
 class ConsentState(_Model):
     camera_upload: bool
     microphone: bool
+    shared_screen: bool = Field(default=False, description="Since 1.13; false if the server cannot use it.")
     updated_at_ms: EpochMs
 
 
@@ -414,6 +433,8 @@ class FrameRequestPayload(_Model):
     max_width: Annotated[int, Field(ge=64, le=1920)]
     jpeg_quality: Annotated[float, Field(gt=0.0, le=1.0)]
     timeout_ms: Annotated[int, Field(ge=100, le=10_000)]
+    source: FrameSource = Field(
+        default=FrameSource.CAMERA, description="Since 1.13; shared_screen only for clients with that capability.")
 
 
 class TriggerPayload(_Model):
@@ -571,6 +592,13 @@ class PerceptionPresence(EventBase):
 class VisionFrame(EventBase):
     type: Literal["vision.frame"] = "vision.frame"
     payload: FramePayload
+
+
+class ScreenShareState(EventBase):
+    """Since 1.13: the other party started or stopped sharing its screen."""
+
+    type: Literal["screen_share.state"] = "screen_share.state"
+    payload: ScreenSharePayload
 
 
 class ControlInterrupt(EventBase):
@@ -759,6 +787,7 @@ ClientEvent = Annotated[
     | PerceptionPose
     | PerceptionPresence
     | VisionFrame
+    | ScreenShareState
     | ControlInterrupt
     | AvatarMotion
     | SkillSync
@@ -806,6 +835,7 @@ CLIENT_EVENT_TYPES: frozenset[str] = frozenset(
         PerceptionPose,
         PerceptionPresence,
         VisionFrame,
+        ScreenShareState,
         ControlInterrupt,
         AvatarMotion,
         SkillSync,

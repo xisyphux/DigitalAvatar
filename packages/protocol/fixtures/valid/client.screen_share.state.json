@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.13",
+  "type": "screen_share.state",
+  "event_id": "cli-share-12",
+  "session_id": "sess-example",
+  "seq": 12,
+  "timestamp_ms": 1730000000800,
+  "source": "desktop-client",
+  "payload": {
+    "active": true
+  }
+}

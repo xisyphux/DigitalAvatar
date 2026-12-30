@@ -412,5 +412,8 @@ def test_failures_questions_and_recent_actions_are_not_held() -> None:
     for text in ("没问题，我把窗口共享给您。", "找到了，在 config.ts。", "已经发给您了。",
                  "Done, I've sent it to you."):
         assert not passes(text), text
+    assert not passes("我看到您共享的PPT了，这页讲销售。")
+    assert passes("我看到您共享的PPT了，这页讲销售。", "view_shared_screen")
+    assert passes("您共享的这一页讲的是销售。") and passes("What you're sharing is a sales chart.")
     assert passes("已经发给您了。", earlier=("send_message",))  # "你发了吗？" a turn later
     assert not passes("我现在发给您。", earlier=("send_message",))

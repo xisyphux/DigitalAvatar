@@ -10,9 +10,10 @@ from da_orchestrator.providers.llm import (
     ToolCall,
     ToolCallingLLM,
 )
-from da_orchestrator.providers.vlm import MockVLM, OpenAICompatibleVLM, VLMProvider
+from da_orchestrator.providers.vlm import LlmVLM, MockVLM, OpenAICompatibleVLM, ScreenReader, VLMProvider
 
-__all__ = ["LLMProvider", "ProviderError", "ToolCall", "ToolCallingLLM", "VLMProvider", "build_llm", "build_vlm"]
+__all__ = ["LLMProvider", "ProviderError", "ScreenReader", "ToolCall", "ToolCallingLLM", "VLMProvider", "build_llm",
+           "build_vlm"]
 
 
 def build_codex(settings: Settings) -> CodexAppServerLLM:
@@ -43,6 +44,9 @@ def build_vlm(settings: Settings, llm: LLMProvider | None = None) -> VLMProvider
             settings.vlm_base_url, settings.vlm_api_key.get_secret_value(), settings.vlm_model,
             settings.vlm_timeout_s,
         )
+    if settings.vlm_provider == "llm":
+        return LlmVLM(settings.llm_base_url, settings.llm_api_key.get_secret_value(), settings.llm_model,
+                      settings.vlm_timeout_s)
     if settings.vlm_provider == "codex":
         # Share one `codex app-server` process with the Codex LLM when both are selected.
         if isinstance(llm, CodexAppServerLLM):

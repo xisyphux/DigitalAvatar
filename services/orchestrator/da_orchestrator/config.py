@@ -73,12 +73,19 @@ class Settings(BaseSettings):
     mock_llm_chunk_delay_ms: int = 30
 
     # --- VLM
-    vlm_provider: Literal["mock", "openai", "codex"] = "mock"
+    vlm_provider: Literal["mock", "openai", "codex", "llm"] = Field(
+        default="mock", description="llm: the chat LLM's own endpoint and model (it must accept images). Only then may "
+                                    "the avatar look at what a caller shares: those frames go nowhere the conversation "
+                                    "itself does not already go.")
     vlm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     vlm_api_key: SecretStr = SecretStr("")
     vlm_model: str = "qwen-vl-plus"
     vlm_timeout_s: float = 8.0
     vision_frame_timeout_ms: int = 1500
+    # What a caller shares (slides, windows): small print is lost at the camera's 640 px.
+    shared_screen_max_width: int = Field(default=1600, ge=640, le=1920)
+    shared_screen_jpeg_quality: float = Field(default=0.8, gt=0, le=1)
+    shared_screen_timeout_ms: int = Field(default=2500, ge=100, le=10_000)
 
     # --- skills / PPT presenter (needs an LLM provider with tool calling: openai or mock)
     presentation_enabled: bool = True
@@ -137,6 +144,10 @@ class Settings(BaseSettings):
             return [item.strip() for item in stripped.split(",") if item.strip()]
         return value
 
+    @property
+    def shared_screen_enabled(self) -> bool:
+        return self.vlm_provider == "llm"
+
     def validate_secrets(self) -> None:
         problems = []
         if len(self.jwt_secret.get_secret_value()) < 32:
@@ -149,5 +160,7 @@ class Settings(BaseSettings):
             problems.append("DA_LLM_API_KEY is required when DA_LLM_PROVIDER=openai")
         if self.vlm_provider == "openai" and not self.vlm_api_key.get_secret_value():
             problems.append("DA_VLM_API_KEY is required when DA_VLM_PROVIDER=openai")
+        if self.vlm_provider == "llm" and self.llm_provider != "openai":
+            problems.append("DA_VLM_PROVIDER=llm needs DA_LLM_PROVIDER=openai")
         if problems:
             raise ValueError("; ".join(problems))

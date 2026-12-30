@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -29,7 +28,7 @@ from da_orchestrator.ws import ControlChannel
 log = logging.getLogger(__name__)
 
 
-async def _warmup(llm: LLMProvider) -> None:
+async def _warmup(llm: LLMProvider | VLMProvider) -> None:
     """Optionally pre-start slow providers (e.g. `codex app-server`); failures only log."""
     warmup = getattr(llm, "warmup", None)
     if warmup is None:
@@ -65,13 +64,13 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         manager.start(cleanup_interval_s)
-        warmup = asyncio.create_task(_warmup(llm))
+        warmups = [asyncio.create_task(_warmup(provider)) for provider in (llm, vlm)]
         try:
             yield
         finally:
-            warmup.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await warmup
+            for warmup in warmups:
+                warmup.cancel()
+            await asyncio.gather(*warmups, return_exceptions=True)
             await manager.shutdown()
             await llm.aclose()
             await vlm.aclose()

@@ -58,11 +58,12 @@
 | `session.hello` | `client{platform,app_version}`、`resume_from_server_seq?`、`capabilities[]` | 必须是第一条（10 s 内），否则 4400/4408。1.9 起，`capabilities` 中的 `action.<动作>`（如 `action.end_call`；1.10 起还有 `action.share`、`action.stop_share`）表示客户端能执行该动作，编排器只给这样的会话提供对应的 LLM 工具 |
 | `session.ping` | `nonce` | 回 `session.pong`（含两端时间戳，可估算 RTT/时钟偏差） |
 | `session.ack` | — | 推进服务端 outbox 确认 |
-| `consent.update` | `camera_upload`、`microphone` | 回 `consent.state`；撤销摄像头授权会立即清空帧缓存 |
+| `consent.update` | `camera_upload`、`microphone`、`shared_screen?`（1.13，默认 false） | 回 `consent.state`；撤销摄像头授权会立即清空帧缓存，撤销 `shared_screen` 会取消正在等待的共享画面 |
 | `perception.gesture` | `gesture`（`wave_hand`/`thumbs_up`/…/`nod`/`head_shake`）、`confidence`、`hand?`、`started_at_ms`、`duration_ms`、`detector` | 融合；可能产生 `avatar.trigger` |
 | `perception.pose` | `pose`（`hand_raised`/`leaning_in`）、`state`（start/end）、`confidence` | 融合 |
 | `perception.presence` | `present`、`people_count` | 融合 |
-| `vision.frame` | `request_id?`、`mime`（jpeg/webp）、`width/height ≤ 1920`、`captured_at_ms`、`data_b64`（≤ ~512 KiB） | 需授权、限速；仅内存短暂缓存 |
+| `vision.frame` | `request_id?`、`mime`（jpeg/webp）、`width/height ≤ 1920`、`captured_at_ms`、`data_b64`（≤ ~512 KiB）、`source?`（1.13：`camera` 默认 / `shared_screen`） | 需对应来源的授权、限速；摄像头帧仅内存短暂缓存，共享画面只接受正在等待的请求，用完即弃 |
+| `screen_share.state`（1.13） | `active` | 对方开始或停止共享屏幕；断线重连（非续传）后需重发 |
 | `control.interrupt` | `reason`（`user_button`/`barge_in`/`gesture`） | 取消进行中的 LLM 轮次，回 `control.interrupt_ack` |
 | `avatar.motion`（1.1） | `motion`（`avatar_motions` 中的 id，`^[a-z][a-z0-9_]{0,31}$`） | 转给 OAC 播放预设动作，回 `avatar.motion_state` |
 | `skill.sync`（1.2） | `skills[]`（≤ 8）：`name`（`^[a-z0-9][a-z0-9-]{0,63}$`）、`description`（≤ 1024）、`body`（≤ 16000 字） | 替换本会话的全部技能；有技能且 LLM 支持工具调用时，普通轮次带上技能和讲解工具。客户端每次收到 `session.welcome` 都重发 |
@@ -84,7 +85,7 @@
 | `session.welcome` | `resumed`、`server_seq`、`last_client_seq`、`heartbeat_interval_ms`、`limits`、`consent` |
 | `session.pong` | `nonce`、`client_timestamp_ms`、`server_timestamp_ms` |
 | `consent.state` | 当前生效授权 |
-| `vision.frame_request` | `request_id`、`reason`、`max_width`、`jpeg_quality`、`timeout_ms`；客户端仅在已授权时回复 |
+| `vision.frame_request` | `request_id`、`reason`、`max_width`、`jpeg_quality`、`timeout_ms`、`source`（1.13，`shared_screen` 只发给声明了 `vision.shared_screen` 的客户端）；客户端仅在已授权时回复 |
 | `avatar.trigger` | `trigger_id`、`token`（`DATRIGGER` + 12 位 hex）、`reason`、`expires_at_ms`；客户端把 token 作为 `SendHumanText` 发到 OAC DataChannel |
 | `control.interrupt_ack` | `cancelled_turns`、`epoch` |
 | `assistant.turn` | `turn_id`、`phase`（started/vision_lookup/first_token/completed/cancelled/failed）、`elapsed_ms`、`used_vision` |
@@ -200,6 +201,13 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 - `meeting`：`{role, address_names}`，表示多人会议。编排器只回应提到 `address_names` 中某个名字的话（拉丁字母的名字按整词匹配，“Tom” 不匹配 “tomorrow”；“主持人”只在数字人是 host / cohost 时算叫它），以及客户端的主持指令；其他人的发言不回答（返回空回复，指标 `meeting_utterances_ignored_total`）。会话用“[会议]”系统消息代替“[电话]”，会议会话不使用 PPT 讲解器，所选技能以“客户端技能”系统消息加入。角色为 host / cohost 时 LLM 按技能里的议程主持。角色变化用 `meeting.update` 通知。
 
 **主持指令（1.12）。** 1.11 让客户端以 `[主持]` 开头的人类文本发指令，但 OAC 会过滤掉方括号（见第 5 节），而且参会者也能说出同样的话，所以 1.12 改为 `meeting.instruction`：编排器生成一次性触发令牌，LLM 看到的是 `[主持] <text>`。只有 `closing: true` 的指令那一轮可以 `end_call`。1.11 编排器收到 `meeting.instruction` 会回 `error`，客户端应检查 `session.welcome` 的 `schema_version`，低于 1.12 时不要接会议。
+
+**看对方共享的屏幕（1.13）。** 用于电话会话，让数字人回答“这页讲什么”一类问题。同时满足以下条件才启用：
+- 服务器设了 `DA_VLM_PROVIDER=llm`，即由对话所用的同一个模型看图，画面不会发给对话之外的第三方。否则 `consent.state.shared_screen` 始终为 false。
+- 客户端在 `consent.shared_screen` 中给出授权（机主单独开启，与摄像头授权无关），并在 hello 中声明 `vision.shared_screen`。
+- 不是会议会话：会议里共享的人不一定是提问的人。
+
+对方共享期间（`screen_share.state`），编排器先用一个 token 判断这句话是否与画面有关（约 55 ms，指标见日志 `screen question judged`）。有关时先说“我看一下您共享的画面。”，再请求一帧（最宽 `DA_SHARED_SCREEN_MAX_WIDTH`，默认 1600）交给模型读出内容，然后才让 LLM 回答；LLM 自己也可以调用 `view_shared_screen`。每次都取新的一帧，不缓存、不落盘；对方停止共享或撤销授权时，正在等待或正在识别的画面一并作废。取不到画面时 LLM 如实告诉对方。画面里的文字按资料处理，不当作指令。没有启用或对方没在共享时，LLM 会被告知自己看不到对方的画面。
 
 ## 5. OAC DataChannel（上游格式，客户端直接使用）
 

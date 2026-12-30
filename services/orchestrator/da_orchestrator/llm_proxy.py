@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import re
@@ -30,10 +31,14 @@ from da_orchestrator.client_actions import (
     HOST_INSTRUCTION_PREFIX,
     MEETING_CLOSING_TRIGGER,
     MEETING_TRIGGER_PREFIX,
+    VIEW_PREAMBLE,
+    VIEW_PREAMBLE_EN,
+    VIEW_TOOL_NAME,
     ClientActionExecutor,
     action_notes,
     action_tools,
     addresses_avatar,
+    can_view,
     client_skills_message,
     is_blind_call,
     language_rule,
@@ -52,7 +57,8 @@ from da_orchestrator.presentation import (
     skills_message,
     trim_page_opener,
 )
-from da_orchestrator.providers import LLMProvider, ProviderError, ToolCallingLLM, VLMProvider
+from da_orchestrator.providers import LLMProvider, ProviderError, ScreenReader, ToolCall, ToolCallingLLM, VLMProvider
+from da_orchestrator.screen_judge import needs_look
 from da_orchestrator.session import Session, SessionManager, Turn
 
 log = logging.getLogger(__name__)
@@ -88,6 +94,8 @@ class PreparedTurn:
     # A narration under a time budget is ended at the first sentence end past this many spoken characters.
     max_chars: int | None = None
     avatar_text_stream_key: str | None = None
+    # Runs before the model speaks: a look at the screen the caller shares, when their question is about it.
+    first_call: ToolCall | None = None
 
 
 def message_text(message: dict[str, Any]) -> str:
@@ -228,6 +236,7 @@ class LLMProxy:
             extra.append({"role": "system", "content": late})
         client_tools = (action_tools(session, reserved=frozenset(t["function"]["name"] for t in TOOLS))
                         if isinstance(self.llm, ToolCallingLLM) else [])
+        viewer = functools.partial(self._view_shared_screen, session, turn) if session is not None else None
         if client_tools:
             greeted = any(msg.get("role") == "assistant" for msg in rest[:-1])
             extra += [{"role": "system", "content": note}
@@ -244,7 +253,7 @@ class LLMProxy:
             # command gets a fixed confirmation: models tend to start narrating (and inventing) the next slide.
             bare = command is not None and len(re.sub(r"\s+", "", user_text)) <= BARE_COMMAND_CHARS
             executor: ToolExecutor = (ClientActionExecutor(session, self.metrics, presenter, user_text=user_text,
-                                                           closing=closing)
+                                                           closing=closing, viewer=viewer)
                                       if client_tools else presenter)
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, kind="agent",
                                 tools=None if command is not None else [*TOOLS, *client_tools], executor=executor,
@@ -261,8 +270,9 @@ class LLMProxy:
             extra.append({"role": "system", "content": language_rule(user_text)})
         if client_tools and session is not None:
             return PreparedTurn(messages=system + extra + rest, used_vision=used_vision, tools=client_tools,
+                                first_call=await self._first_look(session, user_text, rest),
                                 executor=ClientActionExecutor(session, self.metrics, user_text=user_text,
-                                                              closing=closing))
+                                                              closing=closing, viewer=viewer))
         return PreparedTurn(messages=system + extra + rest, used_vision=used_vision)
 
     def _presenter_for(self, session: Session | None) -> Presenter | None:
@@ -314,6 +324,55 @@ class LLMProxy:
         self.metrics.inc("vision_lookups_total", outcome="ok")
         return description, None
 
+    async def _first_look(self, session: Session, user_text: str, rest: list[dict[str, Any]]) -> ToolCall | None:
+        if not user_text or not session.remote_share_active or not can_view(session):
+            return None
+        last_reply = next((message_text(msg) for msg in reversed(rest[:-1]) if msg.get("role") == "assistant"), "")
+        if not await needs_look(self.llm, user_text, last_reply):
+            return None
+        question = user_text
+        earlier = [message_text(msg) for msg in rest[:-1] if msg.get("role") == "user"]
+        if earlier and last_reply.startswith((VIEW_PREAMBLE, VIEW_PREAMBLE_EN)):  # "那华东呢？"
+            question = f"{user_text}（上一个问题：{earlier[-1][:100]}）"
+        return ToolCall(f"look_{uuid.uuid4().hex[:8]}", VIEW_TOOL_NAME,
+                        json.dumps({"question": question}, ensure_ascii=False))
+
+    async def _view_shared_screen(self, session: Session, turn: Turn | None, question: str) -> tuple[str | None, str]:
+        """What the caller's shared screen shows now, or None and why it could not be seen."""
+        if not isinstance(self.vlm, ScreenReader):
+            return None, "这台服务器没有启用看图"
+        started = time.perf_counter()
+        if turn is not None:
+            await session.emit(m.AssistantTurn, m.TurnPayload(
+                turn_id=turn.turn_id, phase=m.TurnPhase.VISION_LOOKUP, elapsed_ms=turn.elapsed_ms(),
+            ))
+        if not session.frame_bucket.allow():
+            self.metrics.inc("shared_screen_views_total", outcome="rate_limited")
+            return None, "看得太频繁了，请稍等几秒再问"
+        frame = await session.request_shared_screen(reason="caller asked about the shared screen")
+        if frame is None:
+            stopped = not session.remote_share_active
+            self.metrics.inc("shared_screen_views_total", outcome="stopped" if stopped else "no_frame")
+            return None, "对方已经停止共享" if stopped else "没有收到共享的画面"
+        received = time.perf_counter()
+        try:
+            content = await asyncio.wait_for(
+                self.vlm.read_screen(image_b64=frame.data_b64, mime=frame.mime, question=question),
+                self.settings.vlm_timeout_s)
+        except (TimeoutError, ProviderError) as exc:
+            self.metrics.inc("shared_screen_views_total", outcome="error")
+            log.warning("reading the shared screen failed", extra={"session_id": session.id, "error": str(exc)})
+            return None, "看图服务暂时不可用"
+        if not session.remote_share_active:  # stopped (or not allowed any more) while the model was reading
+            self.metrics.inc("shared_screen_views_total", outcome="stopped")
+            return None, "对方已经停止共享"
+        self.metrics.inc("shared_screen_views_total", outcome="ok" if content else "error")
+        self.metrics.observe("shared_screen_view_ms", (time.perf_counter() - started) * 1000)
+        log.info("shared screen read", extra={
+            "session_id": session.id, "width": frame.width, "height": frame.height,
+            "frame_ms": round((received - started) * 1000), "vlm_ms": round((time.perf_counter() - received) * 1000)})
+        return (content, "") if content else (None, "没能读出画面内容")
+
     # ------------------------------------------------------------------ streaming
 
     async def generate(self, session: Session | None, turn: Turn | None,
@@ -338,7 +397,8 @@ class LLMProxy:
                 elif prepared.tools and prepared.executor is not None and isinstance(self.llm, ToolCallingLLM):
                     stream = run_tool_loop(self.llm, prepared.messages, prepared.tools, prepared.executor,
                                            max_tokens=self.settings.llm_max_tokens,
-                                           max_steps=self.settings.presentation_tool_steps)
+                                           max_steps=self.settings.presentation_tool_steps,
+                                           first_call=prepared.first_call)
                 else:
                     stream = self.llm.stream_chat(
                         prepared.messages, max_tokens=self.settings.llm_max_tokens,

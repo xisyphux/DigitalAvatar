@@ -96,6 +96,7 @@ class ControlChannel:
             replay = session.replay_from(resume_from)
         else:
             session.reset_client_sequence()
+            session.set_remote_share(False)  # the client reports a running share again
         session.register_inbound(hello.event_id, hello.seq)
         await session.emit(
             m.SessionWelcome,
@@ -229,7 +230,7 @@ class ControlChannel:
         if applied:
             log.info("consent updated", extra={
                 "session_id": session.id, "camera_upload": event.payload.camera_upload,
-                "microphone": event.payload.microphone,
+                "microphone": event.payload.microphone, "shared_screen": session.consent.shared_screen,
             })
         else:
             self.metrics.inc("consent_stale_ignored_total")
@@ -266,32 +267,40 @@ class ControlChannel:
 
     async def _on_vision_frame(self, session: Session, event: m.VisionFrame) -> None:
         frame = event.payload
-        if not session.consent.camera_upload:
+        shared = frame.source == m.FrameSource.SHARED_SCREEN
+        max_width = self.settings.shared_screen_max_width if shared else self.settings.frame_max_width
+        if not (session.consent.shared_screen if shared else session.consent.camera_upload):
             self.metrics.inc("vision_frames_rejected_total", code=m.ErrorCode.CONSENT_REQUIRED.value)
             await session.emit(m.ErrorEvent, m.ErrorPayload(
-                code=m.ErrorCode.CONSENT_REQUIRED, message="camera upload not permitted",
+                code=m.ErrorCode.CONSENT_REQUIRED, message=f"{frame.source.value} upload not permitted",
                 ref_event_id=event.event_id,
             ))
             return
         approx_bytes = len(frame.data_b64) * 3 // 4
-        if approx_bytes > self.settings.max_frame_bytes or frame.width > self.settings.frame_max_width:
+        if approx_bytes > self.settings.max_frame_bytes or frame.width > max_width:
             self.metrics.inc("vision_frames_rejected_total", code=m.ErrorCode.PAYLOAD_TOO_LARGE.value)
             await session.emit(m.ErrorEvent, m.ErrorPayload(
                 code=m.ErrorCode.PAYLOAD_TOO_LARGE,
-                message=f"frame exceeds {self.settings.max_frame_bytes} bytes or width "
-                        f"{self.settings.frame_max_width}",
+                message=f"frame exceeds {self.settings.max_frame_bytes} bytes or width {max_width}",
                 ref_event_id=event.event_id,
             ))
             return
-        if not session.frame_bucket.allow():
+        if not shared and not session.frame_bucket.allow():  # the shared screen is limited per request instead
             self.metrics.inc("vision_frames_rejected_total", code=m.ErrorCode.RATE_LIMITED.value)
             await session.emit(m.ErrorEvent, m.ErrorPayload(
                 code=m.ErrorCode.RATE_LIMITED, message="frame rate exceeded", retryable=True,
                 ref_event_id=event.event_id,
             ))
             return
-        session.accept_frame(frame)
-        self.metrics.inc("vision_frames_accepted_total")
+        if session.accept_frame(frame):
+            self.metrics.inc("vision_frames_accepted_total")
+        else:
+            self.metrics.inc("vision_frames_rejected_total", code="UNREQUESTED")
+
+    async def _on_screen_share_state(self, session: Session, event: m.ScreenShareState) -> None:
+        session.set_remote_share(event.payload.active)
+        log.info("caller's screen share", extra={"session_id": session.id, "active": event.payload.active,
+                                                 "allowed": session.consent.shared_screen})
 
     async def _on_control_interrupt(self, session: Session, event: m.ControlInterrupt) -> None:
         started = time.perf_counter()

@@ -200,7 +200,7 @@ curl -i -X OPTIONS http://127.0.0.1:8100/v1/sessions/check/avatar/portrait \
 | 变量 | 说明 |
 | --- | --- |
 | `DA_JWT_SECRET` / `DA_CLIENT_ACCESS_TOKENS` / `DA_INTERNAL_LLM_KEY` | 必填；用 `python3 -c "import secrets; print(secrets.token_urlsafe(48))"` 生成 |
-| `DA_LLM_PROVIDER` / `DA_VLM_PROVIDER` | `mock`（默认）、`openai`（任意 OpenAI 兼容端点：DashScope、OpenAI、本地 vLLM）或 `codex`（原型，见第 2 节） |
+| `DA_LLM_PROVIDER` / `DA_VLM_PROVIDER` | `mock`（默认）、`openai`（任意 OpenAI 兼容端点：DashScope、OpenAI、本地 vLLM）或 `codex`（原型，见第 2 节）。`DA_VLM_PROVIDER` 还可以是 `llm`：直接用对话 LLM 看图（须为多模态模型），数字人也只有在这时才能看来电者共享的屏幕 |
 | `DA_LLM_CLOCK_CONTEXT` / `DA_TIMEZONE` | 每轮在实时上下文中告诉 LLM 当前时间（默认按 `Asia/Shanghai`）。不设置时只对 `openai` 提供者开启，Codex 自身已知道日期 |
 | `DA_LLM_BASE_URL` / `DA_LLM_API_KEY` / `DA_LLM_MODEL` | 云 LLM 配置（VLM 同理） |
 | `DA_MAX_SESSIONS` | PoC 每张 GPU 1 个数字人会话 |

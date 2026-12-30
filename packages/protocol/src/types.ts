@@ -139,6 +139,8 @@ export interface ConsentPayload {
   /** User allows sampled camera frames to be uploaded for VLM. */
   camera_upload: boolean;
   microphone?: boolean;
+  /** Since 1.13. The avatar may look at what the other party shares, one frame per question. */
+  shared_screen?: boolean;
 }
 
 export interface GesturePayload {
@@ -162,6 +164,10 @@ export interface PresencePayload {
   people_count: number;
 }
 
+/** Since 1.13. `shared_screen`: what the other party of the call shares on screen. */
+export const FRAME_SOURCES = ["camera", "shared_screen"] as const;
+export type FrameSource = (typeof FRAME_SOURCES)[number];
+
 export type FrameMime = "image/jpeg" | "image/webp";
 
 export interface FramePayload {
@@ -173,6 +179,13 @@ export interface FramePayload {
   captured_at_ms: number;
   /** Raw base64 (no `data:` prefix). */
   data_b64: string;
+  /** Since 1.13. Echo of the request's source. */
+  source?: FrameSource;
+}
+
+/** Since 1.13. Whether the other party is sharing its screen right now. */
+export interface ScreenSharePayload {
+  active: boolean;
 }
 
 export interface InterruptPayload {
@@ -289,6 +302,8 @@ export interface SessionLimits {
 export interface ConsentState {
   camera_upload: boolean;
   microphone: boolean;
+  /** Since 1.13. False if the server cannot use it. */
+  shared_screen?: boolean;
   updated_at_ms: number;
 }
 
@@ -313,6 +328,8 @@ export interface FrameRequestPayload {
   max_width: number;
   jpeg_quality: number;
   timeout_ms: number;
+  /** Since 1.13. `shared_screen` only for clients that announced SHARED_SCREEN_CAPABILITY. */
+  source?: FrameSource;
 }
 
 export interface TriggerPayload {
@@ -446,6 +463,7 @@ export type PerceptionGesture = Event<"perception.gesture", GesturePayload>;
 export type PerceptionPose = Event<"perception.pose", PosePayload>;
 export type PerceptionPresence = Event<"perception.presence", PresencePayload>;
 export type VisionFrame = Event<"vision.frame", FramePayload>;
+export type ScreenShareState = Event<"screen_share.state", ScreenSharePayload>;
 export type ControlInterrupt = Event<"control.interrupt", InterruptPayload>;
 export type AvatarMotion = Event<"avatar.motion", AvatarMotionPayload>;
 export type SkillSync = Event<"skill.sync", SkillSyncPayload>;
@@ -485,6 +503,7 @@ export type ClientEvent =
   | PerceptionPose
   | PerceptionPresence
   | VisionFrame
+  | ScreenShareState
   | ControlInterrupt
   | AvatarMotion
   | SkillSync
@@ -526,6 +545,7 @@ export const CLIENT_EVENT_TYPES = [
   "perception.pose",
   "perception.presence",
   "vision.frame",
+  "screen_share.state",
   "control.interrupt",
   "avatar.motion",
   "skill.sync",

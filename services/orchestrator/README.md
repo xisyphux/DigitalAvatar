@@ -7,6 +7,7 @@ FastAPI 会话与事件编排服务。设计见 [架构概览](../../docs/archit
 | `api.py` | REST：创建/查询/删除会话、WebRTC 信令代理、`/v1/ws` 入口、`/healthz`、`/readyz`、`/metrics` |
 | `ws.py` / `session.py` | 控制 WebSocket：握手、心跳、去重、重连、限流、空闲回收 |
 | `fusion.py` | 手势/触发/授权与视觉帧缓存，生成发给 LLM 的上下文 |
+| `screen_judge.py`、`transcript_judge.py`、`turn_judge.py` | 用 LLM 的一个 token 做判断：来电者的问题是否要看他共享的屏幕、两份识别文字哪份更像原话、一句话是否说完 |
 | `llm_proxy.py` | OAC 调用的 OpenAI 兼容 `/llm/v1`（内部 key 鉴权，可被打断）；有技能时附带讲解工具 |
 | `providers/` | LLM/VLM：`mock`、任意 OpenAI 兼容端点，或原型用的 `codex`（`codex app-server`，见 [ADR-0007](../../docs/decisions/0007-codex-cli-prototype-llm.md)） |
 | `auth.py` / `ratelimit.py` / `logging_setup.py` / `metrics.py` | JWT、限流、脱敏 JSON 日志、计数器 |

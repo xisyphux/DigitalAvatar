@@ -132,13 +132,16 @@ def tool_failed(result: str) -> bool:
 
 
 async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]], tools: Sequence[dict[str, Any]],
-                        executor: ToolExecutor, *, max_tokens: int, max_steps: int) -> AsyncIterator[str]:
+                        executor: ToolExecutor, *, max_tokens: int, max_steps: int,
+                        first_call: ToolCall | None = None) -> AsyncIterator[str]:
     """Yield the text to speak. After ``max_steps`` tool rounds the model must answer without tools.
 
     With an executor that checks claims (``ActionChecker``), a clause that says the avatar did something no tool did is
     held back together with what follows it. It is spoken once a tool of that kind has succeeded. Otherwise the model
     gets one silent extra round in which it must call such a tool, and if that does not help either, the held text is
     dropped and the model answers truthfully.
+
+    ``first_call``: a tool that must run before the model says anything.
     """
     history = list(messages)
     last_char = ""
@@ -155,6 +158,18 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
     def give_up() -> str:
         line = getattr(executor, "give_up_line", None)
         return "" if spoken or line is None else str(line())
+
+    if first_call is not None:
+        if note := executor.preamble(first_call):
+            last_char = note.rstrip()[-1:]
+            yield note
+        result = await executor.execute(first_call)
+        log.info("tool call", extra={"tool": first_call.name, "step": -1, "result_chars": len(result)})
+        history += [{"role": "assistant", "content": "", "tool_calls": [first_call.as_message_entry()]},
+                    {"role": "tool", "tool_call_id": first_call.id, "content": result}]
+        tried.append(first_call.name)
+        if not tool_failed(result):
+            done.append(first_call.name)
 
     for step in range(max_steps + 1):
         final = step == max_steps or honest
@@ -232,7 +247,7 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             if not note and held:
                 note = getattr(executor, "wait_line", lambda: "")()
             if note and not last_char:
-                last_char = note[-1]
+                last_char = note.rstrip()[-1:]
                 yield note
             result = await executor.execute(call)
             log.info("tool call", extra={"tool": call.name, "step": step, "result_chars": len(result)})
@@ -242,7 +257,7 @@ async def run_tool_loop(llm: ToolCallingLLM, messages: Sequence[dict[str, Any]],
             if not tool_failed(result):
                 done.append(call.name)
         unsaid = False
-        if held:
+        if held and unproven is not None:
             gate = ClaimGate(lambda clause, sentence: unproven(clause, sentence, done))
             proven = gate.feed(held) + gate.flush()
             unsaid = bool(gate.held)

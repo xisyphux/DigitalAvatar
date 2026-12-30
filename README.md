@@ -59,7 +59,7 @@ OAC 内部链路为 `RtcClient → SileroVAD → SenseVoice → LLM Bridge → E
 | 语音 | SileroVAD + SenseVoice（运行于 OAC 内）/ Edge TTS（在线） | Edge TTS 为非官方接口；CosyVoice 等自托管 TTS 未接入 |
 | 对话 LLM | 本地 vLLM + Qwen3.6-35B-A3B-NVFP4（当前，64K 上下文，工具调用）/ Qwen3-32B-AWQ（回退）/ Codex CLI（原型）/ OpenAI 兼容云 API / mock | 编排器统一路由，见 [ADR-0006](docs/decisions/0006-mock-providers.md)、[ADR-0007](docs/decisions/0007-codex-cli-prototype-llm.md)。模型参数配置档在 `deploy/configs/vllm/`，选型与实测见[选型调研](docs/benchmarks/llm-survey-2026-12.md) |
 | PPT 讲解 | 技能文档 + LLM 工具（`open_presentation`、`start_presentation`、`control_presentation` 等）；python-pptx 抽取文字；LibreOffice + Poppler 渲染页面图片 | 讲稿由 LLM 逐页现写，翻页跟随 OAC 的播放开始/结束信号，见 [ADR-0012](docs/decisions/0012-ppt-presenter-skills.md) |
-| 视觉理解 | 按需抽帧 + VLM（Codex 原型 / OpenAI 兼容 API，如 Qwen-VL） | 授权门控、限流、不落盘，见 [ADR-0003](docs/decisions/0003-on-demand-vision-frames.md)；真实 VLM 未实测 |
+| 视觉理解 | 按需抽帧 + VLM（对话所用的本地 Qwen3.6 / Codex 原型 / OpenAI 兼容 API） | 授权门控、限流、不落盘，见 [ADR-0003](docs/decisions/0003-on-demand-vision-frames.md)；本地 Qwen3.6 可看来电者共享的屏幕（[实测](docs/benchmarks/llm-survey-2026-12.md#看图实测2026-12-30)），摄像头画面未实测 |
 | 服务端 | Python + FastAPI | 鉴权、会话、事件融合、编排 |
 | 客户端 | Electron + React + TypeScript | Windows/macOS；界面参考 iPhone 相机，见 [ADR-0008](docs/decisions/0008-electron-desktop-shell.md) |
 | 实时传输 | WebRTC（fastrtc / aiortc）+ WebSocket | 媒体与控制通道分离，见 [ADR-0002](docs/decisions/0002-control-ws-vs-datachannel.md) |

@@ -9,6 +9,7 @@ import {
   MAX_CLIENT_TOOL_RESULT_CHARS,
   MAX_CLIENT_TOOLS,
   MAX_MEETING_INSTRUCTION_CHARS,
+  FRAME_SOURCES,
   MEETING_ROLES,
   CLOSE_REASONS,
   ERROR_CODES,
@@ -71,6 +72,7 @@ describe("hand-written types stay in sync with the JSON Schema", () => {
     ["ClientAction", CLIENT_ACTIONS],
     ["ClientActionStatus", CLIENT_ACTION_STATUSES],
     ["MeetingRole", MEETING_ROLES],
+    ["FrameSource", FRAME_SOURCES],
   ] as const)("enum %s matches", (name, values) => {
     expect([...values].sort()).toEqual(schemaEnum(name));
   });

@@ -127,7 +127,8 @@ class Session:
         self.last_motion_mono = float("-inf")
 
         self.consent = m.ConsentState(
-            camera_upload=consent.camera_upload, microphone=consent.microphone, updated_at_ms=self.created_at_ms
+            camera_upload=consent.camera_upload, microphone=consent.microphone,
+            shared_screen=consent.shared_screen and settings.shared_screen_enabled, updated_at_ms=self.created_at_ms
         )
         self._consent_seq = 0
 
@@ -150,7 +151,9 @@ class Session:
         # perception / vision
         self.perception = PerceptionState(window_ms=int(settings.perception_window_s * 1000))
         self.latest_frame: CachedFrame | None = None
-        self._frame_waiters: dict[str, asyncio.Future[m.FramePayload | None]] = {}
+        self._frame_waiters: dict[str, tuple[m.FrameSource, asyncio.Future[m.FramePayload | None]]] = {}
+        # Since 1.13: whether the other party shares its screen right now (never set without consent.shared_screen).
+        self.remote_share_active = False
 
         # triggers
         self._triggers: dict[str, Trigger] = {}
@@ -260,18 +263,29 @@ class Session:
             return False
         self._consent_seq = seq
         self.consent = m.ConsentState(
-            camera_upload=consent.camera_upload, microphone=consent.microphone, updated_at_ms=now_ms()
+            camera_upload=consent.camera_upload, microphone=consent.microphone,
+            shared_screen=consent.shared_screen and self.settings.shared_screen_enabled, updated_at_ms=now_ms()
         )
-        if not consent.camera_upload:
+        if not self.consent.camera_upload:
             self.drop_visual_data()
+        if not self.consent.shared_screen:
+            self.set_remote_share(False)
         return True
 
-    def drop_visual_data(self) -> None:
-        self.latest_frame = None
-        for fut in self._frame_waiters.values():
-            if not fut.done():
-                fut.set_result(None)
-        self._frame_waiters.clear()
+    def drop_visual_data(self, source: m.FrameSource = m.FrameSource.CAMERA) -> None:
+        if source == m.FrameSource.CAMERA:
+            self.latest_frame = None
+        for request_id, (wanted, fut) in list(self._frame_waiters.items()):
+            if wanted == source:
+                self._frame_waiters.pop(request_id)
+                if not fut.done():
+                    fut.set_result(None)
+
+    def set_remote_share(self, active: bool) -> None:
+        """The other party started or stopped sharing; nothing of a share that ended may still be looked at."""
+        self.remote_share_active = active and self.consent.shared_screen
+        if not self.remote_share_active:
+            self.drop_visual_data(m.FrameSource.SHARED_SCREEN)
 
     # ------------------------------------------------------------------ outbound
 
@@ -338,12 +352,18 @@ class Session:
 
     # ------------------------------------------------------------------ vision
 
-    def accept_frame(self, frame: m.FramePayload) -> None:
-        self.latest_frame = CachedFrame(frame, time.monotonic())
-        if frame.request_id is not None:
-            fut = self._frame_waiters.pop(frame.request_id, None)
-            if fut is not None and not fut.done():
-                fut.set_result(frame)
+    def accept_frame(self, frame: m.FramePayload) -> bool:
+        """False for a frame of the shared screen nobody asked for (or not any more): it is not kept."""
+        waiting = self._frame_waiters.get(frame.request_id) if frame.request_id is not None else None
+        if frame.source == m.FrameSource.CAMERA:
+            self.latest_frame = CachedFrame(frame, time.monotonic())
+        elif waiting is None or waiting[0] != frame.source:
+            return False
+        if waiting is not None and waiting[0] == frame.source:
+            self._frame_waiters.pop(str(frame.request_id), None)
+            if not waiting[1].done():
+                waiting[1].set_result(frame)
+        return True
 
     def fresh_frame(self) -> m.FramePayload | None:
         cached = self.latest_frame
@@ -360,17 +380,30 @@ class Session:
         cached = self.fresh_frame()
         if cached is not None:
             return cached
+        return await self._request_frame(
+            m.FrameSource.CAMERA, reason, max_width=self.settings.frame_max_width,
+            jpeg_quality=self.settings.frame_jpeg_quality, timeout_ms=self.settings.vision_frame_timeout_ms)
+
+    async def request_shared_screen(self, reason: str) -> m.FramePayload | None:
+        """The current page of what the other party shares. Always a new frame: they may have turned the page."""
+        if not self.remote_share_active:
+            return None
+        return await self._request_frame(
+            m.FrameSource.SHARED_SCREEN, reason, max_width=self.settings.shared_screen_max_width,
+            jpeg_quality=self.settings.shared_screen_jpeg_quality, timeout_ms=self.settings.shared_screen_timeout_ms)
+
+    async def _request_frame(self, source: m.FrameSource, reason: str, *, max_width: int, jpeg_quality: float,
+                             timeout_ms: int) -> m.FramePayload | None:
         if not self.connected:
             return None
         request_id = new_id("frq")
         fut: asyncio.Future[m.FramePayload | None] = asyncio.get_running_loop().create_future()
-        self._frame_waiters[request_id] = fut
-        timeout_ms = self.settings.vision_frame_timeout_ms
+        self._frame_waiters[request_id] = (source, fut)
         await self.emit(
             m.VisionFrameRequest,
             m.FrameRequestPayload(
-                request_id=request_id, reason=reason[:128], max_width=self.settings.frame_max_width,
-                jpeg_quality=self.settings.frame_jpeg_quality, timeout_ms=timeout_ms,
+                request_id=request_id, reason=reason[:128], max_width=max_width, jpeg_quality=jpeg_quality,
+                timeout_ms=timeout_ms, source=source,
             ),
         )
         try:
