@@ -128,6 +128,7 @@
 | `PUT /v1/sessions/{id}/presentation/file?request_id=` | `Bearer <会话 JWT>` | 回应 `presentation.file_request`：请求体为 .pptx 原始字节（默认 ≤ 100 MiB，`DA_PRESENTATION_MAX_BYTES`）。可附加重复的 `video_slides=N`（1.7）和单个 `website_slide=N`（1.7）查询参数。未知或已过期的 `request_id` 返回 404，并发上传同一请求返回 409，超限 413，空文件或页码参数无效返回 422 |
 | `GET /v1/sessions/{id}/presentation/{deck_id}/slides/{n}.png` | `Bearer <会话 JWT>` | 渲染好的第 n 页图片（PNG，宽 1600 px）；未渲染或不属于当前讲稿返回 404 |
 | `POST /llm/v1/chat/completions` | `Bearer <DA_INTERNAL_LLM_KEY>` + `X-DA-Session-Id` | 仅供 OAC 桥接处理器调用的 OpenAI 兼容接口 |
+| `POST /llm/v1/turn-complete`、`POST /llm/v1/pick-transcript` | `Bearer <DA_INTERNAL_LLM_KEY>` | 仅供 OAC 语音识别处理器：`{"text"}` 是否说完 → `complete_probability`；两份识别文字 `{"first","second"}` 哪份更像原话 → `first_probability`。无法判断时为 `null` |
 
 照片角色使用现有 WebRTC 媒体通道。编排器在每个新 offer 前，为 **已鉴权的 `webrtc_id`** 调用 FlashHead 内部 `PUT /internal/v1/portraits/{webrtc_id}`。OAC 验证内部令牌，成功的媒体会话一次性领取准备好的角色。信令失败时编排器请求删除暂存角色，未领取的角色也会自动过期。重连时用相同会话照片和新的 WebRTC ID。服务端只为当前会话在内存保存照片。
 

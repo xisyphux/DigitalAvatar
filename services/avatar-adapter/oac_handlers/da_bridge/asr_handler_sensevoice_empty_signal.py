@@ -3,12 +3,14 @@
 With ``speech_url`` set, utterances SenseVoice hears as speech are transcribed again by the speech service
 (services/speech, e.g. Qwen3-ASR), whose text replaces SenseVoice's: SenseVoice-Small drops the last words of short
 English questions and mistakes short Chinese ones for English. SenseVoice still decides what is noise, and its
-own text is used whenever the service fails.
+own text is used whenever the service fails, or when the two differ and the orchestrator's transcript judge finds
+SenseVoice's the more likely one (the second pass once turned "今天周几？" into "今天周记。").
 """
 
 import os
 import re
 import time
+import unicodedata
 from typing import Dict, Optional, cast
 
 import numpy as np
@@ -26,7 +28,7 @@ from pydantic import Field
 
 from da_bridge.speech_client import SpeechClient, SpeechServiceError
 from da_bridge.turn_commit import MERGED, TIMEOUT, turn_gate
-from da_bridge.turn_judge import TurnJudgeClient
+from da_bridge.turn_judge import TranscriptJudgeClient, TurnJudgeClient
 
 _EMPTY_ASR_EVENT = "asr_empty_result"
 _TAG = re.compile(r"<\|(.*?)\|>")
@@ -36,6 +38,7 @@ _INTERJECTIONS = frozenset("嗯啊呃哦额唉诶喔噢哈呀嘿哼")
 # A lone English filler or article: SenseVoice turns a click or breath into "The." while tagging it as Speech.
 _EN_FILLERS = frozenset({"the", "a", "an", "uh", "um", "umm", "hmm", "mm", "ah", "oh", "eh", "er"})
 _PUNCTUATION = re.compile(r"[\s，。！？、,.!?…~]+")
+_NOT_COMPARED = re.compile(r"[\W_]+")
 
 
 class ASREmptySignalConfig(_upstream_asr.ASRConfig):
@@ -50,11 +53,16 @@ class ASREmptySignalConfig(_upstream_asr.ASRConfig):
     speech_url: str = Field(default="", description="Speech service for a second ASR pass; empty = SenseVoice only.")
     speech_token_env: str = Field(default="DA_INTERNAL_LLM_KEY", description="Env var holding the service token.")
     speech_timeout_s: float = Field(default=3.0, gt=0, description="Second pass timeout; SenseVoice text after it.")
+    transcript_judge_url: str = Field(
+        default="", description="Orchestrator transcript judge (POST /llm/v1/pick-transcript), asked when the two "
+                                "passes differ. Empty: the second pass always wins.")
+    transcript_judge_threshold: float = Field(
+        default=0.6, gt=0, le=1, description="Probability from which SenseVoice's text replaces the second pass.")
     turn_judge_url: str = Field(
         default="", description="Orchestrator turn judge (POST /llm/v1/turn-complete); a transcript it rates complete "
                                 "is submitted without waiting for the VAD's monitoring window. Empty disables it.")
     turn_judge_threshold: float = Field(default=0.85, gt=0, le=1, description="Probability that counts as complete.")
-    turn_judge_timeout_s: float = Field(default=0.5, gt=0, description="The judge's answer after this is ignored.")
+    turn_judge_timeout_s: float = Field(default=0.5, gt=0, description="Judges' answers after this are ignored.")
 
 
 def is_noise(raw: str, text: str) -> bool:
@@ -68,6 +76,14 @@ def is_noise(raw: str, text: str) -> bool:
     return len(words) <= 2 and all(char in _INTERJECTIONS for char in words)
 
 
+def same_words(a: str, b: str) -> bool:
+    return _comparable(a) == _comparable(b)
+
+
+def _comparable(text: str) -> str:
+    return _NOT_COMPARED.sub("", unicodedata.normalize("NFKC", text).lower())
+
+
 class HandlerASREmptySignal(_upstream_asr.HandlerASR):
     def __init__(self) -> None:
         super().__init__()
@@ -78,6 +94,8 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         self.da_speech: Optional[SpeechClient] = None
         self.da_judge: Optional[TurnJudgeClient] = None
         self.da_judge_threshold = 0.85
+        self.da_transcript_judge: Optional[TranscriptJudgeClient] = None
+        self.da_transcript_threshold = 0.6
 
     def get_handler_info(self):
         info = super().get_handler_info()
@@ -101,6 +119,15 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         self.da_judge_threshold = getattr(handler_config, "turn_judge_threshold", self.da_judge_threshold)
         if self.da_judge is not None:
             logger.info(f"ASR turn judge: {self.da_judge.url} (threshold {self.da_judge_threshold})")
+        self.da_transcript_judge = TranscriptJudgeClient.from_config(
+            getattr(handler_config, "transcript_judge_url", ""),
+            getattr(handler_config, "speech_token_env", "DA_INTERNAL_LLM_KEY"),
+            getattr(handler_config, "turn_judge_timeout_s", 0.5))
+        self.da_transcript_threshold = getattr(handler_config, "transcript_judge_threshold",
+                                               self.da_transcript_threshold)
+        if self.da_transcript_judge is not None:
+            logger.info(f"ASR transcript judge: {self.da_transcript_judge.url} "
+                        f"(threshold {self.da_transcript_threshold})")
 
     def create_context(self, session_context, handler_config=None):
         context = cast(_upstream_asr.ASRContext, super().create_context(session_context, handler_config))
@@ -197,7 +224,16 @@ class HandlerASREmptySignal(_upstream_asr.HandlerASR):
         if text and self.da_drop_non_speech and is_noise(raw, text):
             logger.info(f"ASR second pass result treated as noise: {text}")
             return ""
-        return text
+        return self._likelier(sensevoice_text, text)
+
+    def _likelier(self, sensevoice_text: str, text: str) -> str:
+        if self.da_transcript_judge is None or not text or same_words(sensevoice_text, text):
+            return text
+        probability = self.da_transcript_judge.first_probability(sensevoice_text, text)
+        if probability is None or probability < self.da_transcript_threshold:
+            return text
+        logger.info(f"ASR: keeping SenseVoice's transcript {sensevoice_text!r}")
+        return sensevoice_text
 
     def _turn_is_final(self, context, inputs: ChatData, text: str) -> bool:
         """Waits for VAD's verdict on this utterance; False when it is being resent merged with what followed."""

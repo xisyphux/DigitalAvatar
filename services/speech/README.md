@@ -21,7 +21,7 @@
 
 调用方：
 
-- OAC `da_bridge/asr_handler_sensevoice_empty_signal.py`：SenseVoice 判为语音的片段再送 `/v1/asr`，用其文字；噪声判断仍用 SenseVoice 的事件标签；服务失败时用 SenseVoice 的文字。
+- OAC `da_bridge/asr_handler_sensevoice_empty_signal.py`：SenseVoice 判为语音的片段再送 `/v1/asr`，用其文字；两遍文字不一致时由编排器的 `POST /llm/v1/pick-transcript`（本地 LLM，约 0.11 s）选更像原话的一个，选不了就用第二遍；噪声判断仍用 SenseVoice 的事件标签；服务失败时用 SenseVoice 的文字。
 - OAC `da_bridge/tts_handler_edgetts_interruptible.py`：会话声音为 `clone:<id>` 时从 `/v1/tts` 流式取音频；还没出声就失败的句子改用 Edge TTS 说。
 - 编排器 `PUT /v1/sessions/{id}/avatar/voice-sample?text=&consent=owner`：注册样本，换掉该会话形象里的 Edge 声音；`POST /v1/voices/preview` 给客户端试听。
 
@@ -49,7 +49,7 @@ scripts/speech_fetch_models.py Qwen3-ASR-0.6B Fun-CosyVoice3-0.5B-2512   # 按 L
 | --- | --- | --- |
 | `DA_SPEECH_TOKEN` | （必填） | compose 里取 `DA_INTERNAL_LLM_KEY` |
 | `DA_SPEECH_ASR` | `qwen3-asr:/models/Qwen3-ASR-0.6B` | 空 = 不做识别 |
-| `DA_SPEECH_ASR_CONTEXT` | 空 | 识别时提示的名字和产品词，如 `Webex, 席海东, 海东, Haidong` |
+| `DA_SPEECH_ASR_CONTEXT` | 空 | 识别时提示的名字和产品词，如 `Webex, 席海东, 海东, Haidong, PPT, share, screen, meeting, review, deadline, 共享, 屏幕, 日程, 会议, 周几, 星期几, 下一页`。[实测](../../docs/benchmarks/container-stack.md#两遍识别不一致时选哪一个2026-12-30)对含这些词的句子有帮助，对其他句子无明显影响，偶尔会凭空多出词表里的词 |
 | `DA_SPEECH_TTS` | `cosyvoice3:/models/Fun-CosyVoice3-0.5B-2512` | 空 = 不克隆声音 |
 | `DA_SPEECH_TTS_HOP` | `15` | CosyVoice3 每个流式分块的语音 token 数（每秒 25 个）；上游默认 25，首音晚约 0.15 秒 |
 | `DA_SPEECH_PORT` / `DA_SPEECH_HOST` | `8291` / `127.0.0.1` | |

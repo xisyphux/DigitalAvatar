@@ -56,6 +56,9 @@ default:
         # Asks the orchestrator whether a transcript is a complete utterance (one LLM token, ~55 ms); "" disables.
         turn_judge_url: "http://127.0.0.1:8100/llm/v1/turn-complete"
         turn_judge_threshold: 0.85
+        # When the speech service's transcript differs from SenseVoice's, the LLM picks the likelier one (~0.1 s).
+        transcript_judge_url: "http://127.0.0.1:8100/llm/v1/pick-transcript"
+        transcript_judge_threshold: 0.6
       Edge_TTS:
         enabled: True
         # Interrupt-aware subclass of upstream tts/edgetts (drops stale sentences after an interrupt).

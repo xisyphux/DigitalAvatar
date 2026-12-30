@@ -36,10 +36,11 @@ class FakeSpeech:
         return self.text
 
 
-def _transcribe(monkeypatch, raw: str, speech: FakeSpeech) -> list:
+def _transcribe(monkeypatch, raw: str, speech: FakeSpeech, judge=None) -> list:
     handler = adapted_asr.HandlerASREmptySignal()
     handler.model = SimpleNamespace(generate=lambda **_kwargs: [{"text": raw}])
     handler.da_speech = speech
+    handler.da_transcript_judge = judge
     submitted, signals = [], []
     context = SimpleNamespace(
         audio_slice_context=SimpleNamespace(flush=lambda: None),
@@ -69,6 +70,21 @@ def test_second_pass_text_replaces_sensevoice(monkeypatch) -> None:
 def test_sensevoice_text_is_used_when_the_service_fails(monkeypatch) -> None:
     speech = FakeSpeech(error=SpeechServiceError("down"))
     assert _transcribe(monkeypatch, SPEECH + "Hi, who am.", speech) == ["Hi, who am."]
+
+
+@pytest.mark.parametrize(("first", "second", "probability", "asked", "submitted"), [
+    ("今天周几？", "今天周记。", 0.9, 1, "今天周几？"),  # Webex call of 2026-12-29
+    ("你天看到我的事。", "你能看到我的事儿吗？", 0.06, 1, "你能看到我的事儿吗？"),
+    ("今天周几？", "今天周记。", None, 1, "今天周记。"),  # judge unreachable: the second pass wins as before
+    ("你能 sharePPT吗？", "你能share PPT吗。", 0.9, 0, "你能share PPT吗。"),  # same words: not worth asking
+])
+def test_the_judge_picks_between_differing_transcripts(monkeypatch, first, second, probability, asked,
+                                                       submitted) -> None:
+    pairs = []
+    judge = SimpleNamespace(first_probability=lambda a, b: pairs.append((a, b)) or probability)
+    raw = "<|zh|><|NEUTRAL|><|Speech|><|withitn|>" + first
+    assert _transcribe(monkeypatch, raw, FakeSpeech(second), judge) == [submitted]
+    assert pairs == [(first, second)] * asked
 
 
 @pytest.mark.parametrize("raw", ["<|nospeech|><|EMO_UNKNOWN|><|Event_UNK|>", "<|en|><|NEUTRAL|><|Cough|>Ah.",

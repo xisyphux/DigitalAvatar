@@ -7,7 +7,7 @@ OpenAvatarChat（OAC）适配层：不修改上游源码，通过配置模板与
 | `da_avatar_adapter/` | `da-avatar-adapter` CLI：`render-config` 渲染 OAC 配置，`health` 探测 OAC；信令代理辅助 |
 | `templates/oac_liteavatar_edgetts.yaml` | 唯一模板：默认 LiteAvatar + Edge TTS；`--avatar-engine flashhead-lite` 时渲染器把 LiteAvatar 换成 FlashHead |
 | `oac_handlers/da_bridge/llm_handler_orchestrator_bridge.py` | OAC 的 LLM 处理器，转发到编排器 `/llm/v1`（[ADR-0001](../../docs/decisions/0001-orchestrator-as-oac-llm.md)） |
-| `oac_handlers/da_bridge/asr_handler_sensevoice_empty_signal.py` | SenseVoice 识别结果为空时通知 VAD，避免空 ASR 让收音永久关闭 |
+| `oac_handlers/da_bridge/asr_handler_sensevoice_empty_signal.py` | SenseVoice 识别结果为空时通知 VAD，避免空 ASR 让收音永久关闭；与第二遍识别不一致时请编排器选一个（`transcript_judge_url`） |
 | `oac_handlers/da_bridge/vad_handler_silero_asr_recovery.py` | 只对匹配的空 ASR 音频流恢复 VAD；数字人仍在播放时继续保持收音关闭 |
 | `oac_handlers/da_bridge/tts_handler_edgetts_interruptible.py` | 打断后丢弃旧文本流的 Edge TTS（[ADR-0005](../../docs/decisions/0005-adapter-side-interrupt-fix.md)）；识别 `is_last_data` 结束标记；并行合成、按序输出（[语音多轮](../../docs/benchmarks/voice-multiturn.md)） |
 | `oac_handlers/da_bridge/spoken_text.py` | 回复文字送入 TTS 和对话历史前的清理：保留有意义的标点，时间与日期写成口语读法（`16:00` → `16点` / `4 PM`）。上游的过滤会把 `16:00` 变成 `1600` |

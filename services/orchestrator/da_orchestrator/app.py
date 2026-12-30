@@ -22,6 +22,7 @@ from da_orchestrator.presentation import PresentationService
 from da_orchestrator.providers import LLMProvider, VLMProvider, build_llm, build_vlm
 from da_orchestrator.session import SessionManager
 from da_orchestrator.speech import SpeechServiceClient
+from da_orchestrator.transcript_judge import TranscriptJudge
 from da_orchestrator.turn_judge import TurnJudge
 from da_orchestrator.ws import ControlChannel
 
@@ -89,6 +90,7 @@ def create_app(settings: Settings | None = None, *, llm: LLMProvider | None = No
     app.include_router(api.router())
     app.include_router(proxy.router())
     app.include_router(TurnJudge(llm, auth, metrics).router())
+    app.include_router(TranscriptJudge(llm, auth, metrics).router())
     app.state.settings = settings
     app.state.manager = manager
     app.state.metrics = metrics
