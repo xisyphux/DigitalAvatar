@@ -327,3 +327,90 @@ async def test_after_a_tool_the_model_hears_what_was_said_or_stays_quiet() -> No
     spoken = [x async for x in run_tool_loop(SpeakThenAct(), [{"role": "user", "content": "发给我"}], tools,  # type: ignore[arg-type]
                                              Executor(), max_tokens=100, max_steps=3)]
     assert "可以设置代接状态和来电白名单" in seen[1] and "".join(spoken).endswith("已经发好了。")
+
+
+class ScriptedLLM:
+    """Plays one scripted step per model call; ``asked`` keeps the last message of each."""
+
+    def __init__(self, *steps: list[str | ToolCall]) -> None:
+        self.steps, self.asked = list(steps), []
+
+    async def stream_chat_tools(self, messages: Any, *, tools: Any, max_tokens: int,
+                                tool_choice: str = "auto") -> AsyncIterator[str | ToolCall]:
+        self.asked.append(str(messages[-1].get("content", "")))
+        for item in self.steps.pop(0):
+            yield item
+
+
+async def speak(client: TestClient, llm: ScriptedLLM, result: str, *, user_text: str = "共享设置",
+                tool: str = "show_settings_page") -> list[str]:
+    """What the caller hears, with "<tool>" where the tool ran."""
+    from da_orchestrator.agent import run_tool_loop
+    from da_orchestrator.client_actions import ClientActionExecutor
+
+    s = create_call_session(client, client_tools=[SHOW, SEND])
+    session = client.app.state.manager.get(s["session_id"])  # type: ignore[attr-defined]
+    heard: list[str] = []
+
+    class Executor(ClientActionExecutor):
+        async def _execute(self, call: ToolCall) -> str:
+            heard.append(f"<{call.name}>")
+            return result
+
+    tools = [{"type": "function", "function": {"name": t["name"], "parameters": {}}} for t in (SHOW, SEND)]
+    executor = Executor(session, client.app.state.metrics, user_text=user_text)  # type: ignore[attr-defined]
+    async for piece in run_tool_loop(llm, [{"role": "user", "content": user_text}], tools, executor,  # type: ignore[arg-type]
+                                     max_tokens=100, max_steps=4):
+        heard.append(piece)
+    client.delete(f"/v1/sessions/{s['session_id']}", headers={"Authorization": f"Bearer {s['session_token']}"})
+    return heard
+
+
+SHOW_CALL = ToolCall("c1", "show_settings_page", "{}")
+
+
+async def test_a_claim_is_spoken_only_after_its_tool_succeeded(client: TestClient) -> None:
+    claim = ["好的，我把设置", "窗口共享给您。请看", "屏幕。"]
+    heard = await speak(client, ScriptedLLM([*claim, SHOW_CALL], ["这是常规页。"]), '{"ok": true}')
+    shown = heard.index("<show_settings_page>")
+    assert "".join(heard[:shown]) == "好的，"
+    assert "".join(heard[shown + 1:]).startswith("我把设置窗口共享给您。请看屏幕。")
+
+    llm = ScriptedLLM([*claim, SHOW_CALL], ["抱歉，没能共享成功。"])
+    heard = await speak(client, llm, '{"ok": false, "error": "no permission"}')
+    assert "".join(heard) == "好的，<show_settings_page>抱歉，没能共享成功。"
+    assert "没有说给对方听" in llm.asked[1]
+
+
+async def test_a_claim_no_tool_backs_is_never_spoken(client: TestClient) -> None:
+    llm = ScriptedLLM(["我已经把纪要发给您了。"], ["不需要。"], ["我还没有发，", "请问发到哪里？"])
+    assert "".join(await speak(client, llm, "", user_text="发纪要")) == "我还没有发，请问发到哪里？"
+    assert "没有调用做这件事的工具" in llm.asked[1] and "我已经把纪要发给您了" in llm.asked[2]
+    # It insists: the caller hears a fixed honest sentence instead.
+    llm = ScriptedLLM(["I've sent you the notes."], [], ["I already sent the notes to you."])
+    assert await speak(client, llm, "", user_text="send me the notes") == ["Sorry, I wasn't able to do that."]
+
+
+async def test_ordinary_text_streams_without_waiting_for_the_sentence(client: TestClient) -> None:
+    llm = ScriptedLLM(["他明天上午有空，", "下午", "要开会。", "我查一下他的日历。", SHOW_CALL], ["好的。"])
+    heard = await speak(client, llm, '{"ok": true}')
+    assert heard[:4] == ["他明天上午有空，", "下午要开会。", "我查一下他的日历。", "<show_settings_page>"]
+
+
+def test_failures_questions_and_recent_actions_are_not_held() -> None:
+    from da_orchestrator.agent import ClaimGate
+    from da_orchestrator.client_actions import unproven_claim
+
+    def passes(text: str, *done: str, earlier: tuple[str, ...] = ()) -> bool:
+        gate = ClaimGate(lambda clause, sentence: unproven_claim(clause, sentence, done, earlier))
+        return gate.feed(text) + gate.flush() == text
+
+    for text in ("抱歉，我没能共享成功。", "请先开启权限，开启后我再把窗口共享给您。", "我把窗口共享给您，可以吗？",
+                 "如果您想看，我把窗口共享给您。",
+                 "I couldn't share the window.", "我查一下。", "没问题，他明天有空。"):
+        assert passes(text), text
+    for text in ("没问题，我把窗口共享给您。", "找到了，在 config.ts。", "已经发给您了。",
+                 "Done, I've sent it to you."):
+        assert not passes(text), text
+    assert passes("已经发给您了。", earlier=("send_message",))  # "你发了吗？" a turn later
+    assert not passes("我现在发给您。", earlier=("send_message",))

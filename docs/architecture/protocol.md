@@ -71,7 +71,7 @@
 | `presentation.file_status`（1.2） | `request_id`、`status`（uploading/denied/not_found/too_large/unsupported/error）、`message` | 客户端拒绝或读取失败时回复 `presentation.file_request`；上传成功走 REST |
 | `presentation.video_status`（1.7） | `video_id`、`status`（ended/error） | 本地视频已播完或无法播放，用同一会话当前的 `video_id` 结束该片段 |
 | `presentation.website_content`（1.7） | `website_id`、`sections[]`（最多 3 段，每段 `title` 1–160 字符、`text` 1–1000 字符） | 对应当前官网讲解提示 ID，发送按页面顺序提取的纯文本。页面加载失败或无法读取时发送空数组 |
-| `client.action_result`（1.9） | `request_id`、`status`（done/denied/failed/unsupported）、`message` | 回复 `client.action_request`，编排器记录日志和指标 |
+| `client.action_result`（1.9） | `request_id`、`status`（done/denied/failed/unsupported）、`message` | 回复 `client.action_request`，编排器记录日志和指标。`share` / `stop_share` 必须回复：LLM 等到 `done` 才会告诉对方已经共享（最多 18 s，超时或其他状态按没做成处理） |
 | `client.tool_result`（1.11） | `call_id`、`ok`、`content`（≤ 8000 字） | 回复 `client.tool_call`；LLM 拿 `content` 继续这一轮（失败时作为错误） |
 | `meeting.update`（1.11） | `role`（host/cohost/participant） | 会议会话中数字人的角色变了（例如被设为联席主持人），只对带 `meeting` 的会话有效 |
 | `meeting.instruction`（1.12） | `text`（1–1000 字）、`closing`（默认 false） | 客户端的主持指令（开场、串场、提醒、散会）。只在会议会话且角色为 host / cohost 时有效（否则忽略，指标 `meeting_instructions_total{outcome="not_hosting"}`）；编排器回 `avatar.trigger`，客户端像其他触发一样把令牌作为人类文本注入。`closing: true` 的那一轮 LLM 才能调用 `end_call` 离开会议 |
@@ -92,7 +92,7 @@
 | `avatar.motion_state`（1.1） | `motion`、`accepted`、`origin`（`client` 按钮 / `voice` 语音识别）、`reason`、`ref_event_id?`。同一会话两次动作至少间隔 1.5 s |
 | `presentation.file_request`（1.2） | `request_id`、`path`、`max_bytes`、`upload_url`、`timeout_ms`。LLM 调用 `open_presentation` 时发出；客户端只读取用户技能里写明的路径 |
 | `presentation.state`（1.2） | `status`（idle/loading/ready/presenting/paused/finished/error）、`deck_id`、`title`、`file_name`、`slide_count`、`current_slide`、`plan[]`、`images`（pending/ready/unavailable）、`ready_slides[]`、`image_url_template`、`slides[]?`（换稿时附每页标题和文字摘要）、`message`；`budget_ms`（1.4，讲解限时，未限时不发送）、`elapsed_ms`（1.4，已讲时间，只在 presenting 状态计时，客户端在该状态下本地推进倒计时）、`source_request_id`（1.5，当前 PPT 对应的上传请求 ID）、`video_id`（1.7，播放当前页本地视频时发送）、`website?{id, site, section}`（1.7，官网讲解提示） |
-| `client.action_request`（1.9） | `request_id`、`action`（`end_call`；1.10 起 `share` / `stop_share`）、`reason`、`after_speech`（默认 true：数字人说完当前这句再执行；共享类动作为 false，边说边共享）、`target`（1.10，`share` 时为会话 `share_targets` 中的名称）。LLM 调用对应工具时发出，只发给在 hello 中声明了 `action.<动作>` 的客户端。`end_call` 每个会话只发一次，并且要求来电方这句话里有道别或挂断的说法，否则不发送，并让 LLM 继续回答。`share_screen` 工具只在会话有 `share_targets` 时提供，`target` 不在列表中时不发送 |
+| `client.action_request`（1.9） | `request_id`、`action`（`end_call`；1.10 起 `share` / `stop_share`）、`reason`、`after_speech`（默认 true：数字人说完当前这句再执行；共享类动作为 false，立即执行）、`target`（1.10，`share` 时为会话 `share_targets` 中的名称）。LLM 调用对应工具时发出，只发给在 hello 中声明了 `action.<动作>` 的客户端。`end_call` 每个会话只发一次，并且要求来电方这句话里有道别或挂断的说法，否则不发送，并让 LLM 继续回答。`share_screen` 工具只在会话有 `share_targets` 时提供，`target` 不在列表中时不发送 |
 | `client.tool_call`（1.11） | `call_id`、`name`、`arguments`（对象）。LLM 调用会话 `client_tools` 中的工具时发出；编排器等待 `client.tool_result`，超过该工具的 `timeout_ms` 就告诉 LLM 办不到 |
 | `error` | `code`、`message`、`retryable`、`ref_event_id?` |
 | `session.closing` | `reason`（deleted/expired/idle_timeout/replaced/server_shutdown） |
@@ -196,7 +196,7 @@ OAC 无法提供可靠区域时返回 `{"portrait_overlay":null}`。旧版 OAC �
 **客户端工具与会议（1.11）。**
 - `client_tools`：最多 16 个 `{name, description, parameters, preamble?, timeout_ms?}`，由客户端执行，例如发 Webex 消息、查日历、搜索本机代码库。`name` 匹配 `^[a-z][a-z0-9_]{0,63}$` 且不能重复；`parameters` 是 `type: object` 的 JSON Schema（序列化后 ≤ 4000 字）；`preamble` 是工具执行前、这一轮还没说话时先说的一句（如“我查一下。”）；`timeout_ms` 为 1000–60000，默认 20000。编排器把它们和自己的工具一起提供给 LLM（不能覆盖 `end_call`、`share_screen` 等服务器工具），调用时发 `client.tool_call` 并等待 `client.tool_result`。
 - 带 `client_tools` 的会话自己处理技能：技能文档以“客户端技能”系统消息加入每轮请求，不使用 PPT 讲解器。
-- 只说不做的保护：一轮回复说了要做或已做某件事（共享、打开、发送、预约、查询，例如“我把窗口共享给您”“找到了”），却没有调用对应类型的工具（按工具名判断：share/show、send/message、book/schedule/meeting、search/read/list/calendar/check）时，编排器再补一轮：只提供这类工具并要求调用（`tool_choice: required`），补的这一轮里说的话不播出。指标 `claimed_actions_total`。工具轮数用完后，最后一轮不带工具，并要求模型根据已查到的内容回答。
+- 只说不做的保护：一轮回复说了要做或已做某件事（共享、打开、发送、预约、查询，例如“我把窗口共享给您”“找到了”），却没有调用对应类型的工具（按工具名判断：share/show、send/message、book/schedule/meeting、search/read/list/calendar/check）时，编排器再补一轮：只提供这类工具并要求调用（`tool_choice: required`），补的这一轮里说的话不播出。指标 `claimed_actions_total`。电话和带 `client_tools` 的会话里，这样的话在工具返回成功之前不会播出：文字按子句放行，从第一句没有根据的话起扣住，工具成功后再说；工具失败或始终没有调用时丢弃，让模型如实回答。“我查一下”这类查询开场白不扣。最近 60 秒内成功过的工具可以作为“已经发给您了”这类说法的依据。工具轮数用完后，最后一轮不带工具，并要求模型根据已查到的内容回答。
 - `meeting`：`{role, address_names}`，表示多人会议。编排器只回应提到 `address_names` 中某个名字的话（拉丁字母的名字按整词匹配，“Tom” 不匹配 “tomorrow”；“主持人”只在数字人是 host / cohost 时算叫它），以及客户端的主持指令；其他人的发言不回答（返回空回复，指标 `meeting_utterances_ignored_total`）。会话用“[会议]”系统消息代替“[电话]”，会议会话不使用 PPT 讲解器，所选技能以“客户端技能”系统消息加入。角色为 host / cohost 时 LLM 按技能里的议程主持。角色变化用 `meeting.update` 通知。
 
 **主持指令（1.12）。** 1.11 让客户端以 `[主持]` 开头的人类文本发指令，但 OAC 会过滤掉方括号（见第 5 节），而且参会者也能说出同样的话，所以 1.12 改为 `meeting.instruction`：编排器生成一次性触发令牌，LLM 看到的是 `[主持] <text>`。只有 `closing: true` 的指令那一轮可以 `end_call`。1.11 编排器收到 `meeting.instruction` 会回 `error`，客户端应检查 `session.welcome` 的 `schema_version`，低于 1.12 时不要接会议。

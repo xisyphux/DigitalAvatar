@@ -388,6 +388,11 @@ class ControlChannel:
         self.metrics.inc("client_actions_total", action=action.value, outcome=payload.status.value)
         log.info("client action result", extra={"session_id": session.id, "action": action.value,
                                                 "status": payload.status.value, "detail": payload.message[:200]})
+        waiter = session.action_waiters.get(payload.request_id)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(payload)
+        else:
+            session.note_late_tool_result(payload.request_id, payload.status == m.ClientActionStatus.DONE, "已完成")
 
     async def _on_avatar_motion(self, session: Session, event: m.AvatarMotion) -> None:
         if session.is_stale(event.timestamp_ms):

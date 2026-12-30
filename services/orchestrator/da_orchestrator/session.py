@@ -169,6 +169,9 @@ class Session:
         self.requested_actions: dict[m.ClientAction, str] = {}
         # Every client.action_request sent (request_id -> action), to match the client's results.
         self.action_requests: dict[str, m.ClientAction] = {}
+        self.action_waiters: dict[str, asyncio.Future[m.ClientActionResultPayload]] = {}
+        # When each tool last succeeded (monotonic), to tell "已经发给您了" from a claim nothing backs.
+        self.succeeded_tools: dict[str, float] = {}
 
         # Since 1.10: the user's own profile (an LLM system note) and what the client can share on screen.
         self.profile = profile.strip()

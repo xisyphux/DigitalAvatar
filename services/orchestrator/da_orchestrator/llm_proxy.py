@@ -35,6 +35,7 @@ from da_orchestrator.client_actions import (
     action_tools,
     addresses_avatar,
     client_skills_message,
+    is_blind_call,
     language_rule,
     late_tool_message,
 )
@@ -210,7 +211,8 @@ class LLMProxy:
         unavailable: str | None = None
         used_vision = False
         deck_on_screen = presenter is not None and presenter.active
-        if session is not None and user_text and not deck_on_screen and needs_vision(user_text):
+        blind = session is not None and is_blind_call(session)  # its call note already says what it cannot see
+        if session is not None and user_text and not deck_on_screen and not blind and needs_vision(user_text):
             vision_note, unavailable = await self._vision_lookup(session, turn, user_text)
             used_vision = vision_note is not None
 

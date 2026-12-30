@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -134,6 +135,21 @@ def test_call_note_stops_greeting_repeats_and_names_the_reply_language(
     assert "来电方这句话是中文，请用中文回答" in chinese
 
 
+def test_a_call_without_pictures_says_so_instead_of_asking_for_camera_consent(
+        app_factory: Callable[..., TestClient]) -> None:
+    llm = CallerLLM()
+    client = app_factory(llm=llm)
+    for camera in (False, True):
+        s = create_session(client, camera=camera)
+        f = EventFactory(s["session_id"])
+        with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
+            ws.send_json(hello(f, CAPS))
+            recv(ws, "session.welcome")
+            chat(client, s["session_id"], "你能看到我的PPT吗？" if not camera else "你好")
+    assert "[看不到画面]" in llm.system_notes[0] and "[视觉不可用]" not in llm.system_notes[0]
+    assert "[看不到画面]" not in llm.system_notes[1]
+
+
 def test_clients_without_the_capability_get_no_call_tools(app_factory: Callable[..., TestClient]) -> None:
     llm = CallerLLM()
     client = app_factory(llm=llm)
@@ -214,20 +230,31 @@ def test_share_targets_become_a_share_tool_and_requests(app_factory: Callable[..
     with client.websocket_connect(f"/v1/ws?token={s['session_token']}") as ws:
         ws.send_json(hello(f, [*CAPS, "action.share", "action.stop_share"]))
         recv(ws, "session.welcome")
-        assert chat(client, s["session_id"], "show Webex 官网") == "Goodbye, have a nice day."
-        first = recv(ws, "client.action_request")
+
+        def act(text: str, status: str = "done") -> tuple[dict[str, Any], str]:
+            """The avatar answers only after the client reported how the action went."""
+            replies: list[str] = []
+            asking = threading.Thread(target=lambda: replies.append(chat(client, s["session_id"], text)))
+            asking.start()
+            request = recv(ws, "client.action_request")
+            assert replies == []
+            ws.send_json(f.make("client.action_result", {"request_id": request["request_id"], "status": status,
+                                                         "message": "Screen Recording is off"}))
+            asking.join(10)
+            return request, replies[0]
+
+        first, reply = act("show Webex 官网")
         assert (first["action"], first["target"], first["after_speech"]) == ("share", "Webex 官网", False)
-        ws.send_json(f.make("client.action_result", {"request_id": first["request_id"], "status": "done"}))
-        recv(ws, "session.ack")
-        assert chat(client, s["session_id"], "show 周报") == "Goodbye, have a nice day."  # switching is allowed
-        assert recv(ws, "client.action_request")["target"] == "周报"
+        assert reply == "Goodbye, have a nice day."
+        second, reply = act("show 周报", status="failed")
+        assert second["target"] == "周报" and reply == "I can take messages."
         assert chat(client, s["session_id"], "show 网银密码") == "I can take messages."
-        assert chat(client, s["session_id"], "done") == "Goodbye, have a nice day."
-        stop = recv(ws, "client.action_request")
+        stop, _ = act("done")
         assert stop["action"] == "stop_share" and stop.get("target") is None
     assert llm.offered[0] == ["end_call", "share_screen", "stop_share"]
     assert llm.share_enums[0] == ["Webex 官网", "周报"]
     assert "- Webex 官网：来电方想了解 Webex" in llm.system_notes[0] and "- 周报：" in llm.system_notes[0]
+    assert "Screen Recording is off" in llm.tool_results[1] and '"ok": false' in llm.tool_results[1]
     assert "只能选：Webex 官网、周报" in llm.tool_results[2]
     metrics = client.get("/metrics").text
     assert 'client_actions_total{action="share",outcome="requested"} 2' in metrics

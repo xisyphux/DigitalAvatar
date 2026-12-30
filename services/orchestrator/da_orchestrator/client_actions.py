@@ -87,16 +87,26 @@ _CLAIM_ZH_RE = re.compile(
     r"|(?:接下来|接着|下面|现在|这)[^，,。]{0,6}?(?:是|看|切到|进入|来到)[^，,。]{0,12}?(?:页|设置)"
     r"|找到了|查到了|搜到了|查过了|请看(?:一下)?屏幕|(?:现在|目前)[^，,。]{0,4}?(?:显示|看到)的是)")
 _CLAIM_EN_RE = re.compile(
-    r"\b(?:i'll|i will|i'm|i am|let me|i've|i have)\b[^.?!]{0,40}?\b(?:shar|open|send|sent|show|book|schedul)",
+    r"\b(?:i['’]ll|i will|i['’]m|i am|let me|i['’]ve|i have|i already|i just"
+    r"|i(?=\s+(?:sen|shar|show|open|book|sched)))\b"
+    r"[^.?!]{0,40}?\b(?:shar|open|send|sent|show|book|schedul)",
     re.IGNORECASE)
 _PART_END_RE = re.compile(r"(?<=[，,])")
-# A condition makes the rest of its sentence hypothetical ("如果您想看，我就把窗口共享给您").
-_CONDITION_RE = re.compile(r"如果|要是|假如|的话|\bif\b", re.IGNORECASE)
+# A condition makes the rest of its sentence hypothetical ("如果您想看，我就把窗口共享给您", "您开启权限后我再共享").
+_CONDITION_RE = re.compile(r"如果|要是|假如|的话|(?<!稍)后[，,]?(?:我|就|再)|等[您你]|\b(?:if|once|after)\b",
+                           re.IGNORECASE)
 # An offer or a question ("我可以把设置窗口共享给您吗？") commits to nothing.
 _OFFER_RE = re.compile(
     r"我可以|可以帮|可以把|可以给|可不可以|能不能|能否|要不要|需不需要|需要我|是否|想不想|如果|的话|吗|呢"
     r"|\b(?:can|could|would|shall|if|do you)\b",
     re.IGNORECASE)
+# "没能共享成功" / "I couldn't share it" is the truth about a failure, not a claim.
+_DENIAL_RE = re.compile(r"没(?!问题|关系|事)|未能|无法|不能|不会|不了|不到|失败"
+                        r"|n['’]t\b|\bnot\b|\b(?:cannot|unable|failed)\b", re.IGNORECASE)
+# "已经发给您了" may be about an earlier turn.
+_PAST_RE = re.compile(r"已|刚才|刚刚|都|了$|\b(?:already|just|have|['’]ve|sent|shared|booked)\b", re.IGNORECASE)
+# Saying that a lookup starts is honest filler while its tool runs; that it found something is not.
+_FOUND_RE = re.compile(r"找到|查到|搜到|查过|看了|查了")
 
 
 # What a claim is about, words in the names of the tools that do it (server and client tools alike), and whether the
@@ -108,6 +118,10 @@ _CLAIM_KINDS: tuple[tuple[re.Pattern[str], tuple[str, ...], bool], ...] = (
     (re.compile(_BOOKED + r"|预约|\b(?:book|schedul)", re.IGNORECASE), ("book", "schedule", "meeting"), False),
     (re.compile(r"查|搜|找到|日历"), ("search", "read", "list", "calendar", "check"), True),
 )
+LOOKUP_WORDS = _CLAIM_KINDS[-1][1]
+# How long a tool that succeeded in an earlier turn still backs "已经发给您了": long enough for "你发了吗？", too short
+# for a second booking to pass on the strength of the first.
+RECENT_TOOL_S = 60.0
 
 
 class Claim(NamedTuple):
@@ -117,22 +131,39 @@ class Claim(NamedTuple):
     force: bool = True
 
 
-def claimed_action(text: str, done: Collection[str] = ()) -> Claim | None:
+def claimed_action(text: str, done: Collection[str] = (), earlier: Collection[str] = ()) -> Claim | None:
     """The first sentence of ``text`` that says the avatar is doing (or did) something only a tool can do (share or
     open something, send a message, book, look something up: "我查一下", "找到了") while no tool of that kind ran this
-    turn; ``done`` are the names of the tools that ran."""
+    turn; ``done`` are the names of the tools that ran, ``earlier`` those of the last turns, which only back a
+    claim about the past ("已经发给您了")."""
     for sentence in _CLAUSE_END_RE.split(text):
         sentence = sentence.strip()
         part = _claim_part(sentence) if sentence else None
         if part is None:
             continue
+        backing = [*done, *earlier] if _PAST_RE.search(part.rstrip("。.！!，,；; ")) else done
         kinds = [(words, force) for pattern, words, force in _CLAIM_KINDS if pattern.search(part)]
         missing = [(words, force) for words, force in kinds
-                   if not any(word in tool for tool in done for word in words)]
+                   if not any(word in tool for tool in backing for word in words)]
         if not kinds or missing:
             return Claim(sentence[:80], tuple(word for words, _ in missing for word in words),
                          all(force for _, force in missing))
     return None
+
+
+def unproven_claim(clause: str, sentence: str, done: Collection[str], earlier: Collection[str] = ()) -> bool:
+    """Whether the caller must not hear ``clause`` yet: it says the avatar shows, sends or books something, or found
+    it, and none of the tools in ``done`` (nor, for a claim about the past, ``earlier`` in the call) did that.
+    ``sentence``: the sentence up to and including the clause."""
+    if _CONDITION_RE.search(sentence):
+        return False
+    part = _claim_part(clause.strip())
+    if part is None:
+        return False
+    claim = claimed_action(part, done, earlier)
+    if claim is None:
+        return False
+    return claim.tool_words != LOOKUP_WORDS or _FOUND_RE.search(part) is not None
 
 
 def _claim_part(sentence: str) -> str | None:
@@ -141,7 +172,7 @@ def _claim_part(sentence: str) -> str | None:
         part = part.strip()
         if _CONDITION_RE.search(part):
             return None
-        if not part or part[-1] in "？?" or _OFFER_RE.search(part):
+        if not part or part[-1] in "？?" or _OFFER_RE.search(part) or _DENIAL_RE.search(part):
             continue
         if _CLAIM_ZH_RE.search(part) or _CLAIM_EN_RE.search(part):
             return part
@@ -160,12 +191,21 @@ CALL_NOTE = ("[电话] 你正在替用户接听一通电话。{greeted}{language
              "直接按本意回答，不要纠正或追问那个错字。")
 GREETED = ("开场白已经说过了，不要再重复开场白或完整的自我介绍，直接回应来电方刚才说的话；"
            "来电方的话听不清、不完整或没有意义时，礼貌地请对方再说一遍。")
+# 2026-12-29: asked "你能识别PPT内容吗？" the avatar said yes and told the caller to share the deck, but nothing the
+# caller shows reaches it.
+BLIND_NOTE = ("[看不到画面] 你只听得到来电方的声音，看不到对方的摄像头、屏幕，也看不到对方共享的 PPT 或文件。"
+              "对方问你能不能看到、识别或分析他那边的内容时，直接说你看不到，可以请他把内容念给你听；"
+              "不要说你能看或能识别，绝不要建议对方共享屏幕或发文件给你看。"
+              "对方请你共享（share）内容给他看是另一回事：按你能共享的内容和技能回答。")
 END_CALL_RESULT = "通话会在你说完这句话后自动挂断。现在只用{language}说一句简短的告别语，不要再提问。"
 SHARE_NOTE = ("[共享屏幕] 通话中你可以把下面这些内容共享到来电方的屏幕上（名称：什么时候共享）：\n{targets}\n"
               "只有来电方想看、或者你回答时确实需要展示其中某一项时，才调用 share_screen（target 填上面的名称），"
               "然后用一句话告诉来电方你在共享什么。你看不到共享出去的画面，不要描述画面里的具体内容。"
               "来电方说看完了或不用看了时调用 stop_share。不要共享列表以外的内容。")
-SHARE_RESULT = ("已经开始把“{target}”共享到来电方的屏幕上，一两秒后对方就能看到。"
+# The client opens the page (up to 10 s), lets it settle and waits for Webex to confirm the share (up to 5 s).
+SHARE_TIMEOUT_S = 18.0
+ACTION_FAILED = "没有成功（{detail}）。对方那边什么都没有变化，如实告诉对方没能做到，不要说已经在共享。"
+SHARE_RESULT = ("已经把“{target}”共享到来电方的屏幕上了。"
                 "用{language}说一句话告诉来电方你在共享什么，不要描述你看不到的画面内容。")
 STOP_SHARE_RESULT = "共享已停止。用{language}简短确认一下就好。"
 NOT_A_GOODBYE = "来电方没有道别，也没有要求挂断。不要挂断，接着正常回答来电方刚才说的话。"
@@ -199,6 +239,11 @@ def reply_language(text: str) -> str:
 
 def capability(action: m.ClientAction) -> str:
     return m.ACTION_CAPABILITY_PREFIX + action.value
+
+
+def is_blind_call(session: Session) -> bool:
+    """A phone call (its client can hang up) whose client sends no pictures."""
+    return session.supports(capability(m.ClientAction.END_CALL)) and not session.consent.camera_upload
 
 
 def share_tool(targets: list[m.ShareTarget]) -> dict[str, Any]:
@@ -299,6 +344,8 @@ def action_notes(session: Session | None, user_text: str = "", *, greeted: bool 
         notes.append(MEETING_NOTE.format(language=language, role=ROLE_NAMES[role], names=names, duty=duty))
     elif session is not None and session.supports(capability(m.ClientAction.END_CALL)):
         notes.append(CALL_NOTE.format(greeted=GREETED if greeted else "", language=language_rule(user_text)))
+        if is_blind_call(session):
+            notes.append(BLIND_NOTE)
     if can_share(session):
         assert session is not None
         targets = "\n".join(f"- {t.name}：{t.description or '来电方问到相关内容时'}" for t in session.share_targets)
@@ -320,6 +367,10 @@ def _result(ok: bool, **fields: Any) -> str:
     return json.dumps({"ok": ok, **fields}, ensure_ascii=False)
 
 
+def _late_name(action: m.ClientAction, target: str | None) -> str:
+    return f"{SHARE_TOOL_NAME}（{target}）" if action == m.ClientAction.SHARE else action.value
+
+
 async def request_action(session: Session, metrics: Metrics, action: m.ClientAction, reason: str,
                          language: str = "来电方刚才使用的语言", target: str | None = None) -> str:
     """Send ``client.action_request`` (end_call only once per session); the text is the tool result for the LLM."""
@@ -337,12 +388,30 @@ async def request_action(session: Session, metrics: Metrics, action: m.ClientAct
     session.action_requests[request_id] = action
     while len(session.action_requests) > MAX_TRACKED_REQUESTS:
         session.action_requests.pop(next(iter(session.action_requests)))
-    # A share starts while the avatar says what it is showing; only hanging up waits for the goodbye.
-    await session.emit(m.ClientActionRequest, m.ClientActionRequestPayload(
-        request_id=request_id, action=action, reason=reason[:256], after_speech=once, target=target))
-    metrics.inc("client_actions_total", action=action.value, outcome="requested")
-    log.info("client action requested", extra={"session_id": session.id, "action": action.value,
-                                               "request_id": request_id, "target": target})
+    waiter: asyncio.Future[m.ClientActionResultPayload] | None = None
+    if not once:
+        waiter = session.action_waiters[request_id] = asyncio.get_running_loop().create_future()
+    try:
+        # Only hanging up waits for the goodbye.
+        await session.emit(m.ClientActionRequest, m.ClientActionRequestPayload(
+            request_id=request_id, action=action, reason=reason[:256], after_speech=once, target=target))
+        metrics.inc("client_actions_total", action=action.value, outcome="requested")
+        log.info("client action requested", extra={"session_id": session.id, "action": action.value,
+                                                   "request_id": request_id, "target": target})
+        if waiter is not None:
+            # Opening the page or starting the share can fail: the caller is only told once it is on their screen.
+            result = await asyncio.wait_for(waiter, SHARE_TIMEOUT_S)
+            if result.status != m.ClientActionStatus.DONE:
+                return _result(False, error=ACTION_FAILED.format(detail=result.message or result.status.value))
+    except TimeoutError:
+        metrics.inc("client_actions_total", action=action.value, outcome="timeout")
+        session.remember_abandoned_tool(request_id, _late_name(action, target))
+        return _result(False, error=ACTION_FAILED.format(detail="客户端没有及时确认"))
+    except asyncio.CancelledError:
+        session.remember_abandoned_tool(request_id, _late_name(action, target))
+        raise
+    finally:
+        session.action_waiters.pop(request_id, None)
     if action == m.ClientAction.SHARE:
         return _result(True, result=SHARE_RESULT.format(target=target, language=language))
     if action == m.ClientAction.STOP_SHARE:
@@ -402,13 +471,30 @@ class ClientActionExecutor:
         """The turn says it is sharing, sending, booking... but no such tool ran (``done``): make the model act."""
         if not (self.session.client_tools or can_share(self.session)):
             return None
-        claim = claimed_action(spoken, done)
+        claim = claimed_action(spoken, done, self._recent_tools())
         if claim is None:
             return None
         self.metrics.inc("claimed_actions_total")
         log.info("reply claims an action without a tool call",
                  extra={"session_id": self.session.id, "clause": claim.clause})
         return Reminder(CLAIM_NUDGE.format(clause=claim.clause), claim.tool_words, claim.force)
+
+    def unproven(self, clause: str, sentence: str, done: Collection[str]) -> bool:
+        if self.fallback is not None and not can_share(self.session):
+            return False  # the presenter announces its own slides
+        return unproven_claim(clause, sentence, done, self._recent_tools())
+
+    def wait_line(self) -> str:
+        return "One moment. " if reply_language(self.user_text) == "英文" else "好的，稍等。"
+
+    def give_up_line(self) -> str:
+        if reply_language(self.user_text) == "英文":
+            return "Sorry, I wasn't able to do that."
+        return "抱歉，这件事我刚才没有做成。"
+
+    def _recent_tools(self) -> list[str]:
+        now = time.monotonic()
+        return [name for name, at in self.session.succeeded_tools.items() if now - at <= RECENT_TOOL_S]
 
     def preamble(self, call: ToolCall) -> str | None:
         if call.name in TOOL_ACTIONS:
@@ -423,6 +509,12 @@ class ClientActionExecutor:
         return self.fallback.preamble(call)
 
     async def execute(self, call: ToolCall) -> str:
+        result = await self._execute(call)
+        if _ok(result):
+            self.session.succeeded_tools[call.name] = time.monotonic()
+        return result
+
+    async def _execute(self, call: ToolCall) -> str:
         action = TOOL_ACTIONS.get(call.name)
         try:
             args = json.loads(call.arguments or "{}")
