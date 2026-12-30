@@ -27,6 +27,8 @@ Two further deviations from upstream (both measured, see docs/benchmarks/latency
   first clause of each reply is spoken on its own, so speech starts before the first full sentence exists.
 * A session voice ``clone:<id>`` (the caller's own voice) is synthesized by the speech service (services/speech)
   and streamed the same way; if the service fails before a sentence has audio, that sentence uses Edge TTS.
+* Reply text keeps the punctuation that carries meaning, and clock times and dates are written out before synthesis
+  (``spoken_text``): upstream's filter turned "16:00" into "1600".
 
 """
 
@@ -62,6 +64,7 @@ from da_bridge.playback_correlation import REPLY_AUDIO_COMPLETE
 from da_bridge.session_portraits import VoicePreviewBusy
 from da_bridge.session_voices import CLONE_PREFIX, SESSION_VOICES, VoiceChoice
 from da_bridge.speech_client import SpeechClient, SpeechServiceError
+from da_bridge.spoken_text import filter_text, is_chinese, join_ranges, spoken
 
 _MAX_DROPPED = 64
 _SYNTH_WORKERS = 3
@@ -387,6 +390,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
         context.da_drop = _DropState()
         context.da_definition = None
         context.da_first_clause_key = None
+        context.da_chinese = True
         choice = SESSION_VOICES.take(session_context.session_info.session_id)
         voice = None if choice is None else self._resolve(choice)
         if voice is not None:
@@ -542,6 +546,14 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                     data += chunk["data"]
         return librosa.load(io.BytesIO(data), sr=None)[0][np.newaxis, ...]
 
+    def filter_text(self, text: str) -> str:
+        return filter_text(text)
+
+    @staticmethod
+    def _say(context: HandlerContext, source: Optional[ChatStreamIdentity], sentence: str) -> None:
+        context.da_chinese = is_chinese(sentence, getattr(context, "da_chinese", True))
+        context.da_pipeline.speak(source, spoken(sentence, context.da_chinese))
+
     @staticmethod
     def _submit_audio(context: HandlerContext, source: Optional[ChatStreamIdentity], audio: np.ndarray,
                       finish: bool, complete: bool) -> None:
@@ -586,7 +598,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                 pipeline.speak(source, text, filler=True)
             return
         if text is not None:
-            context.input_text += self.filter_text(re.sub(r"<\|.*?\|>", "", text))
+            context.input_text = join_ranges(context.input_text + self.filter_text(re.sub(r"<\|.*?\|>", "", text)))
 
         text_end = inputs.is_last_data or inputs.data.get_meta("avatar_text_end", False)
         if self.first_clause_split and self.speech_split is _SENTENCE_SPLIT and context.da_first_clause_key != key:
@@ -595,7 +607,7 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
                 context.da_first_clause_key = key
                 opening, context.input_text = context.input_text[:end], context.input_text[end:]
                 if opening.strip():
-                    pipeline.speak(source, opening)
+                    self._say(context, source, opening)
         sentences = self.speech_split.split(context.input_text)
         if text_end:
             logger.info("last sentence" + sentences[-1])
@@ -604,6 +616,6 @@ class HandlerTTSInterruptible(_upstream_tts.HandlerTTS):
             context.input_text = sentences.pop()  # incomplete tail, wait for more text
         for sentence in sentences:
             if sentence.strip():
-                pipeline.speak(source, sentence)
+                self._say(context, source, sentence)
         if text_end:
             pipeline.finish(source)

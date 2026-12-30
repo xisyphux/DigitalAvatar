@@ -119,3 +119,12 @@ def test_completion_request_identifies_the_same_reply_stream_with_or_without_fil
 
 def config_prompt(context: Any) -> str:
     return context.system_prompt["content"]
+
+
+def test_the_history_keeps_clock_times() -> None:
+    events: list[tuple[str, Any]] = []
+    handler, context, _, outputs = _bridge("", events, [["今天 16:00 之后有空。"], ["好的。"]])
+    handler.handle(context, _human("明天 9:30 呢？", True), outputs)
+    handler.handle(context, _human("那就 9:30。", True), outputs)
+    prompt = [value for name, value in events if name == "llm"][-1]
+    assert prompt[1:] == ["明天 9:30 呢？", "今天 16:00 之后有空。", "那就 9:30。"]

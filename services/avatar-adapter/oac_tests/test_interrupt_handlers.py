@@ -158,6 +158,18 @@ def test_first_clause_needs_five_characters_unless_the_sentence_ends(text, end) 
     assert tts.first_clause_end(text) == end
 
 
+def test_tts_speaks_clock_times_split_across_stream_chunks(tts_env, monkeypatch) -> None:
+    # Webex call of 2026-12-29: "16:00" reached Edge TTS as "1600" and the caller asked what "一千六百之后" meant.
+    h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
+    monkeypatch.setattr(h, "_warm_up", lambda: None)
+    h.load(None, tts.TTSInterruptibleConfig(voice=h.voice, persistent_connections=False, split_on_commas=False))
+    for piece in ("今天 16", ":", "00", " 之后有空档，", "14:00", "~", "15:30 也可以。"):
+        h.handle(ctx, _text("text_1", piece), out)
+    h.handle(ctx, _text("text_1", "I'll book 16:00.", last=True), out)
+    tts_env.idle()
+    assert sorted(tts_env.spoken) == sorted(["今天 16点 之后有空档，", "14点到15点30分 也可以。", "I'll book 4 PM."])
+
+
 def test_tts_streams_pooled_audio_in_order_across_sentences(tts_env, monkeypatch) -> None:
     h, ctx, out = tts_env.handler, tts_env.context, tts_env.outputs
     release = threading.Event()

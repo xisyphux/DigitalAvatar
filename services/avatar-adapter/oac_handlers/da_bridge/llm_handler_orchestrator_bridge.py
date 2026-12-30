@@ -9,7 +9,9 @@ Differences from upstream ``LLMOpenAICompatible``:
   (frame request + VLM) before the first token;
 * an optional short filler (``filler_text``, e.g. "嗯，") streamed as soon as the user's turn is complete,
   marked with the ``da_filler`` meta so TTS speaks it at once. It never enters the chat history, which keeps
-  the orchestrator's Codex thread reuse matching the previous reply.
+  the orchestrator's Codex thread reuse matching the previous reply;
+* the chat history keeps the punctuation that carries meaning (``spoken_text.filter_text``): upstream's filter made
+  the model read its own "16:00" back as "1600".
 
 Everything else (history, streaming into TTS, STREAM_CANCEL handling) is inherited unchanged.
 
@@ -24,6 +26,7 @@ import os
 import re
 from typing import Dict, Optional
 
+import handlers.llm.openai_compatible.chat_history_manager as _upstream_history
 import handlers.llm.openai_compatible.llm_handler_openai_compatible as _upstream
 import httpx
 from chat_engine.common.handler_base import HandlerDataInfo
@@ -43,9 +46,12 @@ from da_bridge.playback_correlation import (
     WEBEX_DUPLEX_STATE,
     scoped_text_stream_key,
 )
+from da_bridge.spoken_text import filter_text
 
 SESSION_HEADER = "X-DA-Session-Id"
 FILLER_META = "da_filler"
+
+_upstream_history.filter_text = filter_text
 
 
 def _identify_reply(context: HandlerContext, request: httpx.Request) -> None:

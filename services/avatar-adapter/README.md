@@ -10,6 +10,7 @@ OpenAvatarChat（OAC）适配层：不修改上游源码，通过配置模板与
 | `oac_handlers/da_bridge/asr_handler_sensevoice_empty_signal.py` | SenseVoice 识别结果为空时通知 VAD，避免空 ASR 让收音永久关闭 |
 | `oac_handlers/da_bridge/vad_handler_silero_asr_recovery.py` | 只对匹配的空 ASR 音频流恢复 VAD；数字人仍在播放时继续保持收音关闭 |
 | `oac_handlers/da_bridge/tts_handler_edgetts_interruptible.py` | 打断后丢弃旧文本流的 Edge TTS（[ADR-0005](../../docs/decisions/0005-adapter-side-interrupt-fix.md)）；识别 `is_last_data` 结束标记；并行合成、按序输出（[语音多轮](../../docs/benchmarks/voice-multiturn.md)） |
+| `oac_handlers/da_bridge/spoken_text.py` | 回复文字送入 TTS 和对话历史前的清理：保留有意义的标点，时间与日期写成口语读法（`16:00` → `16点` / `4 PM`）。上游的过滤会把 `16:00` 变成 `1600` |
 | `oac_handlers/da_bridge/edge_tts_pool.py` | Edge TTS websocket 长连接池：预热、`speech.config` 保活、失效重试；`Edge_TTS.persistent_connections: false` 可关闭 |
 | `oac_handlers/da_bridge/avatar_handler_liteavatar_interruptible.py` | 打断后追加幂等打断、丢弃已取消音频流的 LiteAvatar（ADR-0005） |
 | `oac_handlers/da_bridge/avatar_handler_flashhead.py` | FlashHead Lite 的单图形象，保持每帧音画样本对应并抑制打断后的旧音频流；按会话选择 Ditto / 动物 / 画作渲染（[ADR-0010](../../docs/decisions/0010-flashhead-photo-avatar-ditto.md)） |
